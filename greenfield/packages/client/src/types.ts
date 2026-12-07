@@ -168,6 +168,15 @@ export interface EpochStateDto {
   readonly sealedAt?: number | null;
   readonly sealedSequence?: DecimalString | null;
   readonly readyAt?: number | null;
+  readonly lockedEpochX?: DecimalString;
+  readonly lockedEpochY?: DecimalString;
+  readonly totalSealedDeposits?: DecimalString;
+  readonly totalSealedRedemptions?: DecimalString;
+  readonly realizedExitLiquidity?: DecimalString;
+  readonly fillNumerator?: DecimalString;
+  readonly fillDenominator?: DecimalString;
+  readonly settledDeposits?: DecimalString;
+  readonly settledRedemptions?: DecimalString;
 }
 
 /** Summary row returned by `GET /v1/vaults`. */
@@ -513,6 +522,7 @@ export interface RequestDto {
   readonly createdSlot?: number;
   readonly resolvedSlot?: number | null;
   readonly resolvedTxId?: Hash32 | null;
+  readonly rawDatumCbor?: HexString;
 }
 
 /** Query parameters for `GET /v1/vaults/{vaultId}/requests`. */

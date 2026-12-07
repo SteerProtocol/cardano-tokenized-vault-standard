@@ -1,0 +1,26 @@
+{
+  "name": "@cvs/indexer",
+  "version": "0.1.0",
+  "description": "CVS-WIRE-3 DB-backed Cardano Vault Indexer & OpenAPI v1 NAV Server (SQLite dev / PostgreSQL port, bounded k=2160 rollback undo log, CIP-113 companion custody & escrow tracking).",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@cvs/client": "0.1.0",
+    "@cvs/core": "0.1.0",
+    "@cvs/schemas": "0.1.0",
+    "@cvs/tx": "0.1.0"
+  },
+  "sideEffects": false
+}

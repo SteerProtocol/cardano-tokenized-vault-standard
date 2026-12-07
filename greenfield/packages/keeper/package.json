@@ -1,0 +1,26 @@
+{
+  "name": "@cvs/keeper",
+  "version": "0.1.0",
+  "description": "CVS-WIRE-3 automated async batch settler, O(N) claim delivery bot, and expiry/CIP-113 escrow recovery worker.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@cvs/client": "0.1.0",
+    "@cvs/core": "0.1.0",
+    "@cvs/schemas": "0.1.0",
+    "@cvs/tx": "0.1.0"
+  },
+  "sideEffects": false
+}

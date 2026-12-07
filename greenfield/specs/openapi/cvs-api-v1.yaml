@@ -1,0 +1,2139 @@
+openapi: "3.1.0"
+jsonSchemaDialect: "https://json-schema.org/draft/2020-12/schema"
+info:
+  title: "Cardano Vault Standard (CVS-3) Indexer & NAV API"
+  summary: "Normative OpenAPI v1 specification for @cvs/indexer (CVS-WIRE-3)"
+  version: "1.0.0"
+  description: |
+    Normative HTTP JSON API contract for `@cvs/indexer` and `@cvs/client`
+    defined by `CVS-ECOSYSTEM.md` §6.2–§6.3 (`CVS-WIRE-3`).
+
+    ### Normative Serialization Conventions
+    - **128-bit quantities (`uqty`, `sqty`):** Serialized losslessly as canonical
+      base-10 decimal strings (`DecimalString`, `SignedDecimalString`) — never as
+      IEEE-754 floats or 53-bit JSON numbers.
+    - **Hashes & asset names:** Lowercase hexadecimal strings (`Hash28` = 56 hex
+      chars, `Hash32` = 64 hex chars, `AssetNameHex` = 0..64 even hex chars).
+    - **Output references (`OutRefString`):** `<64-char lowercase txId>#<outputIndex>`.
+    - **Coherent `basis` cursor:** Every state-bearing response returns an atomic
+      `BasisCursor`. For `DirectCustody` vaults, `strategyNonce` is `"0"`. After
+      `FinalizeClose` (`status == "closed"`), `stateRef` is `null` while terminal
+      `sequence`, `configVersion`, and `strategyNonce` remain populated.
+    - **Cursor pagination:** List endpoints accept `cursor` and `limit` (`1..100`,
+      default `25`) and return `{ items, nextCursor, tip }`.
+    - **Optimistic concurrency:** `POST /v1/vaults/{vaultId}/read` supports
+      `expectedBasis` with all 6 fields individually optional and returns
+      `409 Conflict` (`BASIS_MISMATCH`) if any supplied field diverges.
+  license:
+    name: "Apache-2.0"
+    identifier: "Apache-2.0"
+
+servers:
+  - url: "http://localhost:8080"
+    description: "Local development @cvs/indexer instance"
+  - url: "https://{host}"
+    description: "Deployed @cvs/indexer instance"
+    variables:
+      host:
+        default: "indexer.cvs.example"
+        description: "Indexer hostname"
+
+tags:
+  - name: "Health"
+    description: "Process liveness, readiness, and chain-sync status telemetry."
+  - name: "Vaults"
+    description: "Vault listing, coherent snapshots, atomic multi-query reads, and NAV telemetry."
+  - name: "Async"
+    description: "Asynchronous deposit/redeem requests and funded delivery claims."
+  - name: "Discovery"
+    description: "Instant O(1) vault discovery by share token or CIP-68 reference NFT."
+
+paths:
+  /v1/health/live:
+    get:
+      operationId: "getHealthLive"
+      tags: ["Health"]
+      summary: "Process liveness probe"
+      description: "Returns `200 OK` whenever the HTTP server process is responsive."
+      responses:
+        "200":
+          description: "Server process is alive."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthLiveResponse"
+              example:
+                status: "ok"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v1/health/ready:
+    get:
+      operationId: "getHealthReady"
+      tags: ["Health"]
+      summary: "Readiness probe"
+      description: |
+        Returns `200 OK` only when database connections are healthy and
+        `chain_tip_slot - indexed_slot <= max_ready_lag_slots`; otherwise returns
+        `503 Service Unavailable`.
+      responses:
+        "200":
+          description: "Indexer is healthy and caught up within ready lag bounds."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthReadyResponse"
+              example:
+                status: "ok"
+                dbHealthy: true
+                lagSlots: 2
+                maxReadyLagSlots: 120
+        "503":
+          description: "Indexer is not ready (database unhealthy or chain lag exceeds threshold)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthReadyResponse"
+              example:
+                status: "not_ready"
+                dbHealthy: true
+                lagSlots: 540
+                maxReadyLagSlots: 120
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v1/status:
+    get:
+      operationId: "getIndexerStatus"
+      tags: ["Health"]
+      summary: "Indexer synchronization and tracking status"
+      description: |
+        Returns wire protocol version, server version, network magic, chain and
+        indexed tip cursors, finalized checkpoint slot, rollback window depth,
+        tracked factories, and active vault count.
+      responses:
+        "200":
+          description: "Current indexer telemetry."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IndexerStatus"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v1/vaults:
+    get:
+      operationId: "listVaults"
+      tags: ["Vaults"]
+      summary: "List tracked vaults"
+      description: "Returns a cursor-paginated list of tracked vaults with optional filters."
+      parameters:
+        - name: "factory"
+          in: "query"
+          required: false
+          description: 'Filter by factory policy ID (56-char lowercase hex) or `"none"` for open/unverified vaults.'
+          schema:
+            type: "string"
+            pattern: "^(none|[0-9a-f]{56})$"
+        - name: "underlying"
+          in: "query"
+          required: false
+          description: 'Filter by underlying asset: `"ada"` or `<policy56>.<assetNameHex>`.'
+          schema:
+            type: "string"
+            pattern: "^(ada|[0-9a-f]{56}\\.([0-9a-f]{2}){0,32})$"
+        - name: "profile"
+          in: "query"
+          required: false
+          description: "Filter by accounting or share token profile."
+          schema:
+            $ref: "#/components/schemas/VaultProfileFilter"
+        - name: "status"
+          in: "query"
+          required: false
+          description: "Filter by vault lifecycle status."
+          schema:
+            $ref: "#/components/schemas/VaultStatus"
+        - name: "health"
+          in: "query"
+          required: false
+          description: "Filter by current vault health classification."
+          schema:
+            $ref: "#/components/schemas/VaultHealthFilter"
+        - name: "modes"
+          in: "query"
+          required: false
+          description: |
+            Filter by supported execution modes: either an integer bitmask (`1..15`,
+            bit 0 = `sync_entry`, bit 1 = `sync_exit`, bit 2 = `async_entry`,
+            bit 3 = `async_exit`) or a comma-separated list of mode names
+            (`sync_entry,sync_exit,async_entry,async_exit`).
+          schema:
+            oneOf:
+              - type: "integer"
+                minimum: 1
+                maximum: 15
+              - type: "string"
+                pattern: "^(([1-9]|1[0-5])|(sync_entry|sync_exit|async_entry|async_exit)(,(sync_entry|sync_exit|async_entry|async_exit))*)$"
+        - $ref: "#/components/parameters/CursorParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: "Cursor-paginated list of vault summaries."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedVaults"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v1/vaults/{vaultId}:
+    get:
+      operationId: "getVault"
+      tags: ["Vaults"]
+      summary: "Get coherent single-block vault snapshot"
+      description: |
+        Executes inside one repeatable-read database snapshot and returns the
+        coherent 6-key vault envelope `{ basis, vault, config, state, metadata, nav }`.
+      parameters:
+        - $ref: "#/components/parameters/VaultIdParam"
+      responses:
+        "200":
+          description: "Coherent single-block vault detail snapshot."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v1/vaults/{vaultId}/read:
+    post:
+      operationId: "readVault"
+      tags: ["Vaults"]
+      summary: "Atomic multi-query vault read"
+      description: |
+        Executes any combination of snapshot, NAV, max limits, holder ownership,
+        tx-builder context, and ERC-4626 quote queries against **one atomic DB
+        snapshot** (`CVS-ECOSYSTEM.md` §6.3.1).
+
+        Supports optimistic concurrency via `expectedBasis` (all 6 fields
+        individually optional; returns `409 Conflict` with `BASIS_MISMATCH` on
+        divergence). Dynamically composes Mode 2/3 external NAV claims with live
+        `idle_assets` and accrues management + HWM performance fees to
+        `asOfPosixMs`.
+      parameters:
+        - $ref: "#/components/parameters/VaultIdParam"
+      requestBody:
+        required: true
+        description: "Atomic read request options, concurrency cursor, sections to include, and quotes."
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VaultReadRequest"
+            example:
+              expectedBasis:
+                stateRef: "9f8e7d6c5b4a3928171605f4e3d2c1b0a9f8e7d6c5b4a3928171605f4e3d2c1b#1"
+                sequence: "42"
+                configVersion: 1
+                strategyNonce: "7"
+              asOfPosixMs: 1765000000000
+              include: ["snapshot", "nav", "maxLimits", "ownership", "context"]
+              owner: "vk:0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+              quotes:
+                - op: "previewDeposit"
+                  amount: "10000000"
+      responses:
+        "200":
+          description: "Coherent atomic read result."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultReadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/BasisMismatch"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /v1/vaults/{vaultId}/requests:
+    get:
+      operationId: "listVaultRequests"
+      tags: ["Async"]
+      summary: "List async requests for a vault"
+      description: |
+        Returns a cursor-paginated list of async `RequestDatum` records for the
+        vault. Always includes `recovery`, `configVersion`, `parentRequestRef`,
+        `utxoValue`, `bodyValid`, `valueValid`, and paired `cip113EscrowUtxo` so
+        malformed, invalid-value, or CIP-113 escrowed requests remain actionable
+        for `CancelRequest`/`ExpiryRefund` and `batch_logic` keepers.
+      parameters:
+        - $ref: "#/components/parameters/VaultIdParam"
+        - name: "status"
+          in: "query"
+          required: false
+          description: "Filter by request lifecycle status."
+          schema:
+            $ref: "#/components/schemas/RequestStatus"
+        - name: "controller"
+          in: "query"
+          required: false
+          description: "Filter by encoded `RoleAuth` controller string."
+          schema:
+            type: "string"
+        - name: "receiver"
+          in: "query"
+          required: false
+          description: "Filter by receiver Cardano address (Bech32 or hex)."
+          schema:
+            type: "string"
+        - name: "epochId"
+          in: "query"
+          required: false
+          description: "Filter by epoch identifier (canonical base-10 unsigned 128-bit integer string)."
+          schema:
+            $ref: "#/components/schemas/DecimalString"
+        - name: "kind"
+          in: "query"
+          required: false
+          description: "Filter by async request direction."
+          schema:
+            type: "string"
+            enum: ["deposit", "redeem"]
+        - name: "deliveryMode"
+          in: "query"
+          required: false
+          description: "Filter by async settlement delivery mode."
+          schema:
+            type: "string"
+            enum: ["funded_claim", "direct_delivery"]
+        - $ref: "#/components/parameters/CursorParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: "Cursor-paginated list of async requests."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedRequests"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v1/vaults/{vaultId}/claims:
+    get:
+      operationId: "listVaultClaims"
+      tags: ["Async"]
+      summary: "List funded claims for a vault"
+      description: |
+        Returns a cursor-paginated list of `ClaimDatum` records for the vault,
+        including paired `cip113EscrowUtxo` (`claim_escrow` or `null`) for
+        `claim_script.withdraw` delivery bots and claim UIs.
+      parameters:
+        - $ref: "#/components/parameters/VaultIdParam"
+        - name: "status"
+          in: "query"
+          required: false
+          description: "Filter by claim delivery status."
+          schema:
+            $ref: "#/components/schemas/ClaimStatus"
+        - name: "receiver"
+          in: "query"
+          required: false
+          description: "Filter by receiver Cardano address (Bech32 or hex)."
+          schema:
+            type: "string"
+        - name: "requestRef"
+          in: "query"
+          required: false
+          description: "Filter by originating async request output reference (`<txIdHex>#<index>`)."
+          schema:
+            $ref: "#/components/schemas/OutRefString"
+        - $ref: "#/components/parameters/CursorParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: "Cursor-paginated list of funded claims."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedClaims"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v1/vaults/{vaultId}/nav:
+    get:
+      operationId: "getVaultNav"
+      tags: ["Vaults"]
+      summary: "Get detailed NAV and valuation telemetry"
+      description: |
+        Returns full valuation telemetry, provenance, staleness bounds, totals,
+        and open strategy position marks (`CVS-ECOSYSTEM.md` §6.3.2). For Mode 2
+        (`pull_oracle`) and Mode 3 (`epoch_attested`) vaults, dynamically composes
+        external `PortfolioNAV` claims with live `vault_states.idle_assets`.
+      parameters:
+        - $ref: "#/components/parameters/VaultIdParam"
+      responses:
+        "200":
+          description: "Detailed vault NAV report."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultNavReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v1/discover:
+    get:
+      operationId: "discoverVault"
+      tags: ["Discovery"]
+      summary: "Discover vault by share asset or reference NFT"
+      description: |
+        Instant O(1) lookup by CIP-68 `(333)` fungible share asset, CIP-113
+        programmable share asset (`share_policy`), or CIP-68 `(100)` reference
+        NFT.
+      parameters:
+        - name: "share"
+          in: "query"
+          required: true
+          description: "Fully qualified asset identifier `<policy56>.<assetNameHex>`."
+          schema:
+            type: "string"
+            pattern: "^[0-9a-f]{56}\\.([0-9a-f]{2}){0,32}$"
+      responses:
+        "200":
+          description: "Vault identity, active UTxO references, metadata, and coherent basis."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoverVaultResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+components:
+  parameters:
+    VaultIdParam:
+      name: "vaultId"
+      in: "path"
+      required: true
+      description: "28-byte (56-char lowercase hex) vault minting policy ID."
+      schema:
+        $ref: "#/components/schemas/Hash28"
+
+    CursorParam:
+      name: "cursor"
+      in: "query"
+      required: false
+      description: "Opaque pagination cursor returned by a previous page's `nextCursor`."
+      schema:
+        type: "string"
+
+    LimitParam:
+      name: "limit"
+      in: "query"
+      required: false
+      description: "Maximum number of items to return per page (`1..100`, default `25`)."
+      schema:
+        type: "integer"
+        minimum: 1
+        maximum: 100
+        default: 25
+
+  responses:
+    BadRequest:
+      description: "Invalid path parameter, query parameter, or request body."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: "INVALID_PARAMETER"
+            message: "Invalid vaultId: expected 56 lowercase hex characters."
+
+    NotFound:
+      description: "Requested vault or share asset was not found."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: "NOT_FOUND"
+            message: "Unknown vaultId."
+
+    BasisMismatch:
+      description: "Optimistic concurrency check failed: live basis differs from `expectedBasis`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BasisMismatchError"
+
+    MethodNotAllowed:
+      description: "HTTP method is not allowed for this endpoint."
+      headers:
+        Allow:
+          description: "Comma-separated list of supported HTTP methods for this resource (RFC 9110)."
+          required: true
+          schema:
+            type: "string"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: "METHOD_NOT_ALLOWED"
+            message: "Method not allowed; expected GET"
+
+    PayloadTooLarge:
+      description: "Request body exceeds the 1 MiB (1,048,576 bytes) safety limit."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: "PAYLOAD_TOO_LARGE"
+            message: "Request body exceeds 1 MiB"
+
+  schemas:
+    # -------------------------------------------------------------------------
+    # Primitive Scalar Formats
+    # -------------------------------------------------------------------------
+    DecimalString:
+      type: "string"
+      pattern: "^(0|[1-9][0-9]*)$"
+      maxLength: 39
+      description: "Canonical base-10 unsigned 128-bit integer string (`uqty`: `0 .. 2^128 - 1`)."
+      examples:
+        - "0"
+        - "1000000000000000000"
+
+    SignedDecimalString:
+      type: "string"
+      pattern: "^(0|-?[1-9][0-9]*)$"
+      maxLength: 40
+      description: "Canonical base-10 signed 128-bit integer string (`sqty`: `-(2^128 - 1) .. +(2^128 - 1)`)."
+      examples:
+        - "8800000000"
+        - "-250000000"
+
+    HexString:
+      type: "string"
+      pattern: "^([0-9a-f]{2})*$"
+      description: "Canonical lowercase even-length hexadecimal byte string (may be empty)."
+
+    AssetNameHex:
+      type: "string"
+      pattern: "^([0-9a-f]{2}){0,32}$"
+      maxLength: 64
+      description: "Canonical Cardano native asset name encoded as lowercase hex (0..32 bytes)."
+
+    Hash28:
+      type: "string"
+      pattern: "^[0-9a-f]{56}$"
+      minLength: 56
+      maxLength: 56
+      description: "28-byte (56-char lowercase hex) Blake2b-224 digest (policy ID, script hash, key hash, or vaultId)."
+
+    Hash32:
+      type: "string"
+      pattern: "^[0-9a-f]{64}$"
+      minLength: 64
+      maxLength: 64
+      description: "32-byte (64-char lowercase hex) Blake2b-256 digest (txId, blockHash, slotId, or network domain)."
+
+    OutRefString:
+      type: "string"
+      pattern: "^[0-9a-f]{64}#(0|[1-9][0-9]*)$"
+      description: "Canonical Cardano output reference string (`<64-char lowercase txId>#<outputIndex>`)."
+      examples:
+        - "9f8e7d6c5b4a3928171605f4e3d2c1b0a9f8e7d6c5b4a3928171605f4e3d2c1b#1"
+
+    PosixMsValue:
+      description: "POSIX timestamp or duration in milliseconds, serialized as a non-negative integer or canonical `DecimalString`."
+      oneOf:
+        - type: "integer"
+          minimum: 0
+        - $ref: "#/components/schemas/DecimalString"
+
+    # -------------------------------------------------------------------------
+    # Cursors & Error Contracts
+    # -------------------------------------------------------------------------
+    BasisCursor:
+      type: "object"
+      description: |
+        Coherent atomic chain/vault state basis cursor (`CVS-ECOSYSTEM.md` §6.3).
+        For `DirectCustody` vaults, `strategyNonce` is `"0"`. After `FinalizeClose`,
+        `stateRef` is `null` while terminal `sequence`, `configVersion`, and
+        `strategyNonce` remain populated.
+      additionalProperties: false
+      required:
+        - "slot"
+        - "blockHash"
+        - "stateRef"
+        - "sequence"
+        - "configVersion"
+        - "strategyNonce"
+      properties:
+        slot:
+          type: "integer"
+          minimum: 0
+        blockHash:
+          $ref: "#/components/schemas/Hash32"
+        stateRef:
+          description: "`null` after `FinalizeClose` when `(P, \"STATE\")` has been burned."
+          oneOf:
+            - $ref: "#/components/schemas/OutRefString"
+            - type: "null"
+        sequence:
+          $ref: "#/components/schemas/DecimalString"
+        configVersion:
+          type: "integer"
+          minimum: 0
+        strategyNonce:
+          description: "`\"0\"` for `DirectCustody` vaults (`StateDatum.managed == None`)."
+          $ref: "#/components/schemas/DecimalString"
+
+    ExpectedBasis:
+      type: "object"
+      description: |
+        Optimistic concurrency precondition for `POST /v1/vaults/{vaultId}/read`.
+        All 6 `BasisCursor` fields are individually optional; the server compares
+        only the fields explicitly supplied. Clients SHOULD pin vault-scoped
+        fields (`stateRef`, `sequence`, `configVersion`, `strategyNonce`).
+      additionalProperties: false
+      properties:
+        slot:
+          type: "integer"
+          minimum: 0
+        blockHash:
+          $ref: "#/components/schemas/Hash32"
+        stateRef:
+          oneOf:
+            - $ref: "#/components/schemas/OutRefString"
+            - type: "null"
+        sequence:
+          $ref: "#/components/schemas/DecimalString"
+        configVersion:
+          type: "integer"
+          minimum: 0
+        strategyNonce:
+          $ref: "#/components/schemas/DecimalString"
+
+    TipCursor:
+      type: "object"
+      description: "Indexed chain tip cursor returned on paginated list responses."
+      additionalProperties: false
+      required:
+        - "slot"
+        - "blockHash"
+      properties:
+        slot:
+          type: "integer"
+          minimum: 0
+        blockHash:
+          $ref: "#/components/schemas/Hash32"
+
+    BasisMismatchError:
+      type: "object"
+      description: "Normative HTTP `409 Conflict` body when `expectedBasis` diverges from live state."
+      additionalProperties: false
+      required:
+        - "error"
+        - "expectedBasis"
+        - "currentBasis"
+      properties:
+        error:
+          type: "string"
+          const: "BASIS_MISMATCH"
+        expectedBasis:
+          $ref: "#/components/schemas/ExpectedBasis"
+        currentBasis:
+          $ref: "#/components/schemas/BasisCursor"
+
+    ErrorResponse:
+      type: "object"
+      description: "Standard structured API error payload."
+      required:
+        - "error"
+      properties:
+        error:
+          type: "string"
+          description: "Stable machine-readable error code."
+        message:
+          type: "string"
+          description: "Human-readable diagnostic description."
+        details:
+          type: "object"
+          additionalProperties: true
+          description: "Optional structured diagnostic metadata."
+
+    # -------------------------------------------------------------------------
+    # Health & Indexer Status
+    # -------------------------------------------------------------------------
+    HealthLiveResponse:
+      type: "object"
+      description: "`GET /v1/health/live` response."
+      required:
+        - "status"
+      properties:
+        status:
+          type: "string"
+          const: "ok"
+
+    HealthReadyResponse:
+      type: "object"
+      description: "`GET /v1/health/ready` response (`200 OK` or `503 Service Unavailable`)."
+      required:
+        - "status"
+      properties:
+        status:
+          type: "string"
+          description: '`\"ok\"` when ready; `\"not_ready\"` (or diagnostic status) when unavailable.'
+          examples:
+            - "ok"
+            - "not_ready"
+        dbHealthy:
+          type: "boolean"
+        lagSlots:
+          type: "integer"
+          minimum: 0
+        maxReadyLagSlots:
+          type: "integer"
+          minimum: 0
+
+    ChainTip:
+      type: "object"
+      required:
+        - "slot"
+        - "blockHash"
+        - "height"
+      properties:
+        slot:
+          type: "integer"
+          minimum: 0
+        blockHash:
+          $ref: "#/components/schemas/Hash32"
+        height:
+          type: "integer"
+          minimum: 0
+
+    IndexedTip:
+      type: "object"
+      required:
+        - "slot"
+        - "blockHash"
+        - "height"
+        - "lagSlots"
+      properties:
+        slot:
+          type: "integer"
+          minimum: 0
+        blockHash:
+          $ref: "#/components/schemas/Hash32"
+        height:
+          type: "integer"
+          minimum: 0
+        lagSlots:
+          type: "integer"
+          minimum: 0
+
+    IndexerStatus:
+      type: "object"
+      description: "`GET /v1/status` response (`CVS-ECOSYSTEM.md` §6.3)."
+      required:
+        - "wireVersion"
+        - "serverVersion"
+        - "networkMagic"
+        - "chainTip"
+        - "indexedTip"
+        - "finalizedCheckpointSlot"
+        - "rollbackWindowDepth"
+        - "trackedFactories"
+        - "activeVaults"
+      properties:
+        wireVersion:
+          type: "string"
+          examples:
+            - "CVS-WIRE-3"
+        serverVersion:
+          type: "string"
+        networkMagic:
+          type: "integer"
+          minimum: 0
+        chainTip:
+          $ref: "#/components/schemas/ChainTip"
+        indexedTip:
+          $ref: "#/components/schemas/IndexedTip"
+        finalizedCheckpointSlot:
+          type: "integer"
+          minimum: 0
+        rollbackWindowDepth:
+          type: "integer"
+          minimum: 0
+        trackedFactories:
+          description: "Count of tracked factories or list of tracked factory policy IDs."
+          oneOf:
+            - type: "integer"
+              minimum: 0
+            - type: "array"
+              items:
+                $ref: "#/components/schemas/Hash28"
+        activeVaults:
+          type: "integer"
+          minimum: 0
+
+    # -------------------------------------------------------------------------
+    # Shared Domain Enums & Sub-Structures
+    # -------------------------------------------------------------------------
+    VaultProfileFilter:
+      type: "string"
+      enum:
+        - "direct_custody"
+        - "managed_vault"
+        - "cip68_default"
+        - "cip113_programmable"
+
+    ShareProfileKind:
+      type: "string"
+      enum:
+        - "cip68_default"
+        - "cip113_programmable"
+
+    AccountingProfileKind:
+      type: "string"
+      enum:
+        - "direct_custody"
+        - "managed_vault"
+
+    VaultStatus:
+      type: "string"
+      enum:
+        - "active"
+        - "closed"
+
+    VaultHealthFilter:
+      type: "string"
+      enum:
+        - "healthy"
+        - "impaired"
+        - "insolvent"
+        - "closing"
+
+    ExecutionModeName:
+      type: "string"
+      enum:
+        - "sync_entry"
+        - "sync_exit"
+        - "async_entry"
+        - "async_exit"
+
+    MetadataStatus:
+      type: "string"
+      enum:
+        - "active"
+        - "burned"
+
+    NavProvenance:
+      type: "string"
+      description: |
+        Valuation provenance classification (`CVS-ECOSYSTEM.md` §6.3.2):
+        - `direct`: `DirectCustody` vault (`netEquity == idleAssets`).
+        - `onchain_valuation`: `ManagedVault` Mode 1 (`OnChainSnapshot`).
+        - `pull_oracle`: `ManagedVault` Mode 2 (`StrategyNonceExternal`).
+        - `epoch_attested`: `ManagedVault` Mode 3 (`EpochAttested`).
+      enum:
+        - "direct"
+        - "onchain_valuation"
+        - "pull_oracle"
+        - "epoch_attested"
+
+    EpochPhase:
+      type: "string"
+      enum:
+        - "EpochOpen"
+        - "EpochSealed"
+        - "EpochRealizing"
+        - "EpochReady"
+
+    RoleAuth:
+      description: "On-chain CVS-WIRE-3 `RoleAuth` authority descriptor."
+      oneOf:
+        - type: "object"
+          additionalProperties: false
+          required: ["kind", "vkh"]
+          properties:
+            kind:
+              type: "string"
+              const: "Key"
+            vkh:
+              $ref: "#/components/schemas/Hash28"
+        - type: "object"
+          additionalProperties: false
+          required: ["kind", "scriptHash"]
+          properties:
+            kind:
+              type: "string"
+              const: "WithdrawScript"
+            scriptHash:
+              $ref: "#/components/schemas/Hash28"
+        - type: "object"
+          additionalProperties: false
+          required: ["kind", "policy", "name"]
+          properties:
+            kind:
+              type: "string"
+              const: "CapabilityNft"
+            policy:
+              $ref: "#/components/schemas/Hash28"
+            name:
+              $ref: "#/components/schemas/AssetNameHex"
+
+    Cip113ProtocolRef:
+      type: "object"
+      description: "CIP-113 programmable token protocol reference scripts and policies."
+      required:
+        - "programmableLogicBase"
+        - "programmableLogicGlobal"
+        - "protocolParamsPolicy"
+        - "registryPolicy"
+      properties:
+        programmableLogicBase:
+          $ref: "#/components/schemas/Hash28"
+        programmableLogicGlobal:
+          $ref: "#/components/schemas/Hash28"
+        protocolParamsPolicy:
+          $ref: "#/components/schemas/Hash28"
+        registryPolicy:
+          $ref: "#/components/schemas/Hash28"
+
+    HealthState:
+      description: "JSON DTO for `@cvs/core` `HealthState`."
+      oneOf:
+        - type: "object"
+          additionalProperties: false
+          required: ["kind"]
+          properties:
+            kind:
+              type: "string"
+              const: "Healthy"
+        - type: "object"
+          additionalProperties: false
+          required: ["kind"]
+          properties:
+            kind:
+              type: "string"
+              const: "Impaired"
+        - type: "object"
+          additionalProperties: false
+          required: ["kind"]
+          properties:
+            kind:
+              type: "string"
+              const: "Insolvent"
+        - type: "object"
+          additionalProperties: false
+          required: ["kind", "closeAfter", "insolvent"]
+          properties:
+            kind:
+              type: "string"
+              const: "Closing"
+            closeAfter:
+              $ref: "#/components/schemas/PosixMsValue"
+            insolvent:
+              type: "boolean"
+
+    PauseState:
+      type: "object"
+      description: "JSON DTO for `@cvs/core` `PauseState`."
+      required:
+        - "flags"
+        - "expiresAt"
+      properties:
+        flags:
+          type: "integer"
+          minimum: 1
+          maximum: 15
+        expiresAt:
+          $ref: "#/components/schemas/PosixMsValue"
+
+    FeeState:
+      type: "object"
+      description: "JSON DTO for `@cvs/core` 5-field `FeeState`."
+      required:
+        - "owedFees"
+        - "feeMgmtRem"
+        - "lastFeeTimestamp"
+        - "hwmNum"
+        - "hwmDen"
+      properties:
+        owedFees:
+          $ref: "#/components/schemas/DecimalString"
+        feeMgmtRem:
+          $ref: "#/components/schemas/DecimalString"
+        lastFeeTimestamp:
+          $ref: "#/components/schemas/PosixMsValue"
+        hwmNum:
+          $ref: "#/components/schemas/DecimalString"
+        hwmDen:
+          $ref: "#/components/schemas/DecimalString"
+
+    AccountingProfile:
+      description: "JSON DTO for `@cvs/core` `AccountingProfile`."
+      oneOf:
+        - type: "object"
+          additionalProperties: false
+          required: ["kind"]
+          properties:
+            kind:
+              type: "string"
+              const: "DirectCustody"
+        - type: "object"
+          required: ["kind", "maxNavDeviationBps"]
+          properties:
+            kind:
+              type: "string"
+              const: "ManagedVault"
+            valuationValidator:
+              $ref: "#/components/schemas/Hash28"
+            maxValuationAgeMs:
+              $ref: "#/components/schemas/PosixMsValue"
+            maxNavDeviationBps:
+              oneOf:
+                - $ref: "#/components/schemas/DecimalString"
+                - type: "integer"
+                  minimum: 0
+                  maximum: 9999
+            allowedAdapters:
+              type: "array"
+              items:
+                $ref: "#/components/schemas/Hash28"
+
+    ManagedState:
+      type: "object"
+      description: "JSON DTO for `@cvs/core` `ManagedState` core valuation fields."
+      required:
+        - "strategyNonce"
+        - "deployedValue"
+        - "liabilities"
+        - "navAnchorNum"
+        - "navAnchorDen"
+      properties:
+        strategyNonce:
+          $ref: "#/components/schemas/DecimalString"
+        deployedValue:
+          $ref: "#/components/schemas/SignedDecimalString"
+        liabilities:
+          $ref: "#/components/schemas/DecimalString"
+        navAnchorNum:
+          $ref: "#/components/schemas/DecimalString"
+        navAnchorDen:
+          $ref: "#/components/schemas/DecimalString"
+
+    EpochState:
+      type: "object"
+      description: "JSON DTO for `@cvs/core` `EpochState` phase and optional telemetry."
+      required:
+        - "phase"
+      properties:
+        phase:
+          $ref: "#/components/schemas/EpochPhase"
+        epochId:
+          $ref: "#/components/schemas/DecimalString"
+        sealedAt:
+          type: ["integer", "null"]
+          minimum: 0
+        sealedSequence:
+          oneOf:
+            - $ref: "#/components/schemas/DecimalString"
+            - type: "null"
+        readyAt:
+          type: ["integer", "null"]
+          minimum: 0
+        lockedEpochX:
+          $ref: "#/components/schemas/DecimalString"
+        lockedEpochY:
+          $ref: "#/components/schemas/DecimalString"
+        totalSealedDeposits:
+          $ref: "#/components/schemas/DecimalString"
+        totalSealedRedemptions:
+          $ref: "#/components/schemas/DecimalString"
+        realizedExitLiquidity:
+          $ref: "#/components/schemas/DecimalString"
+        fillNumerator:
+          $ref: "#/components/schemas/DecimalString"
+        fillDenominator:
+          $ref: "#/components/schemas/DecimalString"
+        settledDeposits:
+          $ref: "#/components/schemas/DecimalString"
+        settledRedemptions:
+          $ref: "#/components/schemas/DecimalString"
+
+    # -------------------------------------------------------------------------
+    # Vault Representations
+    # -------------------------------------------------------------------------
+    VaultSummary:
+      type: "object"
+      description: "Summary row returned by `GET /v1/vaults`."
+      required:
+        - "vaultId"
+        - "factoryPolicy"
+        - "status"
+        - "configVersion"
+        - "sharePolicy"
+        - "shareAssetName"
+        - "underlyingPolicy"
+        - "underlyingName"
+        - "health"
+      properties:
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        factoryPolicy:
+          oneOf:
+            - $ref: "#/components/schemas/Hash28"
+            - type: "null"
+        status:
+          $ref: "#/components/schemas/VaultStatus"
+        configVersion:
+          type: "integer"
+          minimum: 0
+        sharePolicy:
+          $ref: "#/components/schemas/Hash28"
+        shareAssetName:
+          $ref: "#/components/schemas/AssetNameHex"
+        shareProfile:
+          $ref: "#/components/schemas/ShareProfileKind"
+        accountingProfile:
+          $ref: "#/components/schemas/AccountingProfileKind"
+        underlyingPolicy:
+          description: "`null` when the underlying asset is native ADA."
+          oneOf:
+            - $ref: "#/components/schemas/Hash28"
+            - type: "null"
+        underlyingName:
+          description: "`null` when the underlying asset is native ADA."
+          oneOf:
+            - $ref: "#/components/schemas/AssetNameHex"
+            - type: "null"
+        executionModes:
+          type: "integer"
+          minimum: 3
+          maximum: 15
+        health:
+          oneOf:
+            - $ref: "#/components/schemas/VaultHealthFilter"
+            - $ref: "#/components/schemas/HealthState"
+        closedSlot:
+          type: ["integer", "null"]
+          minimum: 0
+
+    VaultMeta:
+      type: "object"
+      description: "Core vault identity and lifecycle metadata (`vaults` table row, CVS-ECOSYSTEM §6.2–§6.3)."
+      required:
+        - "vaultId"
+        - "factoryPolicy"
+        - "underlyingPolicy"
+        - "underlyingName"
+        - "sharePolicy"
+        - "shareAssetName"
+        - "status"
+      properties:
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        factoryPolicy:
+          oneOf:
+            - $ref: "#/components/schemas/Hash28"
+            - type: "null"
+        templateVersion:
+          type: ["integer", "null"]
+          minimum: 0
+        seedTxId:
+          $ref: "#/components/schemas/Hash32"
+        seedIndex:
+          type: "integer"
+          minimum: 0
+        underlyingPolicy:
+          oneOf:
+            - $ref: "#/components/schemas/Hash28"
+            - type: "null"
+        underlyingName:
+          oneOf:
+            - $ref: "#/components/schemas/AssetNameHex"
+            - type: "null"
+        underlyingCip113:
+          oneOf:
+            - $ref: "#/components/schemas/Cip113ProtocolRef"
+            - type: "null"
+        shareProfileKind:
+          $ref: "#/components/schemas/ShareProfileKind"
+        sharePolicy:
+          $ref: "#/components/schemas/Hash28"
+        shareAssetName:
+          $ref: "#/components/schemas/AssetNameHex"
+        refNftName:
+          description: "Optional/null for `cip113_programmable` vaults without a CIP-68 `(100)` reference NFT."
+          oneOf:
+            - $ref: "#/components/schemas/AssetNameHex"
+            - type: "null"
+        accountingProfileKind:
+          $ref: "#/components/schemas/AccountingProfileKind"
+        executionModes:
+          type: "integer"
+          minimum: 3
+          maximum: 15
+        status:
+          $ref: "#/components/schemas/VaultStatus"
+        createdSlot:
+          type: "integer"
+          minimum: 0
+        updatedSlot:
+          type: "integer"
+          minimum: 0
+        closedSlot:
+          type: ["integer", "null"]
+          minimum: 0
+
+    VaultConfig:
+      type: "object"
+      description: "Vault configuration snapshot (`vault_configs` table row, CVS-ECOSYSTEM §6.2–§6.3)."
+      required:
+        - "entryBps"
+        - "exitBps"
+        - "managementBps"
+        - "performanceBps"
+        - "virtualAssets"
+        - "virtualShares"
+        - "maxBacking"
+        - "executionModes"
+        - "accountingProfile"
+      properties:
+        configVersion:
+          type: "integer"
+          minimum: 0
+        utxoRef:
+          $ref: "#/components/schemas/OutRefString"
+        entryBps:
+          $ref: "#/components/schemas/DecimalString"
+        exitBps:
+          $ref: "#/components/schemas/DecimalString"
+        managementBps:
+          $ref: "#/components/schemas/DecimalString"
+        performanceBps:
+          $ref: "#/components/schemas/DecimalString"
+        virtualAssets:
+          $ref: "#/components/schemas/DecimalString"
+        virtualShares:
+          $ref: "#/components/schemas/DecimalString"
+        maxBacking:
+          oneOf:
+            - $ref: "#/components/schemas/DecimalString"
+            - type: "null"
+        executionModes:
+          type: "integer"
+          minimum: 3
+          maximum: 15
+        accountingProfile:
+          $ref: "#/components/schemas/AccountingProfile"
+        maxBatch:
+          type: "integer"
+          minimum: 1
+        maxRequestTtlMs:
+          $ref: "#/components/schemas/PosixMsValue"
+        maxTxValidityMs:
+          $ref: "#/components/schemas/PosixMsValue"
+        storageLovelace:
+          $ref: "#/components/schemas/DecimalString"
+        modules:
+          type: "object"
+          additionalProperties:
+            oneOf:
+              - $ref: "#/components/schemas/Hash28"
+              - type: "null"
+        governance:
+          type: "object"
+          additionalProperties: true
+        pendingUpdate:
+          type: ["object", "null"]
+          additionalProperties: true
+        configCbor:
+          $ref: "#/components/schemas/HexString"
+        slot:
+          type: "integer"
+          minimum: 0
+
+    VaultState:
+      type: "object"
+      description: "Live vault state snapshot (`vault_states` table row, CVS-ECOSYSTEM §6.2–§6.3)."
+      required:
+        - "idleAssets"
+        - "economicSupply"
+        - "health"
+        - "pause"
+        - "fees"
+        - "managed"
+        - "epoch"
+      properties:
+        sequence:
+          $ref: "#/components/schemas/DecimalString"
+        configVersion:
+          type: "integer"
+          minimum: 0
+        utxoRef:
+          oneOf:
+            - $ref: "#/components/schemas/OutRefString"
+            - type: "null"
+        idleAssets:
+          $ref: "#/components/schemas/DecimalString"
+        economicSupply:
+          $ref: "#/components/schemas/DecimalString"
+        storageLovelace:
+          $ref: "#/components/schemas/DecimalString"
+        health:
+          $ref: "#/components/schemas/HealthState"
+        pause:
+          oneOf:
+            - $ref: "#/components/schemas/PauseState"
+            - type: "null"
+        fees:
+          oneOf:
+            - $ref: "#/components/schemas/FeeState"
+            - type: "null"
+        managed:
+          oneOf:
+            - $ref: "#/components/schemas/ManagedState"
+            - type: "null"
+        epoch:
+          oneOf:
+            - $ref: "#/components/schemas/EpochState"
+            - type: "null"
+        stateCbor:
+          $ref: "#/components/schemas/HexString"
+        slot:
+          type: "integer"
+          minimum: 0
+
+    VaultMetadata:
+      type: "object"
+      description: "CIP-68 / CIP-25 vault metadata (`metadata_cip68` table row, CVS-ECOSYSTEM §6.2–§6.3)."
+      properties:
+        refUtxoRef:
+          $ref: "#/components/schemas/OutRefString"
+        status:
+          $ref: "#/components/schemas/MetadataStatus"
+        version:
+          type: "integer"
+          minimum: 0
+        name:
+          type: ["string", "null"]
+        ticker:
+          type: ["string", "null"]
+        decimals:
+          type: ["integer", "null"]
+          minimum: 0
+        description:
+          type: ["string", "null"]
+        logo:
+          type: ["string", "null"]
+        image:
+          type: ["string", "null"]
+        url:
+          type: ["string", "null"]
+        rawMetadata:
+          type: ["object", "null"]
+          additionalProperties: true
+        cip25Fallback:
+          type: ["object", "null"]
+          additionalProperties: true
+        updatedSlot:
+          type: "integer"
+          minimum: 0
+
+    VaultSnapshot:
+      type: "object"
+      description: "Coherent nested vault snapshot embedded inside `VaultReadResponse.snapshot`."
+      required:
+        - "vault"
+        - "config"
+        - "state"
+      properties:
+        basis:
+          $ref: "#/components/schemas/BasisCursor"
+        vault:
+          $ref: "#/components/schemas/VaultMeta"
+        config:
+          $ref: "#/components/schemas/VaultConfig"
+        state:
+          $ref: "#/components/schemas/VaultState"
+        metadata:
+          oneOf:
+            - $ref: "#/components/schemas/VaultMetadata"
+            - type: "null"
+
+    VaultDetailResponse:
+      type: "object"
+      description: "Coherent single-block 6-key envelope returned by `GET /v1/vaults/{vaultId}` (`CVS-ECOSYSTEM.md` §6.3)."
+      required:
+        - "basis"
+        - "vault"
+        - "config"
+        - "state"
+        - "metadata"
+        - "nav"
+      properties:
+        basis:
+          $ref: "#/components/schemas/BasisCursor"
+        vault:
+          $ref: "#/components/schemas/VaultMeta"
+        config:
+          $ref: "#/components/schemas/VaultConfig"
+        state:
+          $ref: "#/components/schemas/VaultState"
+        metadata:
+          oneOf:
+            - $ref: "#/components/schemas/VaultMetadata"
+            - type: "null"
+        nav:
+          $ref: "#/components/schemas/VaultNavReport"
+
+    # -------------------------------------------------------------------------
+    # NAV & Valuation Telemetry
+    # -------------------------------------------------------------------------
+    NavStaleness:
+      type: "object"
+      description: "Valuation freshness metrics relative to configured `maxValuationAgeMs`."
+      required:
+        - "ageMs"
+        - "maxValuationAgeMs"
+        - "isStale"
+      properties:
+        ageMs:
+          type: "integer"
+          minimum: 0
+        maxValuationAgeMs:
+          type: ["integer", "null"]
+          minimum: 0
+        isStale:
+          type: "boolean"
+
+    NavSharePrice:
+      type: "object"
+      description: "Exact rational share price numerator and denominator (incorporating virtual offsets)."
+      required:
+        - "num"
+        - "den"
+      properties:
+        num:
+          $ref: "#/components/schemas/DecimalString"
+        den:
+          $ref: "#/components/schemas/DecimalString"
+
+    NavTotals:
+      type: "object"
+      description: |
+        Aggregated vault balance-sheet totals. For Mode 2 (`pull_oracle`) and
+        Mode 3 (`epoch_attested`) vaults, `grossAssets` and `netEquity` are
+        dynamically composed using live `vault_states.idle_assets`.
+      required:
+        - "idleAssets"
+        - "deployedValue"
+        - "liabilities"
+        - "netEquity"
+      properties:
+        idleAssets:
+          $ref: "#/components/schemas/DecimalString"
+        deployedValue:
+          $ref: "#/components/schemas/SignedDecimalString"
+        liabilities:
+          $ref: "#/components/schemas/DecimalString"
+        grossAssets:
+          $ref: "#/components/schemas/SignedDecimalString"
+        netEquity:
+          $ref: "#/components/schemas/SignedDecimalString"
+        owedFees:
+          $ref: "#/components/schemas/DecimalString"
+        economicSupply:
+          $ref: "#/components/schemas/DecimalString"
+        sharePrice:
+          $ref: "#/components/schemas/NavSharePrice"
+
+    NavPosition:
+      type: "object"
+      description: "Marked valuation breakdown for an open strategy `PositionSlot`."
+      required:
+        - "slotId"
+        - "adapterHash"
+        - "deployedPrincipal"
+        - "markedValue"
+        - "deadlinePosixMs"
+      properties:
+        slotId:
+          $ref: "#/components/schemas/Hash32"
+        adapterHash:
+          $ref: "#/components/schemas/Hash28"
+        deployedPrincipal:
+          $ref: "#/components/schemas/DecimalString"
+        markedValue:
+          $ref: "#/components/schemas/SignedDecimalString"
+        deadlinePosixMs:
+          type: ["integer", "null"]
+          minimum: 0
+
+    VaultNavReport:
+      type: "object"
+      description: "Detailed NAV & valuation report returned by `GET /v1/vaults/{vaultId}/nav` (`CVS-ECOSYSTEM.md` §6.3.2)."
+      required:
+        - "vaultId"
+        - "basis"
+        - "asOfSlot"
+        - "strategyNonce"
+        - "provenance"
+        - "staleness"
+        - "totals"
+        - "positions"
+      properties:
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        basis:
+          $ref: "#/components/schemas/BasisCursor"
+        asOfSlot:
+          type: "integer"
+          minimum: 0
+        strategyNonce:
+          $ref: "#/components/schemas/DecimalString"
+        provenance:
+          $ref: "#/components/schemas/NavProvenance"
+        staleness:
+          $ref: "#/components/schemas/NavStaleness"
+        totals:
+          $ref: "#/components/schemas/NavTotals"
+        positions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/NavPosition"
+
+    # -------------------------------------------------------------------------
+    # Atomic Read Endpoint (`POST /v1/vaults/{vaultId}/read`)
+    # -------------------------------------------------------------------------
+    QuoteOp:
+      type: "string"
+      enum:
+        - "convertToShares"
+        - "convertToAssets"
+        - "previewDeposit"
+        - "previewMint"
+        - "previewWithdraw"
+        - "previewRedeem"
+
+    VaultReadInclude:
+      type: "string"
+      enum:
+        - "snapshot"
+        - "nav"
+        - "maxLimits"
+        - "ownership"
+        - "context"
+
+    QuoteRequestItem:
+      type: "object"
+      description: "Single quote query within `VaultReadRequest.quotes`."
+      required:
+        - "op"
+        - "amount"
+      properties:
+        op:
+          $ref: "#/components/schemas/QuoteOp"
+        amount:
+          $ref: "#/components/schemas/DecimalString"
+
+    QuoteResponseItem:
+      type: "object"
+      description: "Single quote result within `VaultReadResponse.quotes`."
+      required:
+        - "op"
+        - "amount"
+      properties:
+        op:
+          $ref: "#/components/schemas/QuoteOp"
+        amount:
+          $ref: "#/components/schemas/DecimalString"
+        gross:
+          $ref: "#/components/schemas/DecimalString"
+        fee:
+          $ref: "#/components/schemas/DecimalString"
+        net:
+          $ref: "#/components/schemas/DecimalString"
+        shares:
+          $ref: "#/components/schemas/DecimalString"
+        assets:
+          $ref: "#/components/schemas/DecimalString"
+
+    VaultReadRequest:
+      type: "object"
+      description: "Request body for `POST /v1/vaults/{vaultId}/read` (`CVS-ECOSYSTEM.md` §6.3.1)."
+      properties:
+        expectedBasis:
+          $ref: "#/components/schemas/ExpectedBasis"
+        asOfPosixMs:
+          type: "integer"
+          minimum: 0
+          description: "Target POSIX timestamp (ms) for fee accrual and pause evaluation; defaults to current indexed tip time."
+        include:
+          type: "array"
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/VaultReadInclude"
+        owner:
+          type: "string"
+          description: |
+            Holder identifier for `ownership` / `maxLimits`: canonical credential
+            (`vk:<56-hex>` or `sc:<56-hex>`) or Cardano Bech32/hex address. On
+            `Cip113Programmable` vaults, addresses MUST target
+            `Address(Script(programmable_logic_base), Some(Inline(cred)))`.
+        receiver:
+          type: "string"
+          description: "Optional receiver address (Bech32 or hex) for contextual claim/request lookups."
+        quotes:
+          type: "array"
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/QuoteRequestItem"
+
+    DecomposedExitLimit:
+      type: "object"
+      description: "Decomposed exit limit separating economic NAV entitlement from immediate sync idle liquidity."
+      required:
+        - "effectiveSync"
+        - "byNav"
+        - "byIdleLiquidity"
+        - "asyncAvailable"
+      properties:
+        effectiveSync:
+          $ref: "#/components/schemas/DecimalString"
+        byNav:
+          $ref: "#/components/schemas/DecimalString"
+        byIdleLiquidity:
+          $ref: "#/components/schemas/DecimalString"
+        asyncAvailable:
+          type: "boolean"
+
+    VaultMaxLimits:
+      type: "object"
+      description: "Separated entry and exit limits returned by `POST /v1/vaults/{vaultId}/read` (`CVS-ECOSYSTEM.md` §6.3.1)."
+      required:
+        - "maxDeposit"
+        - "maxMint"
+        - "maxWithdraw"
+        - "maxRedeem"
+      properties:
+        maxDeposit:
+          $ref: "#/components/schemas/DecimalString"
+        maxMint:
+          $ref: "#/components/schemas/DecimalString"
+        maxWithdraw:
+          $ref: "#/components/schemas/DecomposedExitLimit"
+        maxRedeem:
+          $ref: "#/components/schemas/DecomposedExitLimit"
+
+    VaultOwnership:
+      type: "object"
+      description: "Holder share balance, implied net asset value, and open async state (`CVS-ECOSYSTEM.md` §6.3.1)."
+      required:
+        - "holderCredential"
+        - "balance"
+        - "impliedAssets"
+        - "requests"
+        - "claims"
+      properties:
+        holderCredential:
+          type: "string"
+          pattern: "^(vk|sc):[0-9a-f]{56}$"
+          description: "Normalized holder credential (`vk:<56-hex>` or `sc:<56-hex>`)."
+        balance:
+          $ref: "#/components/schemas/DecimalString"
+        impliedAssets:
+          $ref: "#/components/schemas/DecimalString"
+        requests:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/RequestItem"
+        claims:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ClaimItem"
+
+    UtxoRef:
+      type: "object"
+      description: "Ready-to-build UTxO reference descriptor for transaction builders and discovery."
+      required:
+        - "utxoRef"
+      properties:
+        utxoRef:
+          $ref: "#/components/schemas/OutRefString"
+        address:
+          type: "string"
+        lovelace:
+          $ref: "#/components/schemas/DecimalString"
+        datumCbor:
+          oneOf:
+            - $ref: "#/components/schemas/HexString"
+            - type: "null"
+
+    VaultContext:
+      type: "object"
+      description: |
+        Ready-to-build UTxO and reference script context returned by
+        `POST /v1/vaults/{vaultId}/read` (`CVS-ECOSYSTEM.md` §6.3.1). Includes
+        live CIP-113 companion custody UTxOs (both underlying and Tier-1 receipt
+        custody UTxOs), global reference script `OutRef`s, and cached
+        `valuationEnvelopeCbor` when managed.
+      required:
+        - "configUtxo"
+        - "stateUtxo"
+        - "metadataUtxo"
+        - "cip113CustodyUtxos"
+        - "referenceScripts"
+      properties:
+        configUtxo:
+          $ref: "#/components/schemas/UtxoRef"
+        stateUtxo:
+          $ref: "#/components/schemas/UtxoRef"
+        metadataUtxo:
+          oneOf:
+            - $ref: "#/components/schemas/UtxoRef"
+            - type: "null"
+        registryUtxo:
+          oneOf:
+            - $ref: "#/components/schemas/UtxoRef"
+            - type: "null"
+        cip113CustodyUtxos:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Cip113CustodyUtxo"
+        referenceScripts:
+          type: "object"
+          additionalProperties:
+            oneOf:
+              - $ref: "#/components/schemas/OutRefString"
+              - type: "null"
+        valuationEnvelopeCbor:
+          oneOf:
+            - $ref: "#/components/schemas/HexString"
+            - type: "null"
+
+    VaultReadResponse:
+      type: "object"
+      description: "Response body for `POST /v1/vaults/{vaultId}/read` (`CVS-ECOSYSTEM.md` §6.3.1)."
+      required:
+        - "vaultId"
+        - "basis"
+        - "asOfPosixMs"
+      properties:
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        basis:
+          $ref: "#/components/schemas/BasisCursor"
+        asOfPosixMs:
+          type: "integer"
+          minimum: 0
+        snapshot:
+          $ref: "#/components/schemas/VaultSnapshot"
+        nav:
+          $ref: "#/components/schemas/VaultNavReport"
+        maxLimits:
+          $ref: "#/components/schemas/VaultMaxLimits"
+        ownership:
+          $ref: "#/components/schemas/VaultOwnership"
+        context:
+          description: "`null` for `closed` vaults."
+          oneOf:
+            - $ref: "#/components/schemas/VaultContext"
+            - type: "null"
+        quotes:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/QuoteResponseItem"
+
+    # -------------------------------------------------------------------------
+    # CIP-113 Custody, Async Requests, Claims & Discovery
+    # -------------------------------------------------------------------------
+    Cip113CustodyRole:
+      type: "string"
+      enum:
+        - "vault_custody"
+        - "request_escrow"
+        - "claim_escrow"
+
+    Cip113CustodyStatus:
+      type: "string"
+      enum:
+        - "unspent"
+        - "spent"
+
+    Cip113CustodyUtxo:
+      type: "object"
+      description: "Paired CIP-113 companion custody or escrow UTxO (`cip113_custody_utxos`, CVS-ECOSYSTEM §6.2)."
+      required:
+        - "utxoRef"
+        - "vaultId"
+        - "role"
+        - "pairedRef"
+        - "programmableLogicBase"
+        - "stakeScriptHash"
+        - "assetPolicy"
+        - "assetName"
+        - "quantity"
+        - "lovelace"
+        - "status"
+      properties:
+        utxoRef:
+          $ref: "#/components/schemas/OutRefString"
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        role:
+          $ref: "#/components/schemas/Cip113CustodyRole"
+        pairedRef:
+          description: "Paired `request_ref` or `claim_ref`, or `null` for `vault_custody`."
+          oneOf:
+            - $ref: "#/components/schemas/OutRefString"
+            - type: "null"
+        programmableLogicBase:
+          $ref: "#/components/schemas/Hash28"
+        stakeScriptHash:
+          $ref: "#/components/schemas/Hash28"
+        assetPolicy:
+          $ref: "#/components/schemas/Hash28"
+        assetName:
+          $ref: "#/components/schemas/AssetNameHex"
+        quantity:
+          $ref: "#/components/schemas/DecimalString"
+        lovelace:
+          $ref: "#/components/schemas/DecimalString"
+        status:
+          $ref: "#/components/schemas/Cip113CustodyStatus"
+        createdSlot:
+          type: "integer"
+          minimum: 0
+        spentSlot:
+          type: ["integer", "null"]
+          minimum: 0
+
+    RequestStatus:
+      type: "string"
+      enum:
+        - "open"
+        - "settled"
+        - "cancelled"
+        - "expired_refunded"
+
+    RequestRecoveryHeader:
+      type: "object"
+      description: "Always-recoverable outer header of an async `RequestDatum`."
+      required:
+        - "vaultId"
+        - "controller"
+        - "refundAddress"
+        - "deadlinePosixMs"
+      properties:
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        controller:
+          description: "Encoded `RoleAuth` string or structured `RoleAuth` object."
+          oneOf:
+            - type: "string"
+            - $ref: "#/components/schemas/RoleAuth"
+        refundAddress:
+          type: "string"
+        deadlinePosixMs:
+          $ref: "#/components/schemas/PosixMsValue"
+
+    RequestBody:
+      type: "object"
+      description: "Parsed economic body of a valid async `RequestDatum`."
+      required:
+        - "configVersion"
+        - "kind"
+        - "offered"
+        - "minimumOutput"
+        - "receiver"
+        - "deliveryMode"
+        - "carryLovelace"
+        - "settlerFee"
+        - "allowPartialFill"
+        - "epochId"
+      properties:
+        configVersion:
+          type: "integer"
+          minimum: 0
+        kind:
+          type: "string"
+          enum:
+            - "deposit"
+            - "redeem"
+            - "DepositExactGross"
+            - "RedeemExactShares"
+        offered:
+          $ref: "#/components/schemas/DecimalString"
+        minimumOutput:
+          $ref: "#/components/schemas/DecimalString"
+        receiver:
+          type: "string"
+        deliveryMode:
+          type: "string"
+          enum:
+            - "funded_claim"
+            - "direct_delivery"
+            - "FundedClaim"
+            - "DirectDelivery"
+        carryLovelace:
+          $ref: "#/components/schemas/DecimalString"
+        settlerFee:
+          $ref: "#/components/schemas/DecimalString"
+        allowPartialFill:
+          type: "boolean"
+        epochId:
+          oneOf:
+            - $ref: "#/components/schemas/DecimalString"
+            - type: "null"
+
+    RequestItem:
+      type: "object"
+      description: "Async request item returned by `GET /v1/vaults/{vaultId}/requests` (`CVS-ECOSYSTEM.md` §6.3)."
+      required:
+        - "requestRef"
+        - "vaultId"
+        - "status"
+        - "recovery"
+        - "configVersion"
+        - "parentRequestRef"
+        - "utxoValue"
+        - "bodyValid"
+        - "valueValid"
+        - "body"
+        - "cip113EscrowUtxo"
+      properties:
+        requestRef:
+          $ref: "#/components/schemas/OutRefString"
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        status:
+          $ref: "#/components/schemas/RequestStatus"
+        recovery:
+          $ref: "#/components/schemas/RequestRecoveryHeader"
+        configVersion:
+          description: "`null` when `bodyValid` is `false`."
+          type: ["integer", "null"]
+          minimum: 0
+        parentRequestRef:
+          description: "Links a Tier-2 pro-rata remainder request back to its parent request, or `null`."
+          oneOf:
+            - $ref: "#/components/schemas/OutRefString"
+            - type: "null"
+        utxoValue:
+          type: "object"
+          description: "Map of asset unit (`\"lovelace\"` or `<policy56>.<assetNameHex>`) to canonical base-10 quantity."
+          additionalProperties:
+            $ref: "#/components/schemas/DecimalString"
+        bodyValid:
+          type: "boolean"
+        valueValid:
+          type: "boolean"
+        body:
+          description: "`null` when `bodyValid` is `false` (opaque/malformed body still recoverable via `recovery`)."
+          oneOf:
+            - $ref: "#/components/schemas/RequestBody"
+            - type: "null"
+        cip113EscrowUtxo:
+          description: "Paired CIP-113 `request_escrow` UTxO, or `null`."
+          oneOf:
+            - $ref: "#/components/schemas/Cip113CustodyUtxo"
+            - type: "null"
+        createdSlot:
+          type: "integer"
+          minimum: 0
+        resolvedSlot:
+          type: ["integer", "null"]
+          minimum: 0
+        resolvedTxId:
+          oneOf:
+            - $ref: "#/components/schemas/Hash32"
+            - type: "null"
+        rawDatumCbor:
+          description: "Raw on-chain CBOR hex bytes of the `RequestDatum` inline datum (enables lossless recovery even for malformed/opaque bodies)."
+          $ref: "#/components/schemas/HexString"
+
+    ClaimStatus:
+      type: "string"
+      enum:
+        - "unclaimed"
+        - "delivered"
+
+    ClaimItem:
+      type: "object"
+      description: "Funded async claim item returned by `GET /v1/vaults/{vaultId}/claims` (`CVS-ECOSYSTEM.md` §6.3)."
+      required:
+        - "claimRef"
+        - "vaultId"
+        - "requestRef"
+        - "stateRef"
+        - "status"
+        - "assetPolicy"
+        - "assetName"
+        - "economicQuantity"
+        - "receiver"
+        - "carriedLovelace"
+        - "cip113EscrowUtxo"
+      properties:
+        claimRef:
+          $ref: "#/components/schemas/OutRefString"
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        requestRef:
+          $ref: "#/components/schemas/OutRefString"
+        stateRef:
+          $ref: "#/components/schemas/OutRefString"
+        status:
+          $ref: "#/components/schemas/ClaimStatus"
+        assetPolicy:
+          description: "`null` when the claimed asset is native ADA."
+          oneOf:
+            - $ref: "#/components/schemas/Hash28"
+            - type: "null"
+        assetName:
+          description: "`null` when the claimed asset is native ADA."
+          oneOf:
+            - $ref: "#/components/schemas/AssetNameHex"
+            - type: "null"
+        economicQuantity:
+          $ref: "#/components/schemas/DecimalString"
+        receiver:
+          type: "string"
+        carriedLovelace:
+          $ref: "#/components/schemas/DecimalString"
+        cip113EscrowUtxo:
+          description: "Paired CIP-113 `claim_escrow` UTxO, or `null`."
+          oneOf:
+            - $ref: "#/components/schemas/Cip113CustodyUtxo"
+            - type: "null"
+        createdSlot:
+          type: "integer"
+          minimum: 0
+        deliveredSlot:
+          type: ["integer", "null"]
+          minimum: 0
+        deliveredTxId:
+          oneOf:
+            - $ref: "#/components/schemas/Hash32"
+            - type: "null"
+
+    DiscoverVaultResponse:
+      type: "object"
+      description: "`GET /v1/discover?share={policy}.{assetName}` response (`DiscoverVaultDto`, CVS-ECOSYSTEM §6.3)."
+      required:
+        - "vaultId"
+        - "factoryPolicy"
+        - "shareProfile"
+        - "configUtxo"
+        - "stateUtxo"
+        - "metadata"
+        - "basis"
+      properties:
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        factoryPolicy:
+          oneOf:
+            - $ref: "#/components/schemas/Hash28"
+            - type: "null"
+        shareProfile:
+          $ref: "#/components/schemas/ShareProfileKind"
+        configUtxo:
+          $ref: "#/components/schemas/UtxoRef"
+        stateUtxo:
+          description: "`null` after `FinalizeClose` when `(P, \"STATE\")` has been burned."
+          oneOf:
+            - $ref: "#/components/schemas/UtxoRef"
+            - type: "null"
+        metadata:
+          oneOf:
+            - $ref: "#/components/schemas/VaultMetadata"
+            - type: "null"
+        basis:
+          $ref: "#/components/schemas/BasisCursor"
+
+    # -------------------------------------------------------------------------
+    # Cursor-Paginated Envelopes
+    # -------------------------------------------------------------------------
+    PaginatedVaults:
+      type: "object"
+      description: "Cursor-paginated list of `VaultSummary` records."
+      required:
+        - "items"
+        - "nextCursor"
+        - "tip"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/VaultSummary"
+        nextCursor:
+          type: ["string", "null"]
+        tip:
+          $ref: "#/components/schemas/TipCursor"
+
+    PaginatedRequests:
+      type: "object"
+      description: "Cursor-paginated list of `RequestItem` records."
+      required:
+        - "items"
+        - "nextCursor"
+        - "tip"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/RequestItem"
+        nextCursor:
+          type: ["string", "null"]
+        tip:
+          $ref: "#/components/schemas/TipCursor"
+
+    PaginatedClaims:
+      type: "object"
+      description: "Cursor-paginated list of `ClaimItem` records."
+      required:
+        - "items"
+        - "nextCursor"
+        - "tip"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ClaimItem"
+        nextCursor:
+          type: ["string", "null"]
+        tip:
+          $ref: "#/components/schemas/TipCursor"
