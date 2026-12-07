@@ -8,8 +8,9 @@
   ],
   "scripts": {
     "test": "node --conditions=development --test 'packages/*/test/*.test.ts'",
-    "typecheck": "../reference/node_modules/.bin/tsc -p tsconfig.json --noEmit",
-    "build": "../reference/node_modules/.bin/tsc -b tsconfig.build.json",
-    "build:clean": "../reference/node_modules/.bin/tsc -b --clean tsconfig.build.json"
+    "test:dist": "node --test 'packages/*/test/*.test.ts'",
+    "typecheck": "node -e 'const fs=require(\"node:fs\"),cp=require(\"node:child_process\");const b=[\"./node_modules/.bin/tsc\",\"../reference/node_modules/.bin/tsc\"].find(p=>fs.existsSync(p))??\"tsc\";process.exit(cp.spawnSync(b,[\"-p\",\"tsconfig.json\",\"--noEmit\"],{stdio:\"inherit\"}).status??1)'",
+    "build": "node -e 'const fs=require(\"node:fs\"),cp=require(\"node:child_process\");const b=[\"./node_modules/.bin/tsc\",\"../reference/node_modules/.bin/tsc\"].find(p=>fs.existsSync(p))??\"tsc\";process.exit(cp.spawnSync(b,[\"-b\",\"tsconfig.build.json\"],{stdio:\"inherit\"}).status??1)'",
+    "build:clean": "node -e 'const fs=require(\"node:fs\"),cp=require(\"node:child_process\");const b=[\"./node_modules/.bin/tsc\",\"../reference/node_modules/.bin/tsc\"].find(p=>fs.existsSync(p))??\"tsc\";process.exit(cp.spawnSync(b,[\"-b\",\"--clean\",\"tsconfig.build.json\"],{stdio:\"inherit\"}).status??1)'"
   }
 }

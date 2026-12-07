@@ -16,7 +16,7 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "typeRoots": ["../reference/node_modules/@types"],
+    "typeRoots": ["./node_modules/@types", "../reference/node_modules/@types"],
     "baseUrl": ".",
     "paths": {
       "@cvs/core": ["./packages/core/src/index.ts"],
@@ -24,7 +24,8 @@
       "@cvs/tx": ["./packages/tx/src/index.ts"],
       "@cvs/client": ["./packages/client/src/index.ts"],
       "@cvs/indexer": ["./packages/indexer/src/index.ts"],
-      "@cvs/keeper": ["./packages/keeper/src/index.ts"]
+      "@cvs/keeper": ["./packages/keeper/src/index.ts"],
+      "@cvs/testing": ["./packages/testing/src/index.ts"]
     }
   },
   "include": [

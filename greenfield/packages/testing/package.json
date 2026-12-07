@@ -1,0 +1,23 @@
+{
+  "name": "@cvs/testing",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Real Plutus V3 UPLC evaluation harness (via native aiken tx simulate) and spec-drift verification for Cardano Vault Standard (CVS-WIRE-3)",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@cvs/core": "0.1.0",
+    "@cvs/schemas": "0.1.0",
+    "@cvs/tx": "0.1.0",
+    "@cvs/client": "0.1.0",
+    "@cvs/indexer": "0.1.0",
+    "@cvs/keeper": "0.1.0"
+  }
+}

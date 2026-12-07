@@ -805,6 +805,7 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
       entry.assetPolicy === null ||
       matchedInputs.some((inp) => utxoHasPolicy(inp, entry.assetPolicy!));
 
+    let hasTransferValidator = false;
     if (hasAssetInPlbInputs) {
       if (entry.ctx?.tokenProofs) {
         gRec.proofs.push(...entry.ctx.tokenProofs);
@@ -821,6 +822,7 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
       // 3. Transfer validator withdrawal (deduplicated)
       const tvHash = entry.ctx?.transferValidator ?? entry.defaultTransferValidator;
       if (tvHash !== undefined) {
+        hasTransferValidator = true;
         addWithdrawalDedup(spec.withdrawals, {
           credential: { type: "Script", hash: tvHash },
           lovelace: 0n,
@@ -836,10 +838,10 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
       entry.ctx?.protocolParamsRef ?? spec.globalRefs?.cip113ProtocolParams,
     );
     if (hasAssetInPlbInputs) {
-      spec.refInputs.push(
-        entry.ctx?.registryNodeRef ?? spec.globalRefs?.cip113RegistryNode,
-        entry.ctx?.transferValidatorRef,
-      );
+      spec.refInputs.push(entry.ctx?.registryNodeRef ?? spec.globalRefs?.cip113RegistryNode);
+      if (hasTransferValidator) {
+        spec.refInputs.push(entry.ctx?.transferValidatorRef);
+      }
     }
   }
 
@@ -872,12 +874,12 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
   }
 
   // Share issuance CIP-113 reference inputs whenever CIP-113 shares are minted or burned
+  // (NOTE: `plBaseRef` is a Spend validator and is already attached above iff a PLB input is spent.)
   if (spec.mintedOrBurnedShares && spec.shareProfile?.kind === "Cip113Programmable") {
     const sCtx = spec.cip113?.share;
     spec.refInputs.push(
       sCtx?.issuanceMintRef,
       sCtx?.issuanceLogicRef,
-      sCtx?.plBaseRef ?? spec.globalRefs?.cip113Base,
       sCtx?.protocolParamsRef ?? spec.globalRefs?.cip113ProtocolParams,
       sCtx?.registryNodeRef ?? spec.globalRefs?.cip113RegistryNode,
     );
@@ -4548,6 +4550,12 @@ export function buildFinalizeCloseTx(params: FinalizeCloseParams): TxPlan {
   };
   const refName = refNftNameOf(config.terms.shareProfile);
   if (params.metadataUtxo) {
+    if (
+      params.metadataUtxo.address.paymentCredential.type !== "Script" ||
+      !hexEq(params.metadataUtxo.address.paymentCredential.hash, config.modules.metadataGuard)
+    ) {
+      throw new Error("FinalizeClose metadataUtxo is not locked at config.modules.metadataGuard");
+    }
     inputs.push(params.metadataUtxo);
     spendRedeemers.push({
       inputRef: params.metadataUtxo.ref,
@@ -4659,7 +4667,7 @@ export function buildFinalizeCloseTx(params: FinalizeCloseParams): TxPlan {
   const refInputs: (OutputReference | undefined)[] = [
     params.globalRefs?.stateGuard,
     params.globalRefs?.configGuard,
-    params.globalRefs?.metadataGuard,
+    params.metadataUtxo ? params.globalRefs?.metadataGuard : undefined,
     params.globalRefs?.lifecycleLogic,
   ];
 

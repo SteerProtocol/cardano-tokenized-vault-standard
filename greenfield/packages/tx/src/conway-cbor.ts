@@ -3022,6 +3022,30 @@ function writePostAlonzoOutput(
   }
 }
 
+/** Encode a CBOR array of Conway `transaction_input` tuples `[txIdBytes, index]` (e.g. for `aiken tx simulate`). */
+export function encodeConwayTxInputsCbor(inputs: readonly OutputReference[]): Uint8Array {
+  const writer = new ConwayCborWriter(16 + inputs.length * 40);
+  writer.writeArrayHeader(inputs.length);
+  for (const ref of inputs) {
+    writeOutRef(writer, ref);
+  }
+  return writer.toUint8Array();
+}
+
+/** Encode a CBOR array of Conway Post-Alonzo `transaction_output` maps (e.g. for `aiken tx simulate`). */
+export function encodeConwayTxOutputsCbor(
+  networkId: CardanoNetworkId,
+  outputs: readonly ConwayTxOutputEncodeInput[],
+): Uint8Array {
+  assertNetworkId(networkId);
+  const writer = new ConwayCborWriter(64 + outputs.length * 128);
+  writer.writeArrayHeader(outputs.length);
+  for (const out of outputs) {
+    writePostAlonzoOutput(writer, networkId, out);
+  }
+  return writer.toUint8Array();
+}
+
 function writeStakeCredential(writer: ConwayCborWriter, cred: Credential): void {
   const hashBytes = hexToBytes(cred.hash);
   if (hashBytes.length !== 28) {

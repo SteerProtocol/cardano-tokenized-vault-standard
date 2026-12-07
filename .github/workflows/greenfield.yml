@@ -1,0 +1,119 @@
+name: Greenfield CVS-3
+
+on:
+  push:
+    paths: ["greenfield/**", ".github/workflows/greenfield.yml"]
+  pull_request:
+    paths: ["greenfield/**", ".github/workflows/greenfield.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: greenfield-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+
+      - uses: aiken-lang/setup-aiken@6c34dba56aaf48922bdb18943d5de25608297650 # v1
+        with:
+          version: v1.1.22
+
+      - name: Install TypeScript build-only toolchain and link @cvs/* workspaces
+        run: |
+          npm --prefix greenfield install \
+            --workspaces=false \
+            --no-save \
+            --no-package-lock \
+            --ignore-scripts \
+            --no-audit \
+            --no-fund \
+            typescript@5.9.3 @types/node@24.0.0
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const scopeDir = path.resolve("greenfield/node_modules/@cvs");
+            fs.mkdirSync(scopeDir, { recursive: true });
+            for (const entry of fs.readdirSync("greenfield/packages", { withFileTypes: true })) {
+              if (!entry.isDirectory()) continue;
+              const linkPath = path.join(scopeDir, entry.name);
+              fs.rmSync(linkPath, { recursive: true, force: true });
+              fs.symlinkSync(path.join("..", "..", "packages", entry.name), linkPath, "dir");
+            }
+          '
+
+      - name: Aiken check, silent-trace build, blueprint freshness, and script-size gate (< 16,000 B)
+        run: |
+          aiken check greenfield/contracts
+          aiken build --trace-level silent greenfield/contracts
+          git diff --exit-code greenfield/contracts/plutus.json
+          node -e '
+            const fs = require("node:fs");
+            const bp = JSON.parse(fs.readFileSync("greenfield/contracts/plutus.json", "utf8"));
+            const MAX_BYTES = 16000;
+            const sizes = new Map();
+            for (const v of bp.validators) {
+              const name = v.title.split(".").slice(0, 2).join(".");
+              const bytes = v.compiledCode.length / 2;
+              sizes.set(name, Math.max(sizes.get(name) ?? 0, bytes));
+            }
+            let failed = false;
+            for (const [name, bytes] of [...sizes.entries()].sort((a, b) => b[1] - a[1])) {
+              const ok = bytes < MAX_BYTES;
+              console.log(`${ok ? "OK  " : "FAIL"} ${String(bytes).padStart(6)} B  ${name}`);
+              if (!ok) failed = true;
+            }
+            console.log(`Checked ${sizes.size} validators (${bp.validators.length} handlers) against < ${MAX_BYTES} B ceiling.`);
+            if (sizes.size === 0 || failed) process.exit(1);
+          '
+
+      - name: TypeScript project build and strict typecheck
+        working-directory: greenfield
+        run: |
+          npm run build
+          npm run typecheck
+
+      - name: Run full test suite (compiled dist/ and dev src/)
+        working-directory: greenfield
+        run: |
+          npm run test:dist
+          npm test
+
+      - name: Validate OpenAPI v1 YAML and internal $ref integrity
+        run: |
+          ruby -ryaml -e '
+            doc = YAML.load_file("greenfield/specs/openapi/cvs-api-v1.yaml")
+            abort("Expected openapi 3.1.0, got #{doc["openapi"].inspect}") unless doc["openapi"] == "3.1.0"
+            abort("Expected 10 paths, got #{doc["paths"]&.size.inspect}") unless doc["paths"].is_a?(Hash) && doc["paths"].size == 10
+            schemas = doc.dig("components", "schemas")
+            abort("Expected 71 schemas, got #{schemas&.size.inspect}") unless schemas.is_a?(Hash) && schemas.size == 71
+            refs = []
+            walk = ->(node) {
+              case node
+              when Hash
+                refs << node["$ref"] if node["$ref"].is_a?(String)
+                node.each_value { |v| walk.call(v) }
+              when Array
+                node.each { |v| walk.call(v) }
+              end
+            }
+            walk.call(doc)
+            abort("Expected refs.size > 0, got 0") unless refs.size > 0
+            missing = refs.reject { |r|
+              next false unless r.start_with?("#/")
+              parts = r.delete_prefix("#/").split("/").map { |s| s.gsub("~1", "/").gsub("~0", "~") }
+              !parts.reduce(doc) { |acc, k| acc.is_a?(Hash) && acc.key?(k) ? acc[k] : (break nil) }.nil?
+            }
+            puts "Validated OpenAPI #{doc["openapi"]}: #{doc["paths"].size} paths, #{schemas.size} schemas, #{refs.size} $refs, #{missing.size} broken"
+            abort("Broken $refs: #{missing.inspect}") unless missing.empty?
+          '

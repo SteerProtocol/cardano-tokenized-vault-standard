@@ -6,6 +6,7 @@
     { "path": "./packages/tx/tsconfig.build.json" },
     { "path": "./packages/client/tsconfig.build.json" },
     { "path": "./packages/indexer/tsconfig.build.json" },
-    { "path": "./packages/keeper/tsconfig.build.json" }
+    { "path": "./packages/keeper/tsconfig.build.json" },
+    { "path": "./packages/testing/tsconfig.build.json" }
   ]
 }
