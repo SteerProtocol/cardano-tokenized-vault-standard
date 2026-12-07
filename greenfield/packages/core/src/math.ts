@@ -3,6 +3,9 @@
 
 import {
   BPS_DENOM,
+  MAX_ENTRY_EXIT_BPS,
+  MAX_MGMT_BPS,
+  MAX_PERF_BPS,
   MGMT_FEE_DENOM,
   MODE_SYNC_ENTRY,
   MODE_SYNC_EXIT,
@@ -245,7 +248,9 @@ export function accrueFees(
     va < 1n ||
     vs < 1n ||
     schedule.managementBps < 0n ||
-    schedule.performanceBps < 0n
+    schedule.managementBps > MAX_MGMT_BPS ||
+    schedule.performanceBps < 0n ||
+    schedule.performanceBps > MAX_PERF_BPS
   ) {
     throw new Error("Invalid accrueFees operands");
   }
@@ -572,9 +577,13 @@ function prepareSyncLimitContext(
     terms.virtualAssets < 1n ||
     terms.virtualShares < 1n ||
     terms.fees.entryBps < 0n ||
+    terms.fees.entryBps > MAX_ENTRY_EXIT_BPS ||
     terms.fees.exitBps < 0n ||
+    terms.fees.exitBps > MAX_ENTRY_EXIT_BPS ||
     terms.fees.managementBps < 0n ||
-    terms.fees.performanceBps < 0n
+    terms.fees.managementBps > MAX_MGMT_BPS ||
+    terms.fees.performanceBps < 0n ||
+    terms.fees.performanceBps > MAX_PERF_BPS
   ) {
     return null;
   }
@@ -634,6 +643,8 @@ function prepareSyncLimitContext(
   } catch {
     return null;
   }
+
+  if (acc.ePre < 0n) return null;
 
   const owedPre = owedFeesOf(acc.feesPre);
   if (owedPre > UQTY_MAX) return null;

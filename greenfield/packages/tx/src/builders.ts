@@ -29,6 +29,7 @@ import {
   calcClaimFeeShares,
   calcWipeoutRedeem,
   compareOutRef,
+  encodePlutusDataHex,
   evalPause,
   initialEpochState,
   navWithinCircuitBreaker,
@@ -208,13 +209,24 @@ function addInputDedup(inputs: Utxo[], utxo: Utxo): void {
   }
 }
 
+function plutusDataEqual(a: PlutusData | null, b: PlutusData | null): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return encodePlutusDataHex(a) === encodePlutusDataHex(b);
+}
+
 function addSpendRedeemerDedup(
   spendRedeemers: SpendRedeemerEntry[],
   entry: SpendRedeemerEntry,
 ): void {
   const key = outRefKey(entry.inputRef);
-  if (!spendRedeemers.some((e) => outRefKey(e.inputRef) === key)) {
+  const existing = spendRedeemers.find((e) => outRefKey(e.inputRef) === key);
+  if (!existing) {
     spendRedeemers.push(entry);
+    return;
+  }
+  if (!plutusDataEqual(existing.redeemer, entry.redeemer)) {
+    throw new Error(`Conflicting spend redeemer for input ${key}`);
   }
 }
 
@@ -222,13 +234,24 @@ function addWithdrawalDedup(
   withdrawals: PlannedWithdrawal[],
   entry: PlannedWithdrawal,
 ): void {
-  const exists = withdrawals.some(
+  const existing = withdrawals.find(
     (w) =>
       w.credential.type === entry.credential.type &&
       hexEq(w.credential.hash, entry.credential.hash),
   );
-  if (!exists) {
+  if (!existing) {
     withdrawals.push(entry);
+    return;
+  }
+  if (existing.lovelace !== entry.lovelace) {
+    throw new Error(
+      `Conflicting withdrawal lovelace for ${entry.credential.type}(${entry.credential.hash}): ${existing.lovelace} !== ${entry.lovelace}`,
+    );
+  }
+  if (!plutusDataEqual(existing.redeemer, entry.redeemer)) {
+    throw new Error(
+      `Conflicting withdrawal redeemer for ${entry.credential.type}(${entry.credential.hash})`,
+    );
   }
 }
 
@@ -429,6 +452,7 @@ export interface RoleAuthWitnessTarget {
   readonly spendRedeemers: SpendRedeemerEntry[];
   readonly requiredSigners: Hash28[];
   readonly refInputs: (OutputReference | undefined)[];
+  readonly plbScriptHashes?: readonly Hash28[];
 }
 
 /**
@@ -457,6 +481,15 @@ export function applyRoleAuthWitness(
     }
   }
 
+  const seenCapNfts = new Map<
+    string,
+    {
+      readonly returnAddress: Address;
+      readonly returnDatum: PlutusData | null;
+      readonly spendRedeemer: PlutusData | undefined;
+    }
+  >();
+
   for (const w of witnesses) {
     switch (w.kind) {
       case "Key":
@@ -473,8 +506,61 @@ export function applyRoleAuthWitness(
           for (const s of w.extraSigners) addSignerDedup(target.requiredSigners, s);
         }
         break;
-      case "CapabilityNft":
-        addInputDedup(target.inputs, w.nftUtxo);
+      case "CapabilityNft": {
+        const refKey = outRefKey(w.nftUtxo.ref);
+        const payCred = w.nftUtxo.address.paymentCredential;
+        if (payCred.type === "VerificationKey" && w.spendRedeemer !== undefined) {
+          throw new Error(
+            `CapabilityNft UTxO ${refKey} has VerificationKey payment credential and must not specify spendRedeemer`,
+          );
+        }
+        if (payCred.type === "Script" && w.spendRedeemer === undefined) {
+          const handledByPlb = (target.plbScriptHashes ?? []).some((h) => hexEq(h, payCred.hash));
+          if (!handledByPlb) {
+            throw new Error(
+              `Script-locked CapabilityNft UTxO ${refKey} requires spendRedeemer (unless handled by a CIP-113 PLB protocol)`,
+            );
+          }
+        }
+
+        const effectiveReturnAddr = w.returnAddress ?? w.nftUtxo.address;
+        const effectiveReturnDatum = w.returnDatum !== undefined ? w.returnDatum : w.nftUtxo.datum;
+
+        const prevCap = seenCapNfts.get(refKey);
+        if (prevCap !== undefined) {
+          const sameRedeemer =
+            (prevCap.spendRedeemer === undefined && w.spendRedeemer === undefined) ||
+            (prevCap.spendRedeemer !== undefined &&
+              w.spendRedeemer !== undefined &&
+              plutusDataEqual(prevCap.spendRedeemer, w.spendRedeemer));
+          if (
+            !addressesEqual(prevCap.returnAddress, effectiveReturnAddr) ||
+            !plutusDataEqual(prevCap.returnDatum, effectiveReturnDatum) ||
+            !sameRedeemer
+          ) {
+            throw new Error(`Conflicting duplicate CapabilityNft witness for UTxO ${refKey}`);
+          }
+          // Identical CapabilityNft witness repeated: skip duplicate input & return output
+          if (w.refScript) target.refInputs.push(w.refScript);
+          if (w.extraSigners) {
+            for (const s of w.extraSigners) addSignerDedup(target.requiredSigners, s);
+          }
+          break;
+        }
+
+        if (target.inputs.some((u) => outRefKey(u.ref) === refKey)) {
+          throw new Error(
+            `CapabilityNft witness UTxO ${refKey} collides with an existing non-auth transaction input`,
+          );
+        }
+
+        seenCapNfts.set(refKey, {
+          returnAddress: effectiveReturnAddr,
+          returnDatum: effectiveReturnDatum,
+          spendRedeemer: w.spendRedeemer,
+        });
+
+        target.inputs.push(w.nftUtxo);
         if (w.spendRedeemer !== undefined) {
           addSpendRedeemerDedup(target.spendRedeemers, {
             inputRef: w.nftUtxo.ref,
@@ -482,9 +568,9 @@ export function applyRoleAuthWitness(
           });
         }
         target.outputs.push({
-          address: w.returnAddress ?? w.nftUtxo.address,
+          address: effectiveReturnAddr,
           value: w.nftUtxo.value,
-          datum: w.returnDatum !== undefined ? w.returnDatum : w.nftUtxo.datum,
+          datum: effectiveReturnDatum,
           referenceScriptHash: null,
         });
         if (w.refScript) target.refInputs.push(w.refScript);
@@ -492,6 +578,7 @@ export function applyRoleAuthWitness(
           for (const s of w.extraSigners) addSignerDedup(target.requiredSigners, s);
         }
         break;
+      }
     }
   }
 }
@@ -710,27 +797,32 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
       gRec = { hash: entry.protocol.programmableLogicGlobal, proofs: [] };
       plGlobals.set(gKey, gRec);
     }
-    if (entry.ctx?.tokenProofs) {
-      gRec.proofs.push(...entry.ctx.tokenProofs);
-    }
-    if (entry.ctx?.plGlobalRedeemer && !gRec.customRedeemer) {
-      gRec.customRedeemer = entry.ctx.plGlobalRedeemer;
-    }
 
-    // 3. Transfer validator withdrawal (deduplicated)
-    if (entry.ctx?.transferValidator) {
-      addWithdrawalDedup(spec.withdrawals, {
-        credential: { type: "Script", hash: entry.ctx.transferValidator },
-        lovelace: 0n,
-        redeemer: transferValidatorRedeemer(entry.ctx.transferValidatorRedeemer),
-      });
-    } else if (entry.defaultTransferValidator !== undefined) {
-      const shouldWithdraw =
-        entry.assetPolicy === null ||
-        matchedInputs.some((inp) => utxoHasPolicy(inp, entry.assetPolicy!));
-      if (shouldWithdraw) {
+    // Gate asset-specific proofs, plGlobalRedeemer, transferValidator, and registry/validator refs
+    // on whether this entry's assetPolicy actually appears in the spent PLB inputs.
+    // Prevents cross-asset leakage when underlying & share share one global programmable_logic_base.
+    const hasAssetInPlbInputs =
+      entry.assetPolicy === null ||
+      matchedInputs.some((inp) => utxoHasPolicy(inp, entry.assetPolicy!));
+
+    if (hasAssetInPlbInputs) {
+      if (entry.ctx?.tokenProofs) {
+        gRec.proofs.push(...entry.ctx.tokenProofs);
+      }
+      if (entry.ctx?.plGlobalRedeemer) {
+        if (gRec.customRedeemer && !plutusDataEqual(gRec.customRedeemer, entry.ctx.plGlobalRedeemer)) {
+          throw new Error(
+            `Conflicting plGlobalRedeemer overrides for programmable_logic_global ${gRec.hash}`,
+          );
+        }
+        gRec.customRedeemer = entry.ctx.plGlobalRedeemer;
+      }
+
+      // 3. Transfer validator withdrawal (deduplicated)
+      const tvHash = entry.ctx?.transferValidator ?? entry.defaultTransferValidator;
+      if (tvHash !== undefined) {
         addWithdrawalDedup(spec.withdrawals, {
-          credential: { type: "Script", hash: entry.defaultTransferValidator },
+          credential: { type: "Script", hash: tvHash },
           lovelace: 0n,
           redeemer: transferValidatorRedeemer(entry.ctx?.transferValidatorRedeemer),
         });
@@ -742,9 +834,13 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
       entry.ctx?.plBaseRef ?? spec.globalRefs?.cip113Base,
       entry.ctx?.plGlobalRef ?? spec.globalRefs?.cip113Global,
       entry.ctx?.protocolParamsRef ?? spec.globalRefs?.cip113ProtocolParams,
-      entry.ctx?.registryNodeRef ?? spec.globalRefs?.cip113RegistryNode,
-      entry.ctx?.transferValidatorRef,
     );
+    if (hasAssetInPlbInputs) {
+      spec.refInputs.push(
+        entry.ctx?.registryNodeRef ?? spec.globalRefs?.cip113RegistryNode,
+        entry.ctx?.transferValidatorRef,
+      );
+    }
   }
 
   for (const gRec of plGlobals.values()) {
@@ -755,25 +851,23 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
     });
   }
 
-  // Fallback for standalone PLB escrow inputs where the caller did not supply Cip113ProtocolRef
+  // Fail closed: EVERY extraPlbInputs script UTxO MUST be covered by a known Cip113ProtocolRef
+  // so a PLB escrow spend can NEVER emit a pl_base Spend redeemer without withdrawing pl_global.
   if (spec.extraPlbInputs && spec.extraPlbInputs.length > 0) {
-    let anyExtra = false;
     for (const u of spec.extraPlbInputs) {
-      if (u.address.paymentCredential.type === "Script") {
-        addSpendRedeemerDedup(spec.spendRedeemers, {
-          inputRef: u.ref,
-          redeemer: plBaseSpendRedeemer(),
-        });
-        anyExtra = true;
+      if (u.address.paymentCredential.type !== "Script") {
+        throw new Error(
+          `CIP-113 PLB escrow input ${outRefKey(u.ref)} must be locked at a Script payment credential`,
+        );
       }
-    }
-    if (anyExtra) {
-      spec.refInputs.push(
-        spec.globalRefs?.cip113Base,
-        spec.globalRefs?.cip113Global,
-        spec.globalRefs?.cip113ProtocolParams,
-        spec.globalRefs?.cip113RegistryNode,
-      );
+      const plBaseHash = u.address.paymentCredential.hash;
+      const covered = entries.some((e) => hexEq(e.protocol.programmableLogicBase, plBaseHash));
+      if (!covered) {
+        throw new Error(
+          `Missing Cip113ProtocolRef for PLB escrow input ${outRefKey(u.ref)} (plBase=${plBaseHash}); ` +
+            `cannot spend programmable_logic_base without wiring programmable_logic_global withdrawal`,
+        );
+      }
     }
   }
 
@@ -788,6 +882,116 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
       sCtx?.registryNodeRef ?? spec.globalRefs?.cip113RegistryNode,
     );
   }
+}
+
+function collectPlbBases(spec: {
+  readonly underlyingCip113?: Cip113ProtocolRef | null;
+  readonly shareProfile?: ShareTokenProfile | null;
+  readonly cip113?: Cip113TxContext;
+  readonly extraProtocols?: readonly { readonly protocol: Cip113ProtocolRef }[];
+}): Hash28[] {
+  const out: Hash28[] = [];
+  if (spec.underlyingCip113) out.push(spec.underlyingCip113.programmableLogicBase);
+  if (spec.shareProfile?.kind === "Cip113Programmable") {
+    out.push(spec.shareProfile.protocol.programmableLogicBase);
+  }
+  for (const ep of spec.cip113?.extraProtocols ?? []) {
+    out.push(ep.protocol.programmableLogicBase);
+  }
+  for (const ep of spec.extraProtocols ?? []) {
+    out.push(ep.protocol.programmableLogicBase);
+  }
+  return out;
+}
+
+function appendCip113ContextsForProtocol(
+  extraProtocols: (Cip113AssetContext & { readonly protocol: Cip113ProtocolRef })[],
+  protocol: Cip113ProtocolRef,
+  assetCtx?: Cip113AssetContext,
+  txCtx?: Cip113TxContext,
+): void {
+  let pushed = false;
+  if (assetCtx !== undefined) {
+    extraProtocols.push({ ...assetCtx, protocol });
+    pushed = true;
+  }
+  if (txCtx?.underlying !== undefined) {
+    extraProtocols.push({ ...txCtx.underlying, protocol });
+    pushed = true;
+  }
+  if (txCtx?.share !== undefined) {
+    extraProtocols.push({ ...txCtx.share, protocol });
+    pushed = true;
+  }
+  if (!pushed) {
+    extraProtocols.push({ protocol });
+  }
+}
+
+function assertStateConfigAndSequence(
+  config: ConfigDatum,
+  state: StateDatum,
+  label: string,
+): void {
+  if (state.configVersion !== config.configVersion) {
+    throw new Error(
+      `${label}: StateDatum.configVersion (${state.configVersion}) does not match ConfigDatum.configVersion (${config.configVersion})`,
+    );
+  }
+  if (!validUQty(state.sequence + 1n)) {
+    throw new Error(`${label}: StateDatum.sequence + 1 overflowed UQty`);
+  }
+}
+
+function wireCompanionCustodyDelta(params: {
+  readonly underlyingCip113: Cip113ProtocolRef | null;
+  readonly underlying: Asset;
+  readonly vaultId: Hash28;
+  readonly stateInputRef: OutputReference;
+  readonly underlyingDelta: bigint;
+  readonly companionCustodyInputs?: readonly Utxo[];
+  readonly inputs: Utxo[];
+  readonly outputs: PlannedOutput[];
+  readonly withdrawals: PlannedWithdrawal[];
+  readonly contextLabel: string;
+}): void {
+  if (params.underlyingCip113 === null || params.underlyingDelta === 0n) return;
+  const custInputs = params.companionCustodyInputs ?? [];
+  if (custInputs.length === 0) {
+    throw new Error(`${params.contextLabel} requires companionCustodyInputs`);
+  }
+  const expectedAddr = companionCustodyAddress(
+    params.underlyingCip113.programmableLogicBase,
+    params.vaultId,
+  );
+  const seenCustRefs = new Set<string>();
+  let totalCustVal = mkValue(0n);
+  for (const ci of custInputs) {
+    const key = outRefKey(ci.ref);
+    if (seenCustRefs.has(key)) {
+      throw new Error(`${params.contextLabel}: duplicate companionCustodyInput ${key}`);
+    }
+    seenCustRefs.add(key);
+    if (!addressesEqual(ci.address, expectedAddr)) {
+      throw new Error(
+        `${params.contextLabel}: companionCustodyInput ${key} address does not match companionCustodyAddress`,
+      );
+    }
+    addInputDedup(params.inputs, ci);
+    totalCustVal = mergeValues(totalCustVal, ci.value);
+  }
+  const nextCustVal = addAssetToValue(totalCustVal, params.underlying, params.underlyingDelta);
+  params.outputs.push({
+    address: expectedAddr,
+    value: nextCustVal,
+    datum: null,
+    referenceScriptHash: null,
+  });
+  addWithdrawalDedup(params.withdrawals, {
+    credential: { type: "Script", hash: params.vaultId },
+    lovelace: 0n,
+    redeemer: encodeVaultWithdrawRedeemer({ stateInputRef: params.stateInputRef }),
+  });
 }
 
 function wireShareSupplyDelta(params: {
@@ -844,6 +1048,7 @@ export interface InitializeVaultParams {
   };
   readonly metadata?: Cip68VaultMetadata;
   readonly storageLovelace?: bigint;
+  readonly metadataLovelace?: bigint;
   readonly companionLovelace?: bigint;
   /** Register `shareProfile.issuanceLogic` stake credential during genesis (CIP-113 shares) */
   readonly registerIssuanceLogic?: boolean;
@@ -975,6 +1180,26 @@ export function buildInitializeVaultTx(p: InitializeVaultParams): TxPlan {
   };
   if (needsMeta) {
     if (!p.metadata) throw new Error("Cip68Default vault genesis requires CIP-68 metadata");
+    if (!hexEq(p.metadata.vaultId, p.vaultId)) {
+      throw new Error("InitializeVault metadata.vaultId must match vaultId");
+    }
+    if (!assetsEqual(p.metadata.underlying, p.terms.underlying)) {
+      throw new Error("InitializeVault metadata.underlying must match terms.underlying");
+    }
+    const fpMatch =
+      (factoryPolicy === null && p.metadata.factoryPolicy === null) ||
+      (factoryPolicy !== null &&
+        p.metadata.factoryPolicy !== null &&
+        hexEq(factoryPolicy, p.metadata.factoryPolicy));
+    if (!fpMatch) {
+      throw new Error(
+        "InitializeVault metadata.factoryPolicy must match factoryRegistration.factoryPolicy",
+      );
+    }
+    const metaLovelace = p.metadataLovelace ?? 2_000_000n;
+    if (!validUQtyPos(metaLovelace)) {
+      throw new Error(`InitializeVault metadataLovelace must be positive UQty, got ${metaLovelace}`);
+    }
     metadataOutput = outputs.length;
     const refName = refNftNameOf(p.terms.shareProfile);
     vaultMintTokens[refName] = 1n;
@@ -983,10 +1208,14 @@ export function buildInitializeVaultTx(p: InitializeVaultParams): TxPlan {
         paymentCredential: { type: "Script", hash: p.modules.metadataGuard },
         stakeCredential: null,
       },
-      value: mkValue(2_000_000n, { [assetKey(p.vaultId, refName)]: 1n }),
+      value: mkValue(metaLovelace, { [assetKey(p.vaultId, refName)]: 1n }),
       datum: encodeCip68MetadataDatum(p.metadata),
       referenceScriptHash: null,
     });
+  } else if (p.metadataLovelace !== undefined && !validUQtyPos(p.metadataLovelace)) {
+    throw new Error(
+      `InitializeVault metadataLovelace must be positive UQty, got ${p.metadataLovelace}`,
+    );
   }
 
   // Optional Output 3: CIP-113 companion custody anchor UTxO
@@ -1038,6 +1267,13 @@ export function buildInitializeVaultTx(p: InitializeVaultParams): TxPlan {
 
   // Optional CIP-113 share issuance logic registration & atomic RegistryInsert carve-out
   if (p.terms.shareProfile.kind === "Cip113Programmable") {
+    if (p.registerIssuanceLogic && p.atomicRegistryInsert) {
+      throw new Error(
+        "InitializeVault cannot combine registerIssuanceLogic and atomicRegistryInsert in the same tx: " +
+          "Cardano ledger validates withdrawals before certificates (StakeKeyNotRegistered); " +
+          "register issuanceLogic stake credential in a prior transaction before atomicRegistryInsert",
+      );
+    }
     if (p.registerIssuanceLogic) {
       certificates.push({
         kind: "RegisterCredential",
@@ -1122,9 +1358,7 @@ export function buildSyncTx(p: SyncTxParams): TxPlan {
   if (config.modules.syncLogic === null) {
     throw new Error("Vault has syncLogic == None");
   }
-  if (state.configVersion !== config.configVersion) {
-    throw new Error("StateDatum.configVersion does not match ConfigDatum.configVersion");
-  }
+  assertStateConfigAndSequence(config, state, "Sync");
   if (state.epoch !== null && state.epoch.phase !== "EpochOpen") {
     throw new Error(`Sync operations blocked while epoch phase is ${state.epoch.phase}`);
   }
@@ -1462,27 +1696,18 @@ export function buildSyncTx(p: SyncTxParams): TxPlan {
   ];
 
   // CIP-113 companion custody UTxO conservation
-  if (terms.underlyingCip113 !== null && idlePost !== state.idleAssets) {
-    const custInputs = p.companionCustodyInputs ?? [];
-    if (custInputs.length === 0) {
-      throw new Error("CIP-113 underlying sync tx requires companionCustodyInputs");
-    }
-    for (const ci of custInputs) addInputDedup(inputs, ci);
-    let totalCustVal = mkValue(0n);
-    for (const ci of custInputs) totalCustVal = mergeValues(totalCustVal, ci.value);
-    const nextCustVal = addAssetToValue(totalCustVal, terms.underlying, idlePost - state.idleAssets);
-    outputs.push({
-      address: companionCustodyAddress(terms.underlyingCip113.programmableLogicBase, config.vaultId),
-      value: nextCustVal,
-      datum: null,
-      referenceScriptHash: null,
-    });
-    addWithdrawalDedup(withdrawals, {
-      credential: { type: "Script", hash: config.vaultId },
-      lovelace: 0n,
-      redeemer: encodeVaultWithdrawRedeemer({ stateInputRef: p.stateUtxo.ref }),
-    });
-  }
+  wireCompanionCustodyDelta({
+    underlyingCip113: terms.underlyingCip113,
+    underlying: terms.underlying,
+    vaultId: config.vaultId,
+    stateInputRef: p.stateUtxo.ref,
+    underlyingDelta: idlePost - state.idleAssets,
+    companionCustodyInputs: p.companionCustodyInputs,
+    inputs,
+    outputs,
+    withdrawals,
+    contextLabel: "CIP-113 underlying sync tx",
+  });
 
   // Share mint / burn policy + CIP-113 issuance_logic (non-null Plutus V3 redeemers!)
   const mints: PlannedMint[] = [];
@@ -1692,6 +1917,14 @@ export function buildRecoverRequestTx(p: RecoverRequestParams): TxPlan {
   if (p.mode === "ExpiryRefund" && txLower === null) {
     throw new Error("RecoverRequest(ExpiryRefund) requires finite txLower");
   }
+  if (p.pairedEscrowUtxo) {
+    if (outRefKey(p.pairedEscrowUtxo.ref) === outRefKey(p.requestUtxo.ref)) {
+      throw new Error("RecoverRequest pairedEscrowUtxo cannot have the same OutRef as requestUtxo");
+    }
+    if (!p.cip113Protocol) {
+      throw new Error("RecoverRequest with pairedEscrowUtxo requires cip113Protocol");
+    }
+  }
 
   const inputs: Utxo[] = p.pairedEscrowUtxo
     ? [p.requestUtxo, p.pairedEscrowUtxo]
@@ -1729,16 +1962,26 @@ export function buildRecoverRequestTx(p: RecoverRequestParams): TxPlan {
   const requiredSigners: Hash28[] = [];
   const refInputs: (OutputReference | undefined)[] = [p.globalRefs?.requestGuard];
 
+  const extraProtocols =
+    p.pairedEscrowUtxo && p.cip113Protocol
+      ? [{ ...(p.cip113 ?? {}), protocol: p.cip113Protocol }]
+      : [];
+
   applyRoleAuthWitness(
-    { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
+    {
+      inputs,
+      outputs,
+      withdrawals,
+      spendRedeemers,
+      requiredSigners,
+      refInputs,
+      plbScriptHashes: collectPlbBases({ extraProtocols }),
+    },
     p.auth,
     [p.controllerSigner],
   );
 
   if (p.pairedEscrowUtxo) {
-    const extraProtocols = p.cip113Protocol
-      ? [{ ...(p.cip113 ?? {}), protocol: p.cip113Protocol }]
-      : [];
     wireCip113PlbSpend({
       inputs,
       spendRedeemers,
@@ -1779,6 +2022,7 @@ export interface RecoverRequestEscrowParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   readonly controllerSigners?: readonly Hash28[];
   readonly cip113Protocol?: Cip113ProtocolRef;
+  readonly cip113Asset?: Cip113AssetContext;
   readonly cip113?: Cip113TxContext;
   readonly txLower?: bigint;
   readonly slotConfig?: SlotConfig;
@@ -1813,10 +2057,19 @@ export function buildRecoverRequestEscrowTx(p: RecoverRequestEscrowParams): TxPl
   const extraProtocols: (Cip113AssetContext & { readonly protocol: Cip113ProtocolRef })[] = [];
 
   if (p.cip113Protocol) {
-    extraProtocols.push({ protocol: p.cip113Protocol });
+    appendCip113ContextsForProtocol(extraProtocols, p.cip113Protocol, p.cip113Asset, p.cip113);
   }
 
+  const seenEscrows = new Set<string>();
+  const itemProtocols = new Map<string, Cip113ProtocolRef>();
+
   for (const item of p.items) {
+    const refKey = outRefKey(item.escrowUtxo.ref);
+    if (seenEscrows.has(refKey)) {
+      throw new Error(`Duplicate escrowUtxo in RecoverRequestEscrow items: ${refKey}`);
+    }
+    seenEscrows.add(refKey);
+
     const sc = item.escrowUtxo.address.stakeCredential;
     if (
       sc === null ||
@@ -1824,10 +2077,10 @@ export function buildRecoverRequestEscrowTx(p: RecoverRequestEscrowParams): TxPl
       !hexEq(sc.credential.hash, p.requestGuardHash)
     ) {
       throw new Error(
-        `RecoverRequestEscrow input ${outRefKey(item.escrowUtxo.ref)} is not staked to requestGuard ${p.requestGuardHash}`,
+        `RecoverRequestEscrow input ${refKey} is not staked to requestGuard ${p.requestGuardHash}`,
       );
     }
-    addInputDedup(inputs, item.escrowUtxo);
+    inputs.push(item.escrowUtxo);
     outputs.push({
       address: item.refundAddress,
       value: item.escrowUtxo.value,
@@ -1836,11 +2089,38 @@ export function buildRecoverRequestEscrowTx(p: RecoverRequestEscrowParams): TxPl
     });
     if (item.cip113Protocol) {
       extraProtocols.push({ ...(item.cip113 ?? {}), protocol: item.cip113Protocol });
+      itemProtocols.set(
+        item.cip113Protocol.programmableLogicBase.toLowerCase(),
+        item.cip113Protocol,
+      );
+    }
+  }
+
+  const hasTopLevelAssetCtx =
+    p.cip113Asset !== undefined ||
+    p.cip113?.underlying !== undefined ||
+    p.cip113?.share !== undefined;
+  if (!p.cip113Protocol && hasTopLevelAssetCtx) {
+    if (itemProtocols.size === 1) {
+      const onlyProto = [...itemProtocols.values()][0]!;
+      appendCip113ContextsForProtocol(extraProtocols, onlyProto, p.cip113Asset, p.cip113);
+    } else {
+      throw new Error(
+        "RecoverRequestEscrow: top-level cip113Asset or cip113.{underlying,share} requires cip113Protocol (or a single shared item cip113Protocol)",
+      );
     }
   }
 
   applyRoleAuthWitness(
-    { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
+    {
+      inputs,
+      outputs,
+      withdrawals,
+      spendRedeemers,
+      requiredSigners,
+      refInputs,
+      plbScriptHashes: collectPlbBases({ cip113: p.cip113, extraProtocols }),
+    },
     p.auth,
     p.controllerSigners,
   );
@@ -1900,9 +2180,7 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
   if (config.modules.batchLogic === null || config.modules.claimScript === null) {
     throw new Error("Vault requires batchLogic and claimScript for async settlement");
   }
-  if (state.configVersion !== config.configVersion) {
-    throw new Error("StateDatum.configVersion does not match ConfigDatum.configVersion");
-  }
+  assertStateConfigAndSequence(config, state, "SettleBatch");
   if (state.epoch !== null) {
     throw new Error("Milestone 1 batch_logic supports Tier-1 lean full-fill only (state.epoch == null)");
   }
@@ -2075,6 +2353,7 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
 
   const entries: SettleEntry[] = [];
   const inputs: Utxo[] = [p.stateUtxo];
+  const seenBatchRefs = new Set<string>([outRefKey(p.stateUtxo.ref)]);
   const spendRedeemers: SpendRedeemerEntry[] = [
     {
       inputRef: p.stateUtxo.ref,
@@ -2113,6 +2392,11 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
       throw new Error("Batch request offered and minimumOutput must be positive UQty");
     }
 
+    const reqKey = outRefKey(item.requestUtxo.ref);
+    if (seenBatchRefs.has(reqKey)) {
+      throw new Error(`Duplicate input OutRef in SettleBatch: ${reqKey}`);
+    }
+    seenBatchRefs.add(reqKey);
     inputs.push(item.requestUtxo);
     spendRedeemers.push({
       inputRef: item.requestUtxo.ref,
@@ -2127,9 +2411,14 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
     if (escPlBase !== null) {
       if (!item.pairedEscrowUtxo) {
         throw new Error(
-          `CIP-113 batch request ${outRefKey(item.requestUtxo.ref)} requires pairedEscrowUtxo`,
+          `CIP-113 batch request ${reqKey} requires pairedEscrowUtxo`,
         );
       }
+      const escKey = outRefKey(item.pairedEscrowUtxo.ref);
+      if (seenBatchRefs.has(escKey)) {
+        throw new Error(`Duplicate pairedEscrowUtxo in SettleBatch: ${escKey}`);
+      }
+      seenBatchRefs.add(escKey);
       inputs.push(item.pairedEscrowUtxo);
       escAda = item.pairedEscrowUtxo.value.lovelace;
       usedCip113ReqEscrow = true;
@@ -2415,24 +2704,18 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
   }
 
   // CIP-113 companion custody UTxO update when underlying delta != 0
-  if (terms.underlyingCip113 !== null && idleDelta !== 0n) {
-    const custInputs = p.companionCustodyInputs ?? [];
-    if (custInputs.length === 0) throw new Error("CIP-113 batch requires companionCustodyInputs");
-    for (const ci of custInputs) addInputDedup(inputs, ci);
-    let totalCustVal = mkValue(0n);
-    for (const ci of custInputs) totalCustVal = mergeValues(totalCustVal, ci.value);
-    outputs.push({
-      address: companionCustodyAddress(terms.underlyingCip113.programmableLogicBase, config.vaultId),
-      value: addAssetToValue(totalCustVal, terms.underlying, idleDelta),
-      datum: null,
-      referenceScriptHash: null,
-    });
-    addWithdrawalDedup(withdrawals, {
-      credential: { type: "Script", hash: config.vaultId },
-      lovelace: 0n,
-      redeemer: encodeVaultWithdrawRedeemer({ stateInputRef: p.stateUtxo.ref }),
-    });
-  }
+  wireCompanionCustodyDelta({
+    underlyingCip113: terms.underlyingCip113,
+    underlying: terms.underlying,
+    vaultId: config.vaultId,
+    stateInputRef: p.stateUtxo.ref,
+    underlyingDelta: idleDelta,
+    companionCustodyInputs: p.companionCustodyInputs,
+    inputs,
+    outputs,
+    withdrawals,
+    contextLabel: "CIP-113 batch",
+  });
 
   // Zero-net-mint safe share delta (non-null Plutus V3 CIP-113 redeemers!)
   const mints: PlannedMint[] = [];
@@ -2449,7 +2732,19 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
   // Settler auth witnesses (appended at END of outputs!)
   const requiredSigners: Hash28[] = [];
   applyRoleAuthWitness(
-    { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
+    {
+      inputs,
+      outputs,
+      withdrawals,
+      spendRedeemers,
+      requiredSigners,
+      refInputs,
+      plbScriptHashes: collectPlbBases({
+        underlyingCip113: terms.underlyingCip113,
+        shareProfile: terms.shareProfile,
+        cip113: p.cip113,
+      }),
+    },
     p.auth,
     p.settlerSigners,
   );
@@ -2490,12 +2785,16 @@ export interface ClaimDeliveryItem {
   readonly cip113?: Cip113AssetContext;
 }
 
-export function buildDeliverClaimsTx(params: {
+export interface DeliverClaimsParams {
   readonly claimScriptHash: Hash28;
   readonly items: readonly ClaimDeliveryItem[];
+  readonly cip113Protocol?: Cip113ProtocolRef;
+  readonly cip113Asset?: Cip113AssetContext;
   readonly cip113?: Cip113TxContext;
   readonly globalRefs?: GlobalReferenceScripts;
-}): TxPlan {
+}
+
+export function buildDeliverClaimsTx(params: DeliverClaimsParams): TxPlan {
   if (params.items.length < 1 || params.items.length > MAX_CLAIMS_PER_TX) {
     throw new Error(
       `DeliverClaims items length (${params.items.length}) must be 1..${MAX_CLAIMS_PER_TX}`,
@@ -2517,7 +2816,24 @@ export function buildDeliverClaimsTx(params: {
   const extraPlbInputs: Utxo[] = [];
   const extraProtocols: (Cip113AssetContext & { readonly protocol: Cip113ProtocolRef })[] = [];
 
+  if (params.cip113Protocol) {
+    appendCip113ContextsForProtocol(
+      extraProtocols,
+      params.cip113Protocol,
+      params.cip113Asset,
+      params.cip113,
+    );
+  }
+
+  const seenInputRefs = new Set<string>();
+  const itemProtocols = new Map<string, Cip113ProtocolRef>();
+
   for (const item of sorted) {
+    const claimKey = outRefKey(item.claimUtxo.ref);
+    if (seenInputRefs.has(claimKey)) {
+      throw new Error(`Duplicate input OutRef in DeliverClaims items: ${claimKey}`);
+    }
+    seenInputRefs.add(claimKey);
     inputs.push(item.claimUtxo);
     spendRedeemers.push({
       inputRef: item.claimUtxo.ref,
@@ -2528,11 +2844,24 @@ export function buildDeliverClaimsTx(params: {
     });
     let val = item.claimUtxo.value;
     if (item.pairedEscrowUtxo) {
+      const escKey = outRefKey(item.pairedEscrowUtxo.ref);
+      if (seenInputRefs.has(escKey)) {
+        throw new Error(`Duplicate pairedEscrowUtxo in DeliverClaims items: ${escKey}`);
+      }
+      seenInputRefs.add(escKey);
       inputs.push(item.pairedEscrowUtxo);
       extraPlbInputs.push(item.pairedEscrowUtxo);
       val = mergeValues(val, item.pairedEscrowUtxo.value);
       if (item.cip113Protocol) {
         extraProtocols.push({ ...(item.cip113 ?? {}), protocol: item.cip113Protocol });
+        itemProtocols.set(
+          item.cip113Protocol.programmableLogicBase.toLowerCase(),
+          item.cip113Protocol,
+        );
+      } else if (!params.cip113Protocol && !(params.cip113?.extraProtocols?.length)) {
+        throw new Error(
+          `DeliverClaims item ${claimKey} with pairedEscrowUtxo requires cip113Protocol`,
+        );
       }
     }
     const topup = item.topupLovelace ?? 0n;
@@ -2547,6 +2876,26 @@ export function buildDeliverClaimsTx(params: {
       referenceScriptHash: null,
     });
     entries.push({ claimRef: item.claimUtxo.ref, receiverOutput: outIdx, topupLovelace: topup });
+  }
+
+  const hasTopLevelAssetCtx =
+    params.cip113Asset !== undefined ||
+    params.cip113?.underlying !== undefined ||
+    params.cip113?.share !== undefined;
+  if (extraPlbInputs.length > 0 && !params.cip113Protocol && hasTopLevelAssetCtx) {
+    if (itemProtocols.size === 1) {
+      const onlyProto = [...itemProtocols.values()][0]!;
+      appendCip113ContextsForProtocol(
+        extraProtocols,
+        onlyProto,
+        params.cip113Asset,
+        params.cip113,
+      );
+    } else {
+      throw new Error(
+        "DeliverClaims: top-level cip113Asset or cip113.{underlying,share} requires cip113Protocol (or a single shared item cip113Protocol)",
+      );
+    }
   }
 
   withdrawals.push({
@@ -2586,7 +2935,7 @@ export function buildDeliverClaimsTx(params: {
 // 4. Admin, Metadata & Lifecycle Builders (`admin_logic`, `config_guard`, `metadata_guard`, `lifecycle_logic`)
 // ----------------------------------------------------------------------------
 
-export function buildCollectFeesTx(params: {
+export interface CollectFeesParams {
   readonly config: ConfigDatum;
   readonly configRef: OutputReference;
   readonly stateUtxo: Utxo;
@@ -2602,9 +2951,12 @@ export function buildCollectFeesTx(params: {
   readonly txUpper?: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
-}): TxPlan {
+}
+
+export function buildCollectFeesTx(params: CollectFeesParams): TxPlan {
   const { config, state } = params;
   const terms = config.terms;
+  assertStateConfigAndSequence(config, state, "CollectFees");
   if (state.fees === null) throw new Error("StateDatum.fees is None");
 
   const { txLower, txUpper } = snapTxValidity(
@@ -2764,29 +3116,33 @@ export function buildCollectFeesTx(params: {
     cip113: params.cip113,
   });
 
-  if (terms.underlyingCip113 !== null && idlePost !== state.idleAssets) {
-    const custInputs = params.companionCustodyInputs ?? [];
-    if (custInputs.length === 0) {
-      throw new Error("CIP-113 ClaimUnderlying requires companionCustodyInputs");
-    }
-    for (const ci of custInputs) addInputDedup(inputs, ci);
-    let totalCust = mkValue(0n);
-    for (const ci of custInputs) totalCust = mergeValues(totalCust, ci.value);
-    outputs.push({
-      address: companionCustodyAddress(terms.underlyingCip113.programmableLogicBase, config.vaultId),
-      value: addAssetToValue(totalCust, terms.underlying, idlePost - state.idleAssets),
-      datum: null,
-      referenceScriptHash: null,
-    });
-    addWithdrawalDedup(withdrawals, {
-      credential: { type: "Script", hash: config.vaultId },
-      lovelace: 0n,
-      redeemer: encodeVaultWithdrawRedeemer({ stateInputRef: params.stateUtxo.ref }),
-    });
-  }
+  wireCompanionCustodyDelta({
+    underlyingCip113: terms.underlyingCip113,
+    underlying: terms.underlying,
+    vaultId: config.vaultId,
+    stateInputRef: params.stateUtxo.ref,
+    underlyingDelta: idlePost - state.idleAssets,
+    companionCustodyInputs: params.companionCustodyInputs,
+    inputs,
+    outputs,
+    withdrawals,
+    contextLabel: "CIP-113 ClaimUnderlying",
+  });
 
   applyRoleAuthWitness(
-    { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
+    {
+      inputs,
+      outputs,
+      withdrawals,
+      spendRedeemers,
+      requiredSigners,
+      refInputs,
+      plbScriptHashes: collectPlbBases({
+        underlyingCip113: terms.underlyingCip113,
+        shareProfile: terms.shareProfile,
+        cip113: params.cip113,
+      }),
+    },
     params.auth,
     params.signers,
   );
@@ -2834,6 +3190,7 @@ export interface TopUpReserveParams {
  */
 export function buildTopUpReserveTx(p: TopUpReserveParams): TxPlan {
   const { config, state } = p;
+  assertStateConfigAndSequence(config, state, "TopUpReserve");
   if (p.addedLovelace < 1n || p.addedLovelace < config.governance.minReserveTopupLovelace) {
     throw new Error(
       `TopUpReserve addedLovelace (${p.addedLovelace}) must be >= minReserveTopupLovelace (${config.governance.minReserveTopupLovelace})`,
@@ -2916,6 +3273,7 @@ export interface SetPauseParams {
  */
 export function buildSetPauseTx(p: SetPauseParams): TxPlan {
   const { config, state } = p;
+  assertStateConfigAndSequence(config, state, "SetPause");
   if (config.governance.pauseAuthority === null) {
     throw new Error("Vault has governance.pauseAuthority == null");
   }
@@ -3023,7 +3381,7 @@ export function buildSetPauseTx(p: SetPauseParams): TxPlan {
   };
 }
 
-export function buildInsolventWipeoutRedeemTx(params: {
+export interface InsolventWipeoutRedeemParams {
   readonly config: ConfigDatum;
   readonly configRef: OutputReference;
   readonly stateUtxo: Utxo;
@@ -3039,9 +3397,12 @@ export function buildInsolventWipeoutRedeemTx(params: {
   readonly txUpper?: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
-}): TxPlan {
+}
+
+export function buildInsolventWipeoutRedeemTx(params: InsolventWipeoutRedeemParams): TxPlan {
   const { config, state } = params;
   const terms = config.terms;
+  assertStateConfigAndSequence(config, state, "InsolventWipeoutRedeem");
   if (state.epoch !== null && state.epoch.phase !== "EpochOpen") {
     throw new Error("InsolventWipeoutRedeem requires epoch == None or EpochOpen");
   }
@@ -3186,26 +3547,18 @@ export function buildInsolventWipeoutRedeemTx(params: {
 
     // CIP-113 companion custody update ONLY when assetsOut > 0n!
     // When assetsOut === 0n, Withdraw(Script(vaultId)) is STRICTLY omitted (`custody.ak:180-181`)!
-    if (terms.underlyingCip113 !== null) {
-      const custInputs = params.companionCustodyInputs ?? [];
-      if (custInputs.length === 0) {
-        throw new Error("CIP-113 wipeout with assetsOut > 0 requires companionCustodyInputs");
-      }
-      for (const ci of custInputs) addInputDedup(inputs, ci);
-      let totalCust = mkValue(0n);
-      for (const ci of custInputs) totalCust = mergeValues(totalCust, ci.value);
-      outputs.push({
-        address: companionCustodyAddress(terms.underlyingCip113.programmableLogicBase, config.vaultId),
-        value: addAssetToValue(totalCust, terms.underlying, -assetsOut),
-        datum: null,
-        referenceScriptHash: null,
-      });
-      addWithdrawalDedup(withdrawals, {
-        credential: { type: "Script", hash: config.vaultId },
-        lovelace: 0n,
-        redeemer: encodeVaultWithdrawRedeemer({ stateInputRef: params.stateUtxo.ref }),
-      });
-    }
+    wireCompanionCustodyDelta({
+      underlyingCip113: terms.underlyingCip113,
+      underlying: terms.underlying,
+      vaultId: config.vaultId,
+      stateInputRef: params.stateUtxo.ref,
+      underlyingDelta: -assetsOut,
+      companionCustodyInputs: params.companionCustodyInputs,
+      inputs,
+      outputs,
+      withdrawals,
+      contextLabel: "CIP-113 wipeout with assetsOut > 0",
+    });
   }
 
   addWithdrawalDedup(withdrawals, {
@@ -3288,6 +3641,7 @@ export interface RecapitalizeParams {
 export function buildRecapitalizeTx(p: RecapitalizeParams): TxPlan {
   const { config, state } = p;
   const terms = config.terms;
+  assertStateConfigAndSequence(config, state, "Recapitalize");
   if (state.epoch !== null && state.epoch.phase !== "EpochOpen") {
     throw new Error("Recapitalize requires epoch == None or EpochOpen");
   }
@@ -3371,26 +3725,18 @@ export function buildRecapitalizeTx(p: RecapitalizeParams): TxPlan {
     p.globalRefs?.adminLogic,
   ];
 
-  if (terms.underlyingCip113 !== null) {
-    const custInputs = p.companionCustodyInputs ?? [];
-    if (custInputs.length === 0) {
-      throw new Error("CIP-113 Recapitalize requires companionCustodyInputs");
-    }
-    for (const ci of custInputs) addInputDedup(inputs, ci);
-    let totalCust = mkValue(0n);
-    for (const ci of custInputs) totalCust = mergeValues(totalCust, ci.value);
-    outputs.push({
-      address: companionCustodyAddress(terms.underlyingCip113.programmableLogicBase, config.vaultId),
-      value: addAssetToValue(totalCust, terms.underlying, p.amount),
-      datum: null,
-      referenceScriptHash: null,
-    });
-    addWithdrawalDedup(withdrawals, {
-      credential: { type: "Script", hash: config.vaultId },
-      lovelace: 0n,
-      redeemer: encodeVaultWithdrawRedeemer({ stateInputRef: p.stateUtxo.ref }),
-    });
-  }
+  wireCompanionCustodyDelta({
+    underlyingCip113: terms.underlyingCip113,
+    underlying: terms.underlying,
+    vaultId: config.vaultId,
+    stateInputRef: p.stateUtxo.ref,
+    underlyingDelta: p.amount,
+    companionCustodyInputs: p.companionCustodyInputs,
+    inputs,
+    outputs,
+    withdrawals,
+    contextLabel: "CIP-113 Recapitalize",
+  });
 
   wireCip113PlbSpend({
     inputs,
@@ -3414,7 +3760,7 @@ export function buildRecapitalizeTx(p: RecapitalizeParams): TxPlan {
   };
 }
 
-export function buildSetHealthTx(params: {
+export interface SetHealthParams {
   readonly config: ConfigDatum;
   readonly configRef: OutputReference;
   readonly stateUtxo: Utxo;
@@ -3427,11 +3773,23 @@ export function buildSetHealthTx(params: {
   readonly txUpper?: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
-}): TxPlan {
+}
+
+export function buildSetHealthTx(params: SetHealthParams): TxPlan {
   const { config, state } = params;
   const terms = config.terms;
+  assertStateConfigAndSequence(config, state, "SetHealth");
   if (params.newHealth.kind === "Insolvent") {
     throw new Error("SetHealth cannot transition to Insolvent; use CheckpointNAV");
+  }
+  if (params.newHealth.kind === "Impaired") {
+    if (config.governance.admin === null && config.governance.manager === null) {
+      throw new Error(
+        "SetHealth(Impaired) requires governance.admin != null or governance.manager != null",
+      );
+    }
+  } else if (config.governance.admin === null) {
+    throw new Error(`SetHealth(${params.newHealth.kind}) requires governance.admin != null`);
   }
   if (state.health.kind === "Closing") {
     throw new Error("Closing health state is terminal and cannot transition via SetHealth");
@@ -3625,7 +3983,7 @@ export function buildSetHealthTx(params: {
   };
 }
 
-export function buildProposeUpdateTx(params: {
+export interface ProposeUpdateParams {
   readonly configUtxo: Utxo;
   readonly config: ConfigDatum;
   readonly update: PendingConfigUpdate;
@@ -3636,7 +3994,9 @@ export function buildProposeUpdateTx(params: {
   readonly txUpper: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
-}): TxPlan {
+}
+
+export function buildProposeUpdateTx(params: ProposeUpdateParams): TxPlan {
   if (params.config.governance.admin === null) {
     throw new Error("ProposeUpdate requires governance.admin != null");
   }
@@ -3806,9 +4166,7 @@ export function buildExecuteUpdateTx(p: ExecuteUpdateParams): TxPlan {
   if (config.pendingUpdate === null) {
     throw new Error("ExecuteUpdate requires config.pendingUpdate != null");
   }
-  if (state.configVersion !== config.configVersion) {
-    throw new Error("ExecuteUpdate state.configVersion !== config.configVersion");
-  }
+  assertStateConfigAndSequence(config, state, "ExecuteUpdate");
   if (state.epoch !== null && state.epoch.phase !== "EpochOpen") {
     throw new Error("ExecuteUpdate requires epoch == None or EpochOpen");
   }
@@ -4131,7 +4489,7 @@ export function buildExecuteUpdateTx(p: ExecuteUpdateParams): TxPlan {
   };
 }
 
-export function buildFinalizeCloseTx(params: {
+export interface FinalizeCloseParams {
   readonly config: ConfigDatum;
   readonly configUtxo: Utxo;
   readonly stateUtxo: Utxo;
@@ -4145,8 +4503,13 @@ export function buildFinalizeCloseTx(params: {
   readonly txUpper: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
-}): TxPlan {
+}
+
+export function buildFinalizeCloseTx(params: FinalizeCloseParams): TxPlan {
   const { config } = params;
+  if (config.governance.admin === null) {
+    throw new Error("FinalizeClose requires governance.admin != null");
+  }
   const snapped = snapTxValidity(params.txLower, params.txUpper, params.slotConfig);
   const txLower = snapped.txLower!;
   const txUpper = snapped.txUpper!;
@@ -4226,7 +4589,22 @@ export function buildFinalizeCloseTx(params: {
     if (custInputs.length === 0) {
       throw new Error("CIP-113 FinalizeClose requires companionCustodyInputs");
     }
+    const expectedCustAddr = companionCustodyAddress(
+      config.terms.underlyingCip113.programmableLogicBase,
+      config.vaultId,
+    );
+    const seenCustRefs = new Set<string>();
     for (const ci of custInputs) {
+      const key = outRefKey(ci.ref);
+      if (seenCustRefs.has(key)) {
+        throw new Error(`CIP-113 FinalizeClose: duplicate companionCustodyInput ${key}`);
+      }
+      seenCustRefs.add(key);
+      if (!addressesEqual(ci.address, expectedCustAddr)) {
+        throw new Error(
+          `CIP-113 FinalizeClose: companionCustodyInput ${key} address does not match companionCustodyAddress`,
+        );
+      }
       addInputDedup(inputs, ci);
       sweepVal = mergeValues(sweepVal, ci.value);
     }
@@ -4286,7 +4664,18 @@ export function buildFinalizeCloseTx(params: {
   ];
 
   applyRoleAuthWitness(
-    { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
+    {
+      inputs,
+      outputs,
+      withdrawals,
+      spendRedeemers,
+      requiredSigners,
+      refInputs,
+      plbScriptHashes: collectPlbBases({
+        underlyingCip113: config.terms.underlyingCip113,
+        cip113: params.cip113,
+      }),
+    },
     params.auth,
     params.adminSigners,
   );
@@ -4322,6 +4711,7 @@ export interface UpdateMetadataParams {
   readonly configRef: OutputReference;
   readonly metadataUtxo: Utxo;
   readonly newMetadata: Cip68VaultMetadata;
+  readonly addedLovelace?: bigint;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   readonly metadataSigners?: readonly Hash28[];
   readonly globalRefs?: GlobalReferenceScripts;
@@ -4357,30 +4747,31 @@ export function buildUpdateMetadataTx(p: UpdateMetadataParams): TxPlan {
     );
   }
 
-  // Verify immutable identity keys against old datum (if present) and ConfigDatum
-  if (p.metadataUtxo.datum !== null) {
-    const oldMeta = decodeCip68MetadataDatum(p.metadataUtxo.datum);
-    if (oldMeta.decimals !== p.newMetadata.decimals) {
-      throw new Error(
-        `UpdateMetadata cannot mutate immutable CIP-68 key 'decimals' (${oldMeta.decimals} -> ${p.newMetadata.decimals})`,
-      );
-    }
-    if (!hexEq(oldMeta.vaultId, p.newMetadata.vaultId)) {
-      throw new Error("UpdateMetadata cannot mutate immutable CIP-68 key 'vault_id'");
-    }
-    if (!assetsEqual(oldMeta.underlying, p.newMetadata.underlying)) {
-      throw new Error(
-        "UpdateMetadata cannot mutate immutable CIP-68 keys 'underlying_policy'/'underlying_name'",
-      );
-    }
-    const fpMatch =
-      (oldMeta.factoryPolicy === null && p.newMetadata.factoryPolicy === null) ||
-      (oldMeta.factoryPolicy !== null &&
-        p.newMetadata.factoryPolicy !== null &&
-        hexEq(oldMeta.factoryPolicy, p.newMetadata.factoryPolicy));
-    if (!fpMatch) {
-      throw new Error("UpdateMetadata cannot mutate immutable CIP-68 key 'factory_policy'");
-    }
+  // Verify immutable identity keys against old datum (mandatory) and ConfigDatum
+  if (p.metadataUtxo.datum === null) {
+    throw new Error("UpdateMetadata requires metadataUtxo.datum != null");
+  }
+  const oldMeta = decodeCip68MetadataDatum(p.metadataUtxo.datum);
+  if (oldMeta.decimals !== p.newMetadata.decimals) {
+    throw new Error(
+      `UpdateMetadata cannot mutate immutable CIP-68 key 'decimals' (${oldMeta.decimals} -> ${p.newMetadata.decimals})`,
+    );
+  }
+  if (!hexEq(oldMeta.vaultId, p.newMetadata.vaultId)) {
+    throw new Error("UpdateMetadata cannot mutate immutable CIP-68 key 'vault_id'");
+  }
+  if (!assetsEqual(oldMeta.underlying, p.newMetadata.underlying)) {
+    throw new Error(
+      "UpdateMetadata cannot mutate immutable CIP-68 keys 'underlying_policy'/'underlying_name'",
+    );
+  }
+  const fpMatch =
+    (oldMeta.factoryPolicy === null && p.newMetadata.factoryPolicy === null) ||
+    (oldMeta.factoryPolicy !== null &&
+      p.newMetadata.factoryPolicy !== null &&
+      hexEq(oldMeta.factoryPolicy, p.newMetadata.factoryPolicy));
+  if (!fpMatch) {
+    throw new Error("UpdateMetadata cannot mutate immutable CIP-68 key 'factory_policy'");
   }
   if (!hexEq(p.newMetadata.vaultId, config.vaultId)) {
     throw new Error("UpdateMetadata newMetadata.vaultId must match config.vaultId");
@@ -4397,13 +4788,23 @@ export function buildUpdateMetadataTx(p: UpdateMetadataParams): TxPlan {
     throw new Error("UpdateMetadata newMetadata.factoryPolicy must match config.factoryPolicy");
   }
 
+  const addedLovelace = p.addedLovelace ?? 0n;
+  if (addedLovelace < 0n || !validUQty(p.metadataUtxo.value.lovelace + addedLovelace)) {
+    throw new Error(
+      `UpdateMetadata addedLovelace must be >= 0 and within UQty bounds, got ${addedLovelace}`,
+    );
+  }
+
   const encodedMeta = encodeCip68MetadataDatum(p.newMetadata);
 
   const inputs: Utxo[] = [p.metadataUtxo];
   const outputs: PlannedOutput[] = [
     {
       address: p.metadataUtxo.address,
-      value: p.metadataUtxo.value,
+      value:
+        addedLovelace === 0n
+          ? p.metadataUtxo.value
+          : addAssetToValue(p.metadataUtxo.value, { kind: "Ada" }, addedLovelace),
       datum: encodedMeta,
       referenceScriptHash: null,
     },
@@ -4510,7 +4911,7 @@ export function buildInitRegistryTx(p: InitRegistryParams): TxPlan {
   return {
     ...emptyPlanBase("Factory.InitRegistry"),
     inputs: [p.factorySeedUtxo],
-    referenceInputs: collectRefInputs([p.globalRefs?.registryGuard]),
+    referenceInputs: [],
     outputs: [
       {
         address: {
@@ -4553,6 +4954,7 @@ export interface UpdateRegistryParams {
   readonly registryUtxo: Utxo;
   readonly registry: RegistryDatum;
   readonly action: RegistryUpdateAction;
+  readonly addedLovelace?: bigint;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   readonly adminSigners?: readonly Hash28[];
   readonly globalRefs?: GlobalReferenceScripts;
@@ -4603,11 +5005,18 @@ export function buildUpdateRegistryTx(p: UpdateRegistryParams): TxPlan {
       break;
   }
 
+  const addedLovelace = p.addedLovelace ?? 0n;
+  if (addedLovelace < 0n || !validUQty(p.registryUtxo.value.lovelace + addedLovelace)) {
+    throw new Error(
+      `UpdateRegistry addedLovelace must be >= 0 and within UQty bounds, got ${addedLovelace}`,
+    );
+  }
+
   const inputs: Utxo[] = [p.registryUtxo];
   const outputs: PlannedOutput[] = [
     {
       address: p.registryUtxo.address,
-      value: mkValue(p.registryUtxo.value.lovelace, {
+      value: mkValue(p.registryUtxo.value.lovelace + addedLovelace, {
         [assetKey(registry.factoryPolicy, TOKEN_REGISTRY_HEX)]: 1n,
       }),
       datum: encodeRegistryDatum(nextRegistry),

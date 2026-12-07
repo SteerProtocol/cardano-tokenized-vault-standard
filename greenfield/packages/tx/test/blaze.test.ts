@@ -28,12 +28,16 @@ import {
 } from "@cvs/schemas";
 import {
   BlazeTxAdapter,
+  BoundedTtlCache,
   CARDANO_SLOT_CONFIGS,
   assetKey,
   attachVkeyWitnessesToConwayTx,
+  bech32Encode,
   buildInitializeVaultTx,
   buildSyncTx,
   companionCustodyAddress,
+  compareLedgerRewardAccount,
+  createBlazeCoreBridge,
   createMockEd25519Keypair,
   cvsPresets,
   decodeCardanoAddressHex,
@@ -48,6 +52,7 @@ import {
   verifySignedWitnessBinding,
   verifyWalletEffects,
   type BlazeCoreBridge,
+  type BlazeCoreModuleLike,
   type BlazeInstanceLike,
   type BlazeTransactionLike,
   type BlazeTxBuilderLike,
@@ -56,6 +61,7 @@ import {
   type DecodedVkeyWitness,
   type MockEd25519Keypair,
   type PlannedCertificate,
+  type TxPlan,
   type Utxo,
   type Value,
 } from "@cvs/tx";
@@ -462,12 +468,17 @@ function createFakeBlazeEnv(
           });
 
           const sortedWithdrawals = [...rec.withdrawals]
-            .map((w) => ({
-              ...w,
-              cred: decodeRewardAccountHex(w.rewardAccount.hex).credential,
-              rewardBytes: hexToBytes(w.rewardAccount.hex),
-            }))
-            .sort((a, b) => compareBytes(a.rewardBytes, b.rewardBytes));
+            .map((w) => {
+              const decoded = decodeRewardAccountHex(w.rewardAccount.hex);
+              return {
+                ...w,
+                networkId: decoded.networkId,
+                credential: decoded.credential,
+                cred: decoded.credential,
+                rewardBytes: hexToBytes(w.rewardAccount.hex),
+              };
+            })
+            .sort(compareLedgerRewardAccount);
           sortedWithdrawals.forEach((entry, idx) => {
             if (entry.redeemer) {
               redeemers.push({
@@ -913,5 +924,398 @@ describe("@cvs/tx BlazeTxAdapter (CIP-19 helpers + full CIP-113 Blaze flow)", ()
     });
     const evaluated = await adapter.buildAndEvaluate(plan);
     await assert.rejects(() => adapter.signTx(evaluated), /mutated transaction body/);
+  });
+
+  it("Round-2 Blaze fixes: Bech32 RewardAccount & PoolId, makeMetadata Map/bigint, scriptRef & knownReferenceUtxos bypass, addVoteDelegation, empty mint skip, collateral fail-closed, ExUnits fallback, and cache normalization", async () => {
+    // 1. createBlazeCoreBridge: Bech32 RewardAccount, PoolId, makeMetadata, setScriptRef
+    const seenRewardArgs: string[] = [];
+    const seenPoolArgs: string[] = [];
+    const seenPoolFromKeyHash: string[] = [];
+    let capturedMetaMap: Map<bigint, unknown> | undefined;
+    let capturedScriptRef: unknown;
+
+    const makeCore = (withFromKeyHash: boolean): BlazeCoreModuleLike => {
+      const poolFn = Object.assign(
+        (bech32: string) => {
+          seenPoolArgs.push(bech32);
+          return { kind: "PoolId", bech32 };
+        },
+        withFromKeyHash
+          ? {
+              fromKeyHash(hex: string) {
+                seenPoolFromKeyHash.push(hex);
+                return { kind: "PoolIdFromKeyHash", hex };
+              },
+            }
+          : {},
+      );
+      return {
+        Address: { fromBytes: (hex) => ({ toBytes: () => hex }) },
+        RewardAccount: (bech32) => {
+          seenRewardArgs.push(bech32);
+          return { kind: "RewardAccount", bech32 };
+        },
+        PlutusData: { fromCbor: (hex) => ({ toCbor: () => hex }) },
+        PolicyId: (hex) => hex,
+        AssetName: (hex) => hex,
+        AssetId: (hex) => hex,
+        Ed25519KeyHashHex: (hex) => hex,
+        TransactionId: (hex) => hex,
+        Slot: (n) => n,
+        PoolId: poolFn,
+        Value: class {
+          readonly c: bigint;
+          readonly m?: Map<unknown, bigint>;
+          constructor(c: bigint, m?: Map<unknown, bigint>) {
+            this.c = c;
+            this.m = m;
+          }
+          coin() {
+            return this.c;
+          }
+          multiasset() {
+            return this.m;
+          }
+        },
+        TransactionInput: class {
+          readonly t: unknown;
+          readonly i: bigint;
+          constructor(t: unknown, i: bigint) {
+            this.t = t;
+            this.i = i;
+          }
+          transactionId() {
+            return String(this.t);
+          }
+          index() {
+            return this.i;
+          }
+        },
+        TransactionOutput: class {
+          readonly a: unknown;
+          readonly v: unknown;
+          constructor(a: unknown, v: unknown) {
+            this.a = a;
+            this.v = v;
+          }
+          setScriptRef(s: unknown) {
+            capturedScriptRef = s;
+          }
+          address() {
+            return this.a;
+          }
+          amount() {
+            return this.v;
+          }
+        },
+        TransactionUnspentOutput: class {
+          readonly i: unknown;
+          readonly o: unknown;
+          constructor(i: unknown, o: unknown) {
+            this.i = i;
+            this.o = o;
+          }
+          input() {
+            return this.i;
+          }
+          output() {
+            return this.o;
+          }
+        },
+        Credential: { fromCore: (c) => ({ kind: "Credential", ...c }) },
+        PlutusV3Script: class {
+          readonly cborHex: string;
+          constructor(h: string) {
+            this.cborHex = h;
+          }
+        },
+        Script: { newPlutusV3Script: (s) => ({ kind: "PlutusV3Wrapper", s }) },
+        Metadata: {
+          fromCore(map) {
+            capturedMetaMap = map;
+            return { kind: "Metadata", map };
+          },
+        },
+        DRep: {
+          fromCore(core) {
+            return { kind: "DRep", core };
+          },
+        },
+      };
+    };
+
+    const bridgeBech32Pool = createBlazeCoreBridge(makeCore(false));
+    const bridgeKeyHashPool = createBlazeCoreBridge(makeCore(true));
+
+    // RewardAccount Bech32 encoding: testnet -> stake_test1..., mainnet -> stake1...
+    bridgeBech32Pool.rewardAccountFromHex("e0337b62cfff6403a06a3acbc34f8c46003c69fe79a3628cefa9c47251");
+    bridgeBech32Pool.rewardAccountFromHex("e1337b62cfff6403a06a3acbc34f8c46003c69fe79a3628cefa9c47251");
+    assert.deepEqual(seenRewardArgs, [
+      "stake_test1uqehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gssrtvn",
+      "stake1uyehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gh6ffgw",
+    ]);
+
+    // PoolId: prefers Core.PoolId.fromKeyHash, falls back to Core.PoolId("pool1...")
+    const poolHex = "ab".repeat(28);
+    bridgeBech32Pool.poolIdFromHex!(poolHex);
+    assert.deepEqual(seenPoolArgs, [bech32Encode("pool", hexToBytes(poolHex))]);
+    assert.ok(seenPoolArgs[0]!.startsWith("pool1"));
+    bridgeKeyHashPool.poolIdFromHex!(poolHex.toUpperCase());
+    assert.deepEqual(seenPoolFromKeyHash, [poolHex]);
+
+    // makeMetadata: recursively converts plain objects -> Map, safe integer numbers -> bigint
+    const rawBytes = new Uint8Array([0xde, 0xad]);
+    bridgeBech32Pool.makeMetadata!({
+      721: {
+        version: 2,
+        items: [10, "ok", rawBytes, { nestedNum: 42 }],
+      },
+    });
+    assert.ok(capturedMetaMap instanceof Map);
+    const meta721 = capturedMetaMap!.get(721n) as Map<unknown, unknown>;
+    assert.ok(meta721 instanceof Map);
+    assert.equal(meta721.get("version"), 2n);
+    const items = meta721.get("items") as unknown[];
+    assert.equal(items[0], 10n);
+    assert.equal(items[1], "ok");
+    assert.equal(items[2], rawBytes);
+    assert.ok(items[3] instanceof Map);
+    assert.equal((items[3] as Map<unknown, unknown>).get("nestedNum"), 42n);
+
+    // makeTxUnspentOutput attaches referenceScriptCbor via out.setScriptRef
+    const scriptCbor = "4e4d01000033222220051200120011";
+    const refUtxoWithScript: Utxo = {
+      ref: { transactionId: "a1".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(2_000_000n),
+      datum: null,
+      referenceScriptHash: "cc".repeat(28),
+      referenceScriptCbor: scriptCbor,
+    };
+    bridgeBech32Pool.makeTxUnspentOutput(refUtxoWithScript, 0);
+    const sr = capturedScriptRef as { kind: string; s: { cborHex: string } };
+    assert.equal(sr.kind, "PlutusV3Wrapper");
+    assert.equal(sr.s.cborHex, scriptCbor);
+
+    // 2. BlazeTxAdapter behaviors: knownReferenceUtxos scriptRef bypass, addVoteDelegation,
+    //    empty mint skip, collateral fail-closed, ExUnits fallback fix, case-insensitive txBodyHash
+    const refUtxoMissingCbor: Utxo = {
+      ref: { transactionId: "a2".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(2_000_000n),
+      datum: null,
+      referenceScriptHash: "dd".repeat(28),
+      // intentionally missing referenceScriptCbor -> MUST resolve from provider!
+    };
+    const refUtxoDataOnly: Utxo = {
+      ref: { transactionId: "a3".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(2_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const userIn: Utxo = {
+      ref: { transactionId: "b1".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(10_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const resolvedRefIds: string[] = [];
+    const builderCalls: string[] = [];
+    let evaluateCallCount = 0;
+    let completeMode: "no-redeemers" | "nonzero-exunits" | "zero-exunits" = "no-redeemers";
+    let omitProvideCollateral = false;
+
+    const customBlaze: BlazeInstanceLike = {
+      provider: {
+        async getParameters() {
+          return {};
+        },
+        async resolveUnspentOutputs(inputs) {
+          for (const i of inputs) {
+            const inp = i as { transactionId(): string; index(): bigint };
+            resolvedRefIds.push(`${inp.transactionId()}#${Number(inp.index())}`);
+          }
+          return inputs.map((i) => ({ resolved: i }));
+        },
+        async evaluateTransaction() {
+          evaluateCallCount++;
+          return { "withdraw:0": { mem: 123_456n, steps: 987_654n } };
+        },
+      },
+      newTransaction(): BlazeTxBuilderLike {
+        const b: BlazeTxBuilderLike = {
+          addInput() {
+            builderCalls.push("addInput");
+            return b;
+          },
+          addReferenceInput() {
+            builderCalls.push("addReferenceInput");
+            return b;
+          },
+          payAssets() {
+            builderCalls.push("payAssets");
+            return b;
+          },
+          lockAssets() {
+            builderCalls.push("lockAssets");
+            return b;
+          },
+          addMint() {
+            builderCalls.push("addMint");
+            return b;
+          },
+          addWithdrawal() {
+            builderCalls.push("addWithdrawal");
+            return b;
+          },
+          addRequiredSigner() {
+            builderCalls.push("addRequiredSigner");
+            return b;
+          },
+          addVoteDelegation() {
+            builderCalls.push("addVoteDelegation");
+            return b;
+          },
+          addDelegateVote() {
+            builderCalls.push("addDelegateVote");
+            return b;
+          },
+          ...(omitProvideCollateral
+            ? {}
+            : {
+                provideCollateral() {
+                  builderCalls.push("provideCollateral");
+                  return b;
+                },
+              }),
+          async complete(): Promise<BlazeTransactionLike> {
+            const redeemers: ConwayRedeemerEncodeInput[] =
+              completeMode === "no-redeemers"
+                ? []
+                : completeMode === "nonzero-exunits"
+                  ? [
+                      {
+                        tag: "withdraw",
+                        index: 0,
+                        data: { kind: "int", value: 0n },
+                        exUnits: { mem: 777n, steps: 888n },
+                      },
+                    ]
+                  : [
+                      {
+                        tag: "withdraw",
+                        index: 0,
+                        data: { kind: "int", value: 0n },
+                        exUnits: { mem: 0n, steps: 0n },
+                      },
+                    ];
+            const enc = encodeConwayTransaction({
+              body: {
+                networkId: 0,
+                inputs: [userIn.ref],
+                outputs: [{ address: VK_USER_ADDR, value: mkValue(9_650_000n) }],
+                feeLovelace: 350_000n,
+              },
+              witnessSet: { redeemers },
+            });
+            return { toCbor: () => enc.txHex, getId: () => enc.txBodyHash };
+          },
+        };
+        return b;
+      },
+      async signTransaction(tx) {
+        return tx;
+      },
+      async submitTransaction(tx) {
+        return tx.getId!();
+      },
+    };
+
+    const customAdapter = new BlazeTxAdapter({
+      blaze: customBlaze,
+      core: bridgeBech32Pool,
+      networkId: 0,
+      knownReferenceUtxos: new Map([
+        [`${refUtxoWithScript.ref.transactionId}#0`, refUtxoWithScript],
+        [`${refUtxoMissingCbor.ref.transactionId}#0`, refUtxoMissingCbor],
+        [`${refUtxoDataOnly.ref.transactionId}#0`, refUtxoDataOnly],
+      ]),
+    });
+
+    const baseTestPlan: TxPlan = {
+      intent: "Round2.Test",
+      inputs: [userIn],
+      referenceInputs: [refUtxoWithScript.ref, refUtxoMissingCbor.ref, refUtxoDataOnly.ref],
+      outputs: [{ address: VK_USER_ADDR, value: mkValue(9_650_000n), datum: null, referenceScriptHash: null }],
+      mints: [{ policy: H_USDM, tokens: { "01": 0n, "02": 0n }, redeemer: null }], // all-zero -> MUST skip addMint!
+      withdrawals: [],
+      spendRedeemers: [],
+      requiredSigners: [],
+      certificates: [
+        { kind: "DelegateVote", credential: { type: "VerificationKey", hash: VKH_USER }, drep: "always_abstain" },
+      ],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      collateralInputs: [],
+      collateralReturn: null,
+      totalCollateral: null,
+      feeLovelace: 350_000n,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    };
+
+    // Case A: 0 redeemers -> NO provider.evaluateTransaction call!
+    completeMode = "no-redeemers";
+    const evalNoRed = await customAdapter.buildAndEvaluate(baseTestPlan);
+    assert.equal(evaluateCallCount, 0);
+    // ONLY refUtxoMissingCbor (referenceScriptHash !== null && referenceScriptCbor === undefined) hit provider!
+    assert.deepEqual(resolvedRefIds, [`${refUtxoMissingCbor.ref.transactionId}#0`]);
+    // Preferred addVoteDelegation over addDelegateVote!
+    assert.ok(builderCalls.includes("addVoteDelegation"));
+    assert.ok(!builderCalls.includes("addDelegateVote"));
+    // Skipped all-zero mint!
+    assert.ok(!builderCalls.includes("addMint"));
+
+    // Case B: Non-zero CBOR ExUnits -> NO provider.evaluateTransaction call!
+    completeMode = "nonzero-exunits";
+    const evalNonZero = await customAdapter.buildAndEvaluate(baseTestPlan);
+    assert.equal(evaluateCallCount, 0);
+    assert.deepEqual(evalNonZero.exUnits["withdraw:0"], { mem: 777n, steps: 888n });
+
+    // Case C: Zero CBOR ExUnits -> DOES trigger provider.evaluateTransaction fallback!
+    completeMode = "zero-exunits";
+    const evalZero = await customAdapter.buildAndEvaluate(baseTestPlan);
+    assert.equal(evaluateCallCount, 1);
+    assert.deepEqual(evalZero.exUnits["withdraw:0"], { mem: 123_456n, steps: 987_654n });
+
+    // Case D: Uppercase txBodyHash works in signTx, submitTx, and evict!
+    const signedUpper = await customAdapter.signTx({
+      ...evalNoRed,
+      txBodyHash: evalNoRed.txBodyHash.toUpperCase(),
+      txBodyHex: evalNoRed.txBodyHex.toUpperCase(),
+    });
+    const subHash = await customAdapter.submitTx(signedUpper);
+    assert.equal(subHash, evalNoRed.txBodyHash);
+    customAdapter.evict(evalNonZero.txBodyHash.toUpperCase());
+    await assert.rejects(() => customAdapter.signTx(evalNonZero), /unknown or expired/);
+
+    // Case E: Fail closed when collateralInputs.length > 0 && !tx.provideCollateral
+    omitProvideCollateral = true;
+    await assert.rejects(
+      () => customAdapter.buildAndEvaluate({ ...baseTestPlan, collateralInputs: [userIn] }),
+      /tx\.provideCollateral is unavailable/,
+    );
+
+    // Case F: BoundedTtlCache evicts `undefined` key properly without sticking!
+    const undefCache = new BoundedTtlCache<string | undefined, number>(1, 10_000, () => 0);
+    undefCache.set(undefined, 1);
+    undefCache.set("next", 2);
+    assert.equal(undefCache.size, 1);
+    assert.equal(undefCache.get(undefined), undefined);
+    assert.equal(undefCache.get("next"), 2);
   });
 });

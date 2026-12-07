@@ -6,7 +6,6 @@
 
 import {
   blake2b224Hex,
-  compareBytes,
   compareOutRef,
   hexToBytes,
   type Address,
@@ -19,8 +18,9 @@ import {
 import { decodeBatchLogicRedeemer } from "@cvs/schemas";
 import type { EvaluatedTx, PlannedCertificate, SignedTx, Utxo } from "./adapter.ts";
 import {
+  compareLedgerRewardAccount,
   decodeConwayTransaction,
-  type ConwayNetworkId,
+  type CardanoNetworkId,
   type DecodedCertificate,
 } from "./conway-cbor.ts";
 
@@ -65,7 +65,7 @@ export interface WalletVerificationContext {
   /** Whether outputs may attach reference scripts (default: false — blocks reference-script injection) */
   readonly allowReferenceScriptsOnOutputs?: boolean;
   /** Expected Cardano network ID (0 = testnet, 1 = mainnet) */
-  readonly networkId?: ConwayNetworkId;
+  readonly networkId?: CardanoNetworkId;
   /** Protocol collateral percentage (default: 150) */
   readonly collateralPercentage?: number;
   /** Maximum allowed effective collateral lovelace (default: max(5_000_000n, minCol * 2n)) */
@@ -76,6 +76,8 @@ export interface WalletVerificationContext {
   readonly maxValidityWindowSlots?: bigint;
   /** Optional caller-pinned UTxO map (`${txId}#${index}`) augmenting/overriding adapter-resolved UTxOs */
   readonly trustedUtxos?: ReadonlyMap<string, Utxo>;
+  /** Optional native script hashes referenced via reference_inputs (exempt from Spend redeemer requirement in Check 13) */
+  readonly trustedReferenceNativeScriptHashes?: readonly Hash28[];
 }
 
 export interface TransactionApproval {
@@ -129,6 +131,41 @@ function addressEquals(a: Address, b: Address): boolean {
   return credEquals(a.stakeCredential.credential, b.stakeCredential.credential);
 }
 
+function utxoConsistent(a: Utxo, b: Utxo): boolean {
+  if (!addressEquals(a.address, b.address)) return false;
+  if (a.value.lovelace !== b.value.lovelace) return false;
+  const normA = new Map<string, bigint>();
+  for (const [k, q] of Object.entries(a.value.assets)) {
+    const nk = k.toLowerCase();
+    normA.set(nk, (normA.get(nk) ?? 0n) + q);
+  }
+  const normB = new Map<string, bigint>();
+  for (const [k, q] of Object.entries(b.value.assets)) {
+    const nk = k.toLowerCase();
+    normB.set(nk, (normB.get(nk) ?? 0n) + q);
+  }
+  if (normA.size !== normB.size) return false;
+  for (const [k, q] of normA.entries()) {
+    if (normB.get(k) !== q) return false;
+  }
+  return true;
+}
+
+function validateResolvedUtxoValue(u: Utxo, label: string): void {
+  if (u.value.lovelace < 0n) {
+    throw new Error(
+      `Conway verifier: negative lovelace (${u.value.lovelace}) on ${label} ${outRefKey(u.ref)}`,
+    );
+  }
+  for (const [k, qty] of Object.entries(u.value.assets)) {
+    if (qty <= 0n) {
+      throw new Error(
+        `Conway verifier: non-positive asset quantity (${qty}) for ${k} on ${label} ${outRefKey(u.ref)}`,
+      );
+    }
+  }
+}
+
 type OwnershipClass = "user" | "hijacked" | "other";
 
 function classifyAddressOwnership(
@@ -143,14 +180,15 @@ function classifyAddressOwnership(
     return "user";
   }
 
-  // 2. Trusted CIP-113 PLB user address: Script(plBase) + Inline(userCred)
+  // 2. Trusted CIP-113 PLB user address: Script(plBase) + Inline(userCred | allowedStakeCred)
   if (
     addr.paymentCredential.type === "Script" &&
     plBaseSet.has(addr.paymentCredential.hash.toLowerCase())
   ) {
     if (
       addr.stakeCredential !== null &&
-      ctx.userCredentials.some((c) => credEquals(addr.stakeCredential!.credential, c))
+      (ctx.userCredentials.some((c) => credEquals(addr.stakeCredential!.credential, c)) ||
+        allowedStakeCreds.some((c) => credEquals(addr.stakeCredential!.credential, c)))
     ) {
       return "user";
     }
@@ -243,10 +281,25 @@ export function verifyWalletEffects(
     throw new Error("Conway verifier: evaluated.txBodyHash does not match Blake2b-256(body)");
   }
 
-  // Build trusted UTxO resolution map (ctx.trustedUtxos overrides adapter-provided UTxOs)
+  if (decoded.witnessSet.bootstrapWitnessCount > 0) {
+    throw new Error("Conway verifier: Byron bootstrap_witness (witness key 2) rejected");
+  }
+
+  // Build trusted UTxO resolution map (verify consistency across sortedInputs/resolvedCollateralInputs;
+  // ctx.trustedUtxos explicitly augments/overrides adapter-provided UTxOs)
   const utxoMap = new Map<string, Utxo>();
-  for (const u of evaluated.sortedInputs) utxoMap.set(outRefKey(u.ref), u);
-  for (const u of evaluated.resolvedCollateralInputs) utxoMap.set(outRefKey(u.ref), u);
+  const registerAdapterUtxo = (u: Utxo) => {
+    const k = outRefKey(u.ref);
+    const existing = utxoMap.get(k);
+    if (existing !== undefined && !utxoConsistent(existing, u)) {
+      throw new Error(
+        `Conway verifier: inconsistent UTxO metadata for ${k} across sortedInputs/resolvedCollateralInputs`,
+      );
+    }
+    utxoMap.set(k, u);
+  };
+  for (const u of evaluated.sortedInputs) registerAdapterUtxo(u);
+  for (const u of evaluated.resolvedCollateralInputs) registerAdapterUtxo(u);
   if (ctx.trustedUtxos) {
     for (const [k, u] of ctx.trustedUtxos.entries()) {
       utxoMap.set(k.toLowerCase(), u);
@@ -260,6 +313,7 @@ export function verifyWalletEffects(
     if (!u) {
       throw new Error(`Conway verifier: unresolved transaction input ${k} in tx.body.inputs`);
     }
+    validateResolvedUtxoValue(u, "input");
     resolvedInputs.push(u);
   }
   const resolvedCollateral: Utxo[] = [];
@@ -269,6 +323,7 @@ export function verifyWalletEffects(
     if (!u) {
       throw new Error(`Conway verifier: unresolved collateral input ${k} in tx.body.collateral_inputs`);
     }
+    validateResolvedUtxoValue(u, "collateral input");
     resolvedCollateral.push(u);
   }
 
@@ -276,9 +331,14 @@ export function verifyWalletEffects(
   const allowedStakeCreds = ctx.allowedUserStakeCredentials ?? ctx.userCredentials;
   const allowEnterprise = ctx.allowEnterpriseUserAddresses ?? true;
 
-  // 1. Conway Governance Ban (keys 19 & 20 MUST be empty)
+  // 1. Conway Governance Ban (keys 19 & 20 MUST be empty, and zero rogue vote/propose redeemers)
   if (decoded.body.votingProceduresCount > 0 || decoded.body.proposalProceduresCount > 0) {
     throw new Error("Conway verifier: non-empty voting_procedures or proposal_procedures rejected");
+  }
+  for (const r of decoded.witnessSet.redeemers) {
+    if (r.tag === "vote" || r.tag === "propose") {
+      throw new Error(`Conway verifier: rogue governance redeemer (${r.tag}:${r.index}) rejected`);
+    }
   }
   checks.push("governance_empty");
 
@@ -303,7 +363,7 @@ export function verifyWalletEffects(
       `Conway verifier: tx.body.network_id (${decoded.body.networkId}) != expected networkId (${ctx.networkId})`,
     );
   }
-  let expectedNetId: ConwayNetworkId | null = ctx.networkId ?? decoded.body.networkId;
+  let expectedNetId: CardanoNetworkId | null = ctx.networkId ?? decoded.body.networkId;
   for (const out of decoded.body.outputs) {
     if (expectedNetId === null) expectedNetId = out.networkId;
     else if (out.networkId !== expectedNetId) {
@@ -353,7 +413,14 @@ export function verifyWalletEffects(
         `Conway verifier: invalid validity range validFrom (${validFrom}) >= validTo (${validTo})`,
       );
     }
-    if (ctx.maxValidityWindowSlots !== undefined && validTo - validFrom > ctx.maxValidityWindowSlots) {
+  }
+  if (ctx.maxValidityWindowSlots !== undefined) {
+    if (validFrom === null || validTo === null) {
+      throw new Error(
+        "Conway verifier: maxValidityWindowSlots requires both validity_interval_start (validFrom) and ttl (validTo)",
+      );
+    }
+    if (validTo - validFrom > ctx.maxValidityWindowSlots) {
       throw new Error(
         `Conway verifier: validity window (${validTo - validFrom} slots) exceeds maxValidityWindowSlots (${ctx.maxValidityWindowSlots})`,
       );
@@ -424,6 +491,16 @@ export function verifyWalletEffects(
   }
   if (decoded.body.collateralReturn !== null) {
     const colRet = decoded.body.collateralReturn;
+    if (colRet.address.paymentCredential.type !== "VerificationKey") {
+      throw new Error(
+        "Conway verifier: collateral_return address must be VerificationKey-controlled (script/PLB collateral_return rejected)",
+      );
+    }
+    if (colRet.datumHash !== null || colRet.inlineDatum !== null) {
+      throw new Error(
+        "Conway verifier: datumHash or inlineDatum forbidden on collateral_return",
+      );
+    }
     const cls = classifyAddressOwnership(
       colRet.address,
       ctx,
@@ -551,13 +628,20 @@ export function verifyWalletEffects(
   const allowedUserKeyWdSet = new Set(
     (ctx.allowedUserKeyWithdrawals ?? []).map((h) => h.toLowerCase()),
   );
-  let userKeyWithdrawalTotal = 0n;
+  let userWithdrawalTotal = 0n;
 
   for (const wd of decoded.body.withdrawals) {
     const h = wd.credential.hash.toLowerCase();
     if (wd.credential.type === "Script") {
       if (roleAuthWithdrawSet.has(h)) {
-        // RoleAuth::WithdrawScript permits lovelace >= 0n
+        // RoleAuth::WithdrawScript permits lovelace >= 0n.
+        // If this script belongs to userCredentials ∪ allowedStakeCreds, deduct from userNetDeltas!
+        if (
+          ctx.userCredentials.some((c) => credEquals(wd.credential, c)) ||
+          allowedStakeCreds.some((c) => credEquals(wd.credential, c))
+        ) {
+          userWithdrawalTotal += wd.lovelace;
+        }
         continue;
       }
       if (withdrawZeroSet.has(h)) {
@@ -575,7 +659,7 @@ export function verifyWalletEffects(
           `Conway verifier: unauthorized key reward withdrawal for ${wd.credential.hash}`,
         );
       }
-      userKeyWithdrawalTotal += wd.lovelace;
+      userWithdrawalTotal += wd.lovelace;
     }
   }
   checks.push("withdrawals_verified");
@@ -597,6 +681,15 @@ export function verifyWalletEffects(
       throw new Error("Conway verifier: unauthorized scripts embedded inside auxiliary_data");
     }
     const allowedLabels = new Set(ctx.allowedAuxiliaryLabels ?? []);
+    if (
+      !decoded.auxiliaryData.hasAuxiliaryScripts &&
+      decoded.auxiliaryData.labels.length === 0 &&
+      allowedLabels.size === 0
+    ) {
+      throw new Error(
+        "Conway verifier: empty auxiliary_data present when allowedAuxiliaryLabels is empty",
+      );
+    }
     for (const label of decoded.auxiliaryData.labels) {
       if (!allowedLabels.has(label)) {
         throw new Error(`Conway verifier: undeclared auxiliary_data label ${label}`);
@@ -614,6 +707,9 @@ export function verifyWalletEffects(
   const nativeScriptSet = new Set(
     decoded.witnessSet.nativeScriptHashes.map((h) => h.toLowerCase()),
   );
+  for (const h of ctx.trustedReferenceNativeScriptHashes ?? []) {
+    nativeScriptSet.add(h.toLowerCase());
+  }
   const spendRedeemerIndices = new Set<number>();
   for (const r of decoded.witnessSet.redeemers) {
     if (r.tag !== "spend") continue;
@@ -642,11 +738,10 @@ export function verifyWalletEffects(
   checks.push("canonical_input_order_and_redeemers");
 
   // Optional 13b: `batch_logic_redeemer.entries` strictly ascending OutRef verification
+  // Uses exact Cardano Ledger `Ord RewardAccount` (Script=0 before VerificationKey=1) for redeemer index!
   if (ctx.batchLogicScriptHash !== undefined) {
     const targetHash = ctx.batchLogicScriptHash.toLowerCase();
-    const sortedWithdrawals = [...decoded.body.withdrawals].sort((a, b) =>
-      compareBytes(hexToBytes(a.rewardAccountHex), hexToBytes(b.rewardAccountHex)),
-    );
+    const sortedWithdrawals = [...decoded.body.withdrawals].sort(compareLedgerRewardAccount);
     const wdIndex = sortedWithdrawals.findIndex(
       (w) => w.credential.type === "Script" && w.credential.hash.toLowerCase() === targetHash,
     );
@@ -678,13 +773,18 @@ export function verifyWalletEffects(
     }
   }
 
-  // Compute exact deterministic user net balance deltas (deducting userKeyWithdrawalTotal!)
-  const userNetDeltas: Record<string, bigint> = { lovelace: -userKeyWithdrawalTotal };
+  // Compute exact deterministic user net balance deltas (deducting userWithdrawalTotal and
+  // counting any input controlled by a user payment credential — both "user" and "hijacked"!)
+  const userNetDeltas: Record<string, bigint> = { lovelace: -userWithdrawalTotal };
   for (const inp of resolvedInputs) {
-    if (
-      classifyAddressOwnership(inp.address, ctx, plBaseSet, allowedStakeCreds, allowEnterprise) ===
-      "user"
-    ) {
+    const cls = classifyAddressOwnership(
+      inp.address,
+      ctx,
+      plBaseSet,
+      allowedStakeCreds,
+      allowEnterprise,
+    );
+    if (cls === "user" || cls === "hijacked") {
       userNetDeltas.lovelace = (userNetDeltas.lovelace ?? 0n) - inp.value.lovelace;
       for (const [k, qty] of Object.entries(inp.value.assets)) {
         const nk = k.toLowerCase();
@@ -731,7 +831,8 @@ export function verifyWalletEffects(
     if (
       (cert.kind === "UnregisterCredential" ||
         cert.kind === "DelegatePool" ||
-        cert.kind === "DelegateVote") &&
+        cert.kind === "DelegateVote" ||
+        (cert.kind === "RegisterCredential" && cert.rawTag === 7)) &&
       cert.credential.type === "VerificationKey"
     ) {
       requiredKeySet.add(cert.credential.hash.toLowerCase());
@@ -842,13 +943,30 @@ export async function verifySignedWitnessBinding(
           );
         }
       }
-    } else if (approval.requiredKeyHashes.length > 0 && verifiedVkhs.size === 0) {
-      throw new Error("Witness binding failed: partial sign returned zero valid Ed25519 witnesses");
+    } else if (approval.requiredKeyHashes.length > 0) {
+      const requiredSet = new Set(approval.requiredKeyHashes.map((h) => h.toLowerCase()));
+      let matchedRequired = false;
+      for (const vkh of verifiedVkhs) {
+        if (requiredSet.has(vkh)) {
+          matchedRequired = true;
+          break;
+        }
+      }
+      if (!matchedRequired) {
+        throw new Error(
+          "Witness binding failed: partial sign returned zero valid Ed25519 witnesses matching approval.requiredKeyHashes",
+        );
+      }
     }
   } else {
-    const requiredList = options.requiredSignerSubset ?? approval.requiredKeyHashes;
-    for (const reqVkh of requiredList) {
-      if (!verifiedVkhs.has(reqVkh.toLowerCase())) {
+    const requiredSet = new Set(approval.requiredKeyHashes.map((h) => h.toLowerCase()));
+    if (options.requiredSignerSubset !== undefined) {
+      for (const reqVkh of options.requiredSignerSubset) {
+        requiredSet.add(reqVkh.toLowerCase());
+      }
+    }
+    for (const reqVkh of requiredSet) {
+      if (!verifiedVkhs.has(reqVkh)) {
         throw new Error(
           `Witness binding failed: missing valid Ed25519 VKey witness for required signer ${reqVkh}`,
         );

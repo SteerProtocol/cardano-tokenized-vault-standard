@@ -5,7 +5,6 @@
 // STRICT: Zero Node globals, zero WASM.
 
 import {
-  bytesToHex,
   decodePlutusData,
   encodePlutusDataHex,
   hexToBytes,
@@ -29,27 +28,32 @@ import {
   type Value,
 } from "./adapter.ts";
 import {
+  CARDANO_SLOT_CONFIGS,
+  bech32Encode,
   decodeCardanoAddressHex,
   decodeConwayTransaction,
+  decodeRewardAccountHex,
+  encodeCardanoAddressHex,
+  encodeRewardAccountHex,
+  posixMsToSlot,
+  slotToPosixMs,
+  snapValidityRangeToSlots,
+  type CardanoNetworkId,
   type ConwayRedeemerTag,
+  type SlotConfig,
 } from "./conway-cbor.ts";
 
-// ----------------------------------------------------------------------------
-// Cardano Network & Slot Conversion Helpers (Pure, Zero-Dep)
-// ----------------------------------------------------------------------------
-
-export type CardanoNetworkId = 0 | 1; // 0 = Testnet (Preprod/Preview), 1 = Mainnet
-
-export interface SlotConfig {
-  readonly zeroTimeMs: bigint;
-  readonly zeroSlot: bigint;
-  readonly slotLengthMs: bigint;
-}
-
-export const CARDANO_SLOT_CONFIGS: Readonly<Record<"mainnet" | "preprod" | "preview", SlotConfig>> = {
-  mainnet: { zeroTimeMs: 1596059091000n, zeroSlot: 4492800n, slotLengthMs: 1000n },
-  preprod: { zeroTimeMs: 1655769600000n, zeroSlot: 86400n, slotLengthMs: 1000n },
-  preview: { zeroTimeMs: 1666656000000n, zeroSlot: 0n, slotLengthMs: 1000n },
+// Re-export shared Cardano network, Bech32, CIP-19 & slot helpers for 100% backward compatibility
+export {
+  CARDANO_SLOT_CONFIGS,
+  bech32Encode,
+  encodeCardanoAddressHex,
+  encodeRewardAccountHex,
+  posixMsToSlot,
+  slotToPosixMs,
+  snapValidityRangeToSlots,
+  type CardanoNetworkId,
+  type SlotConfig,
 };
 
 function assertValidSlotConfig(cfg: SlotConfig): void {
@@ -58,129 +62,10 @@ function assertValidSlotConfig(cfg: SlotConfig): void {
   }
 }
 
-/**
- * Convert POSIX milliseconds to Cardano slot number.
- * - `roundUp = false` (default, floor): largest slot starting `<= posixMs` (use for `validTo`).
- * - `roundUp = true` (ceil): smallest slot starting `>= posixMs` (use for `validFrom`).
- */
-export function posixMsToSlot(
-  posixMs: bigint,
-  cfg: SlotConfig,
-  roundUp = false,
-): bigint {
-  assertValidSlotConfig(cfg);
-  const delta = posixMs - cfg.zeroTimeMs;
-  if (delta < 0n) {
-    throw new Error(`POSIX timestamp ${posixMs} precedes slot zero time ${cfg.zeroTimeMs}`);
-  }
-  if (roundUp) {
-    return cfg.zeroSlot + (delta + cfg.slotLengthMs - 1n) / cfg.slotLengthMs;
-  }
-  return cfg.zeroSlot + delta / cfg.slotLengthMs;
-}
-
-/**
- * Convert a Cardano slot number to its exact start POSIX millisecond timestamp.
- */
-export function slotToPosixMs(slot: bigint, cfg: SlotConfig): bigint {
-  assertValidSlotConfig(cfg);
-  if (slot < cfg.zeroSlot) {
-    throw new Error(`Slot ${slot} precedes zeroSlot ${cfg.zeroSlot}`);
-  }
-  return cfg.zeroTimeMs + (slot - cfg.zeroSlot) * cfg.slotLengthMs;
-}
-
-/**
- * Snap an arbitrary `[lowerMs, upperMs)` POSIX millisecond interval inward to exact
- * Cardano slot boundaries (`ceil` for `validFrom`, `floor` for `validTo`) so that
- * `[validFromMs, validToMs) ⊆ [lowerMs, upperMs)` with 0ms Plutus V3 drift.
- */
-export function snapValidityRangeToSlots(
-  lowerMs: bigint,
-  upperMs: bigint,
-  cfg: SlotConfig,
-): {
-  readonly validFromSlot: bigint;
-  readonly validToSlot: bigint;
-  readonly validFromMs: bigint;
-  readonly validToMs: bigint;
-} {
-  const validFromSlot = posixMsToSlot(lowerMs, cfg, true);
-  const validToSlot = posixMsToSlot(upperMs, cfg, false);
-  if (validFromSlot >= validToSlot) {
-    throw new Error(
-      `Snapped validity range is empty: validFromSlot (${validFromSlot}) >= validToSlot (${validToSlot})`,
-    );
-  }
-  return {
-    validFromSlot,
-    validToSlot,
-    validFromMs: slotToPosixMs(validFromSlot, cfg),
-    validToMs: slotToPosixMs(validToSlot, cfg),
-  };
-}
-
 function assertNetworkIdRuntime(networkId: CardanoNetworkId): void {
   if ((networkId as number) !== 0 && (networkId as number) !== 1) {
     throw new Error(`Invalid Cardano networkId: ${String(networkId)} (expected 0 or 1)`);
   }
-}
-
-/**
- * Encode a CVS `@cvs/core` `Address` into canonical Cardano Shelley/Conway address bytes (hex).
- * Header byte per CIP-19:
- * - bits 7..4: type nibble (0=base VK/VK, 1=base SC/VK, 2=base VK/SC, 3=base SC/SC, 6=enterprise VK, 7=enterprise SC)
- * - bits 3..0: network ID (0 = testnet, 1 = mainnet)
- */
-export function encodeCardanoAddressHex(networkId: CardanoNetworkId, addr: Address): HexString {
-  assertNetworkIdRuntime(networkId);
-  const payIsScript = addr.paymentCredential.type === "Script";
-  const payBytes = hexToBytes(addr.paymentCredential.hash);
-  if (payBytes.length !== 28) {
-    throw new Error(`Invalid payment credential hash length: ${payBytes.length}`);
-  }
-
-  if (addr.stakeCredential === null) {
-    const header = ((payIsScript ? 0b0111 : 0b0110) << 4) | networkId;
-    const out = new Uint8Array(29);
-    out[0] = header;
-    out.set(payBytes, 1);
-    return bytesToHex(out);
-  }
-
-  const stakeIsScript = addr.stakeCredential.credential.type === "Script";
-  const stakeBytes = hexToBytes(addr.stakeCredential.credential.hash);
-  if (stakeBytes.length !== 28) {
-    throw new Error(`Invalid stake credential hash length: ${stakeBytes.length}`);
-  }
-
-  let addrType = 0;
-  if (!payIsScript && !stakeIsScript) addrType = 0b0000;
-  else if (payIsScript && !stakeIsScript) addrType = 0b0001;
-  else if (!payIsScript && stakeIsScript) addrType = 0b0010;
-  else addrType = 0b0011;
-
-  const out = new Uint8Array(57);
-  out[0] = (addrType << 4) | networkId;
-  out.set(payBytes, 1);
-  out.set(stakeBytes, 29);
-  return bytesToHex(out);
-}
-
-/**
- * Encode a CVS `@cvs/core` staking `Credential` into a Cardano CIP-19 reward address (hex).
- * Header byte: `0xe0 | networkId` (Key) or `0xf0 | networkId` (Script).
- */
-export function encodeRewardAccountHex(networkId: CardanoNetworkId, cred: Credential): HexString {
-  assertNetworkIdRuntime(networkId);
-  const hashBytes = hexToBytes(cred.hash);
-  if (hashBytes.length !== 28) {
-    throw new Error(`Invalid staking credential hash length: ${hashBytes.length}`);
-  }
-  const out = new Uint8Array(29);
-  out[0] = ((cred.type === "Script" ? 0b1111 : 0b1110) << 4) | networkId;
-  out.set(hashBytes, 1);
-  return bytesToHex(out);
 }
 
 // ----------------------------------------------------------------------------
@@ -225,6 +110,7 @@ export interface BlazeTxBuilderLike {
   addRegisterStake?(credential: unknown): BlazeTxBuilderLike;
   addDeregisterStake?(credential: unknown, redeemer?: unknown): BlazeTxBuilderLike;
   addDelegation?(delegator: unknown, poolId: unknown, redeemer?: unknown): BlazeTxBuilderLike;
+  addVoteDelegation?(delegator: unknown, drep: unknown, redeemer?: unknown): BlazeTxBuilderLike;
   addDelegateVote?(delegator: unknown, drep: unknown, redeemer?: unknown): BlazeTxBuilderLike;
   addCertificate?(cert: unknown, redeemer?: unknown): BlazeTxBuilderLike;
   setValidFrom?(slot: unknown): BlazeTxBuilderLike;
@@ -288,7 +174,7 @@ export interface BlazeCoreModuleLike {
   readonly Address: {
     fromBytes(hex: HexString): unknown;
   };
-  readonly RewardAccount: (hex: HexString) => unknown;
+  readonly RewardAccount: (bech32: string) => unknown;
   readonly PlutusData: {
     fromCbor(hex: HexString): unknown;
   };
@@ -298,11 +184,14 @@ export interface BlazeCoreModuleLike {
   readonly Ed25519KeyHashHex: (hex: Hash28) => unknown;
   readonly TransactionId: (hex: HexString) => unknown;
   readonly Slot?: (slot: number) => unknown;
-  readonly PoolId?: (hex: Hash28) => unknown;
+  readonly PoolId?: ((bech32: string) => unknown) & {
+    fromKeyHash?(keyHashHex: Hash28): unknown;
+  };
   readonly Value: new (coin: bigint, multiasset?: Map<unknown, bigint>) => unknown;
   readonly TransactionInput: new (txId: unknown, index: bigint) => unknown;
   readonly TransactionOutput: new (address: unknown, amount: unknown) => {
     setDatum?(datum: unknown): void;
+    setScriptRef?(script: unknown): void;
     address?(): unknown;
     amount?(): unknown;
   };
@@ -343,6 +232,45 @@ interface BlazeUnspentOutputLike {
   };
 }
 
+function toBlazeMetadatum(val: unknown, depth = 0): unknown {
+  if (depth > 64) {
+    throw new Error("Blaze metadata exceeds maximum nesting depth (64)");
+  }
+  if (typeof val === "bigint" || typeof val === "string" || val instanceof Uint8Array) {
+    return val;
+  }
+  if (typeof val === "number") {
+    if (!Number.isSafeInteger(val)) {
+      throw new Error(`Non-integer number in Blaze metadata: ${val}`);
+    }
+    return BigInt(val);
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => toBlazeMetadatum(item, depth + 1));
+  }
+  if (val instanceof Map) {
+    const out = new Map<unknown, unknown>();
+    for (const [k, v] of val.entries()) {
+      if (v !== undefined) {
+        out.set(toBlazeMetadatum(k, depth + 1), toBlazeMetadatum(v, depth + 1));
+      }
+    }
+    return out;
+  }
+  if (val !== null && typeof val === "object") {
+    const out = new Map<unknown, unknown>();
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out.set(k, toBlazeMetadatum(v, depth + 1));
+      }
+    }
+    return out;
+  }
+  throw new Error(
+    `Unsupported value type in Blaze metadata: ${val === null ? "null" : typeof val}`,
+  );
+}
+
 /**
  * Create a production `BlazeCoreBridge` from `@blaze-cardano/core` (`import * as Core from "@blaze-cardano/core"`).
  */
@@ -371,9 +299,22 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
   const makeTxInput = (ref: OutputReference): unknown =>
     new Core.TransactionInput(Core.TransactionId(ref.transactionId), BigInt(ref.outputIndex));
 
+  const plutusV3ScriptFromHex = (cborHex: HexString): unknown => {
+    if (!Core.PlutusV3Script) {
+      throw new Error("Blaze Core.PlutusV3Script is unavailable in provided Core module");
+    }
+    const scriptObj = new Core.PlutusV3Script(cborHex);
+    return Core.Script ? Core.Script.newPlutusV3Script(scriptObj) : scriptObj;
+  };
+
   return {
     addressFromHex: (hex) => Core.Address.fromBytes(hex),
-    rewardAccountFromHex: (hex) => Core.RewardAccount(hex),
+    rewardAccountFromHex: (rewardHex) => {
+      const decoded = decodeRewardAccountHex(rewardHex);
+      const hrp = decoded.networkId === 1 ? "stake" : "stake_test";
+      const bech32 = bech32Encode(hrp, hexToBytes(rewardHex));
+      return Core.RewardAccount(bech32);
+    },
     plutusDataFromCbor: (cborHex) => Core.PlutusData.fromCbor(cborHex),
     policyIdFromHex: (policyHex) => Core.PolicyId(policyHex),
     assetNameFromHex: (assetNameHex) => Core.AssetName(assetNameHex),
@@ -396,7 +337,17 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
         type: cred.type === "VerificationKey" ? 0 : 1,
       });
     },
-    poolIdFromHex: (poolId) => (Core.PoolId ? Core.PoolId(poolId) : poolId),
+    poolIdFromHex: (poolHex) => {
+      const rawBytes = hexToBytes(poolHex);
+      if (rawBytes.length !== 28) {
+        throw new Error(`Invalid poolId key hash length: ${rawBytes.length} (expected 28)`);
+      }
+      if (Core.PoolId?.fromKeyHash) {
+        return Core.PoolId.fromKeyHash(poolHex.toLowerCase());
+      }
+      const bech32 = bech32Encode("pool", rawBytes);
+      return Core.PoolId ? Core.PoolId(bech32) : bech32;
+    },
     drepFromString: (drep) => {
       if (!Core.DRep?.fromCore) return drep;
       if (drep === "always_abstain") return Core.DRep.fromCore({ __typename: "AlwaysAbstain" });
@@ -411,13 +362,7 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
       }
       throw new Error(`Unsupported DRep string: ${drep}`);
     },
-    plutusV3ScriptFromHex: (cborHex) => {
-      if (!Core.PlutusV3Script) {
-        throw new Error("Blaze Core.PlutusV3Script is unavailable in provided Core module");
-      }
-      const scriptObj = new Core.PlutusV3Script(cborHex);
-      return Core.Script ? Core.Script.newPlutusV3Script(scriptObj) : scriptObj;
-    },
+    plutusV3ScriptFromHex,
     makeTxUnspentOutput: (utxo, networkId) => {
       const addr = Core.Address.fromBytes(encodeCardanoAddressHex(networkId, utxo.address));
       const out = new Core.TransactionOutput(addr, makeValue(utxo.value));
@@ -426,6 +371,9 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
           throw new Error("Blaze Core.Datum.newInlineData / TransactionOutput.setDatum unavailable");
         }
         out.setDatum(Core.Datum.newInlineData(Core.PlutusData.fromCbor(encodePlutusDataHex(utxo.datum))));
+      }
+      if (utxo.referenceScriptCbor !== undefined && out.setScriptRef) {
+        out.setScriptRef(plutusV3ScriptFromHex(utxo.referenceScriptCbor));
       }
       return new Core.TransactionUnspentOutput(makeTxInput(utxo.ref), out);
     },
@@ -470,7 +418,8 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
       }
       const map = new Map<bigint, unknown>();
       for (const [k, v] of Object.entries(aux)) {
-        map.set(BigInt(k), v);
+        if (v === undefined) continue;
+        map.set(BigInt(k), toBlazeMetadatum(v));
       }
       return Core.Metadata.fromCore(map);
     },
@@ -524,9 +473,9 @@ export class BoundedTtlCache<K, V> {
       this.map.delete(key);
     }
     while (this.map.size >= this.maxSize) {
-      const oldest = this.map.keys().next().value;
-      if (oldest === undefined) break;
-      this.map.delete(oldest);
+      const first = this.map.keys().next();
+      if (first.done) break;
+      this.map.delete(first.value);
     }
     this.map.set(key, { value, expiresAt: now + this.ttlMs });
   }
@@ -663,8 +612,12 @@ export class BlazeTxAdapter implements TxAdapter {
       opts.slotConfig ??
       (opts.networkId === 1 ? CARDANO_SLOT_CONFIGS.mainnet : CARDANO_SLOT_CONFIGS.preprod);
     assertValidSlotConfig(this.slotConfig);
-    this.knownReferenceUtxos = opts.knownReferenceUtxos ?? new Map();
-    this.knownUtxos = opts.knownUtxos ?? new Map();
+    this.knownReferenceUtxos = new Map(
+      [...(opts.knownReferenceUtxos?.entries() ?? [])].map(([k, v]) => [k.toLowerCase(), v]),
+    );
+    this.knownUtxos = new Map(
+      [...(opts.knownUtxos?.entries() ?? [])].map(([k, v]) => [k.toLowerCase(), v]),
+    );
     if (opts.evaluateExUnits) {
       this.evaluateExUnitsHook = opts.evaluateExUnits;
     }
@@ -676,8 +629,9 @@ export class BlazeTxAdapter implements TxAdapter {
 
   /** Evict a single pending built/signed transaction from the internal cache. */
   evict(txBodyHash: HexString): void {
-    this.builtTxs.delete(txBodyHash);
-    this.signedTxs.delete(txBodyHash);
+    const key = txBodyHash.toLowerCase();
+    this.builtTxs.delete(key);
+    this.signedTxs.delete(key);
   }
 
   /** Clear all pending built/signed transactions from internal caches. */
@@ -749,10 +703,14 @@ export class BlazeTxAdapter implements TxAdapter {
     }
 
     // 2. Reference Inputs (check local cache first, batch-resolve remainder from provider)
+    // Only serve script-bearing reference UTxOs from cache when `referenceScriptCbor` is populated!
     const missingRefs: OutputReference[] = [];
     for (const ref of plan.referenceInputs) {
       const cached = this.knownReferenceUtxos.get(outRefKey(ref));
-      if (cached) {
+      if (
+        cached &&
+        (cached.referenceScriptHash === null || cached.referenceScriptCbor !== undefined)
+      ) {
         tx.addReferenceInput(this.core.makeTxUnspentOutput(cached, this.networkId));
       } else {
         missingRefs.push(ref);
@@ -789,8 +747,13 @@ export class BlazeTxAdapter implements TxAdapter {
       }
     }
 
-    // 4. Explicit Collateral Inputs (if provided in plan)
-    if (plan.collateralInputs.length > 0 && tx.provideCollateral) {
+    // 4. Explicit Collateral Inputs (fail closed if builder lacks provideCollateral)
+    if (plan.collateralInputs.length > 0) {
+      if (!tx.provideCollateral) {
+        throw new Error(
+          "BlazeTxAdapter: plan contains collateralInputs but tx.provideCollateral is unavailable",
+        );
+      }
       tx.provideCollateral(
         plan.collateralInputs.map((u) => this.core.makeTxUnspentOutput(u, this.networkId)),
       );
@@ -808,15 +771,16 @@ export class BlazeTxAdapter implements TxAdapter {
       }
     }
 
-    // 6. Mints & Mint Redeemers
+    // 6. Mints & Mint Redeemers (skip empty all-zero asset maps)
     for (const m of plan.mints) {
-      const policy = this.core.policyIdFromHex(m.policy);
       const assetMap = new Map<unknown, bigint>();
       for (const [nameHex, qty] of Object.entries(m.tokens)) {
         if (qty !== 0n) {
           assetMap.set(this.core.assetNameFromHex(nameHex), qty);
         }
       }
+      if (assetMap.size === 0) continue;
+      const policy = this.core.policyIdFromHex(m.policy);
       if (m.redeemer !== null) {
         tx.addMint(policy, assetMap, this.toBlazeDatum(m.redeemer));
       } else {
@@ -854,11 +818,16 @@ export class BlazeTxAdapter implements TxAdapter {
         tx.addDelegation(this.core.credentialFromCvs(cert.credential), pool);
       } else if (
         cert.kind === "DelegateVote" &&
-        tx.addDelegateVote &&
+        (tx.addVoteDelegation || tx.addDelegateVote) &&
         this.core.credentialFromCvs
       ) {
         const drep = this.core.drepFromString ? this.core.drepFromString(cert.drep) : cert.drep;
-        tx.addDelegateVote(this.core.credentialFromCvs(cert.credential), drep);
+        const cred = this.core.credentialFromCvs(cert.credential);
+        if (tx.addVoteDelegation) {
+          tx.addVoteDelegation(cred, drep);
+        } else {
+          tx.addDelegateVote!(cred, drep);
+        }
       } else if (tx.addCertificate && this.core.makeCertificate) {
         tx.addCertificate(this.core.makeCertificate(cert), redeemer);
       } else {
@@ -1003,7 +972,8 @@ export class BlazeTxAdapter implements TxAdapter {
     if (this.evaluateExUnitsHook) {
       exUnits = await this.evaluateExUnitsHook(txHex, plan);
     } else if (
-      Object.keys(exUnits).length === 0 &&
+      decoded.witnessSet.redeemers.length > 0 &&
+      Object.values(cborExUnits).some((eu) => eu.mem === 0n && eu.steps === 0n) &&
       this.blaze.provider.evaluateTransaction
     ) {
       const evalResult = await this.blaze.provider.evaluateTransaction(completed);
@@ -1031,7 +1001,8 @@ export class BlazeTxAdapter implements TxAdapter {
   }
 
   async signTx(evaluated: EvaluatedTx): Promise<SignedTx> {
-    const built = this.builtTxs.get(evaluated.txBodyHash);
+    const bodyHash = evaluated.txBodyHash.toLowerCase();
+    const built = this.builtTxs.get(bodyHash);
     if (!built) {
       throw new Error(
         `BlazeTxAdapter.signTx: unknown or expired txBodyHash ${evaluated.txBodyHash} (must be built by this adapter)`,
@@ -1041,12 +1012,12 @@ export class BlazeTxAdapter implements TxAdapter {
     const txHex = signed.toCbor().toLowerCase();
     const decoded = decodeConwayTransaction(hexToBytes(txHex), { strictCanonical: false });
 
-    if (decoded.body.rawBodyHex !== evaluated.txBodyHex) {
+    if (decoded.body.rawBodyHex !== evaluated.txBodyHex.toLowerCase()) {
       throw new Error(
         "BlazeTxAdapter.signTx: wallet mutated transaction body CBOR during signing!",
       );
     }
-    if (decoded.body.txBodyHash !== evaluated.txBodyHash) {
+    if (decoded.body.txBodyHash !== bodyHash) {
       throw new Error(
         `BlazeTxAdapter.signTx: wallet mutated txBodyHash (${decoded.body.txBodyHash} !== ${evaluated.txBodyHash})`,
       );
@@ -1055,13 +1026,13 @@ export class BlazeTxAdapter implements TxAdapter {
       throw new Error("BlazeTxAdapter.signTx: wallet set is_valid = false during signing!");
     }
     const signedId = signed.getId?.();
-    if (signedId !== undefined && signedId.toLowerCase() !== evaluated.txBodyHash) {
+    if (signedId !== undefined && signedId.toLowerCase() !== bodyHash) {
       throw new Error(
         `BlazeTxAdapter.signTx: signed.getId() mismatch (${signedId} !== ${evaluated.txBodyHash})`,
       );
     }
 
-    this.signedTxs.set(evaluated.txBodyHash, signed);
+    this.signedTxs.set(bodyHash, signed);
 
     return {
       evaluated,
@@ -1071,15 +1042,16 @@ export class BlazeTxAdapter implements TxAdapter {
   }
 
   async submitTx(signed: SignedTx): Promise<HexString> {
-    const blazeTx = this.signedTxs.get(signed.evaluated.txBodyHash);
+    const bodyHash = signed.evaluated.txBodyHash.toLowerCase();
+    const blazeTx = this.signedTxs.get(bodyHash);
     if (!blazeTx) {
       throw new Error(
         `BlazeTxAdapter.submitTx: unknown or expired signed tx ${signed.evaluated.txBodyHash}`,
       );
     }
     const txHash = await this.blaze.submitTransaction(blazeTx);
-    this.builtTxs.delete(signed.evaluated.txBodyHash);
-    this.signedTxs.delete(signed.evaluated.txBodyHash);
+    this.builtTxs.delete(bodyHash);
+    this.signedTxs.delete(bodyHash);
     return txHash;
   }
 }

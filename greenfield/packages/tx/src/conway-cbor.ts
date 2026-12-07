@@ -34,9 +34,166 @@ const DEFAULT_MAX_DEPTH = 64;
 const DEFAULT_MAX_NODES = 16_384;
 const MAX_U64 = (1n << 64n) - 1n;
 const MIN_NEG_INT64 = -(1n << 64n);
+const MIN_INT64 = -(1n << 63n);
+const MAX_INT64 = (1n << 63n) - 1n;
 const CHUNK_LIMIT = 64;
 
-export type ConwayNetworkId = 0 | 1;
+export type CardanoNetworkId = 0 | 1; // 0 = Testnet (Preprod/Preview), 1 = Mainnet
+
+export interface SlotConfig {
+  readonly zeroTimeMs: bigint;
+  readonly zeroSlot: bigint;
+  readonly slotLengthMs: bigint;
+}
+
+export const CARDANO_SLOT_CONFIGS: Readonly<Record<"mainnet" | "preprod" | "preview", SlotConfig>> = {
+  mainnet: { zeroTimeMs: 1596059091000n, zeroSlot: 4492800n, slotLengthMs: 1000n },
+  preprod: { zeroTimeMs: 1655769600000n, zeroSlot: 86400n, slotLengthMs: 1000n },
+  preview: { zeroTimeMs: 1666656000000n, zeroSlot: 0n, slotLengthMs: 1000n },
+};
+
+function assertValidSlotConfig(cfg: SlotConfig): void {
+  if (cfg.slotLengthMs <= 0n) {
+    throw new Error(`Invalid SlotConfig.slotLengthMs: ${cfg.slotLengthMs}`);
+  }
+}
+
+/**
+ * Convert POSIX milliseconds to Cardano slot number.
+ * - `roundUp = false` (default, floor): largest slot starting `<= posixMs` (use for `validTo`).
+ * - `roundUp = true` (ceil): smallest slot starting `>= posixMs` (use for `validFrom`).
+ */
+export function posixMsToSlot(
+  posixMs: bigint,
+  cfg: SlotConfig,
+  roundUp = false,
+): bigint {
+  assertValidSlotConfig(cfg);
+  const delta = posixMs - cfg.zeroTimeMs;
+  if (delta < 0n) {
+    throw new Error(`POSIX timestamp ${posixMs} precedes slot zero time ${cfg.zeroTimeMs}`);
+  }
+  if (roundUp) {
+    return cfg.zeroSlot + (delta + cfg.slotLengthMs - 1n) / cfg.slotLengthMs;
+  }
+  return cfg.zeroSlot + delta / cfg.slotLengthMs;
+}
+
+/**
+ * Convert a Cardano slot number to its exact start POSIX millisecond timestamp.
+ */
+export function slotToPosixMs(slot: bigint, cfg: SlotConfig): bigint {
+  assertValidSlotConfig(cfg);
+  if (slot < cfg.zeroSlot) {
+    throw new Error(`Slot ${slot} precedes zeroSlot ${cfg.zeroSlot}`);
+  }
+  return cfg.zeroTimeMs + (slot - cfg.zeroSlot) * cfg.slotLengthMs;
+}
+
+/**
+ * Snap an arbitrary `[lowerMs, upperMs)` POSIX millisecond interval inward to exact
+ * Cardano slot boundaries (`ceil` for `validFrom`, `floor` for `validTo`) so that
+ * `[validFromMs, validToMs) ⊆ [lowerMs, upperMs)` with 0ms Plutus V3 drift.
+ */
+export function snapValidityRangeToSlots(
+  lowerMs: bigint,
+  upperMs: bigint,
+  cfg: SlotConfig,
+): {
+  readonly validFromSlot: bigint;
+  readonly validToSlot: bigint;
+  readonly validFromMs: bigint;
+  readonly validToMs: bigint;
+} {
+  const validFromSlot = posixMsToSlot(lowerMs, cfg, true);
+  const validToSlot = posixMsToSlot(upperMs, cfg, false);
+  if (validFromSlot >= validToSlot) {
+    throw new Error(
+      `Snapped validity range is empty: validFromSlot (${validFromSlot}) >= validToSlot (${validToSlot})`,
+    );
+  }
+  return {
+    validFromSlot,
+    validToSlot,
+    validFromMs: slotToPosixMs(validFromSlot, cfg),
+    validToMs: slotToPosixMs(validToSlot, cfg),
+  };
+}
+
+// Pure zero-dep BIP-173 Bech32 encoder (Cardano CIP-5 / CIP-19: no 90-char ceiling)
+const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BECH32_GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3] as const;
+
+function bech32Polymod(values: readonly number[]): number {
+  let chk = 1;
+  for (const v of values) {
+    const top = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) {
+      if ((top >>> i) & 1) {
+        chk ^= BECH32_GEN[i]!;
+      }
+    }
+  }
+  return chk;
+}
+
+function bech32HrpExpand(hrp: string): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) >>> 5);
+  out.push(0);
+  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) & 31);
+  return out;
+}
+
+export function bech32Encode(hrp: string, dataBytes: Uint8Array): string {
+  if (hrp.length < 1 || hrp.length > 83) {
+    throw new Error(`Invalid Bech32 HRP length: ${hrp.length}`);
+  }
+  const lowerHrp = hrp.toLowerCase();
+  for (let i = 0; i < lowerHrp.length; i++) {
+    const c = lowerHrp.charCodeAt(i);
+    if (c < 33 || c > 126) {
+      throw new Error(`Invalid Bech32 HRP character code: ${c}`);
+    }
+  }
+  const data5: number[] = [];
+  let acc = 0;
+  let bits = 0;
+  for (const byte of dataBytes) {
+    acc = (acc << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      data5.push((acc >>> bits) & 31);
+    }
+  }
+  if (bits > 0) {
+    data5.push((acc << (5 - bits)) & 31);
+  }
+  const values = [...bech32HrpExpand(lowerHrp), ...data5, 0, 0, 0, 0, 0, 0];
+  const polymod = bech32Polymod(values) ^ 1;
+  const checksum: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    checksum.push((polymod >>> (5 * (5 - i))) & 31);
+  }
+  let res = `${lowerHrp}1`;
+  for (const v of data5) res += BECH32_CHARSET[v]!;
+  for (const v of checksum) res += BECH32_CHARSET[v]!;
+  return res;
+}
+
+function compareCborBytesCanonical(a: Uint8Array, b: Uint8Array): number {
+  return a.length !== b.length ? a.length - b.length : compareBytes(a, b);
+}
+
+function dedupAndSortCborItems(items: readonly Uint8Array[]): readonly Uint8Array[] {
+  const byHex = new Map<string, Uint8Array>();
+  for (const item of items) {
+    byHex.set(bytesToHex(item), item);
+  }
+  return [...byHex.values()].sort(compareCborBytesCanonical);
+}
 
 export type ConwayRedeemerTag = "spend" | "mint" | "cert" | "withdraw" | "vote" | "propose";
 
@@ -70,20 +227,22 @@ export interface ConwayCborOptions {
 // ----------------------------------------------------------------------------
 
 export interface DecodedAddress {
-  readonly networkId: ConwayNetworkId;
+  readonly networkId: CardanoNetworkId;
   readonly address: Address;
 }
 
 export interface DecodedRewardAccount {
-  readonly networkId: ConwayNetworkId;
+  readonly networkId: CardanoNetworkId;
   readonly credential: Credential;
 }
 
-export interface DecodedValue {
+export interface Value {
   readonly lovelace: bigint;
   /** `${policyHex}.${assetNameHex}` -> positive quantity */
   readonly assets: Readonly<Record<string, bigint>>;
 }
+
+export type DecodedValue = Value;
 
 export interface DecodedReferenceScript {
   readonly version: 0 | 1 | 2 | 3;
@@ -92,10 +251,10 @@ export interface DecodedReferenceScript {
 }
 
 export interface DecodedTxOutput {
-  readonly networkId: ConwayNetworkId;
+  readonly networkId: CardanoNetworkId;
   readonly address: Address;
   readonly addressHex: HexString;
-  readonly value: DecodedValue;
+  readonly value: Value;
   readonly datumHash: Hash32 | null;
   readonly inlineDatum: PlutusData | null;
   readonly inlineDatumCborHex: HexString | null;
@@ -136,7 +295,7 @@ export type DecodedCertificate =
     };
 
 export interface DecodedWithdrawal {
-  readonly networkId: ConwayNetworkId;
+  readonly networkId: CardanoNetworkId;
   readonly rewardAccountHex: HexString;
   readonly credential: Credential;
   readonly lovelace: bigint;
@@ -156,7 +315,7 @@ export interface DecodedConwayTxBody {
   readonly scriptDataHash: Hash32 | null;
   readonly collateralInputs: readonly OutputReference[];
   readonly requiredSigners: readonly Hash28[];
-  readonly networkId: ConwayNetworkId | null;
+  readonly networkId: CardanoNetworkId | null;
   readonly collateralReturn: DecodedTxOutput | null;
   readonly totalCollateral: bigint | null;
   readonly referenceInputs: readonly OutputReference[];
@@ -215,10 +374,37 @@ export interface DecodedConwayTransaction {
 // CIP-19 Address & Reward Account Codecs
 // ----------------------------------------------------------------------------
 
-function assertNetworkId(net: number): asserts net is ConwayNetworkId {
+function assertNetworkId(net: number): asserts net is CardanoNetworkId {
   if (net !== 0 && net !== 1) {
     throw new Error(`Invalid Cardano network ID: ${net} (expected 0 or 1)`);
   }
+}
+
+function assertNetworkIdRuntime(networkId: CardanoNetworkId): void {
+  if ((networkId as number) !== 0 && (networkId as number) !== 1) {
+    throw new Error(`Invalid Cardano networkId: ${String(networkId)} (expected 0 or 1)`);
+  }
+}
+
+/**
+ * Exact Cardano Ledger `Ord RewardAccount` comparator (`cardano-ledger-core`):
+ * 1. `networkId` ascending (`0 = Testnet < 1 = Mainnet`)
+ * 2. `Credential` constructor order (`Script = 0` BEFORE `VerificationKey = 1`)
+ * 3. 28-byte credential hash lexicographic ascending (`compareBytes`)
+ *
+ * NOTE: This differs from raw CIP-19 wire byte ordering (`0xe0` Key < `0xf0` Script) and MUST
+ * be used when computing Plutus `Withdraw` redeemer indices. Wire CBOR map keys in `body.withdrawals`
+ * still sort by raw wire bytes per RFC 8949.
+ */
+export function compareLedgerRewardAccount(
+  a: DecodedRewardAccount,
+  b: DecodedRewardAccount,
+): number {
+  if (a.networkId !== b.networkId) return a.networkId - b.networkId;
+  const aOrd = a.credential.type === "Script" ? 0 : 1;
+  const bOrd = b.credential.type === "Script" ? 0 : 1;
+  if (aOrd !== bOrd) return aOrd - bOrd;
+  return compareBytes(hexToBytes(a.credential.hash), hexToBytes(b.credential.hash));
 }
 
 export function decodeCardanoAddressHex(hex: HexString): DecodedAddress {
@@ -309,8 +495,14 @@ export function decodeRewardAccountHex(hex: HexString): DecodedRewardAccount {
   };
 }
 
-function encodeAddressBytesInternal(networkId: ConwayNetworkId, addr: Address): Uint8Array {
-  assertNetworkId(networkId);
+/**
+ * Encode a CVS `@cvs/core` `Address` into canonical Cardano Shelley/Conway address bytes (hex).
+ * Header byte per CIP-19:
+ * - bits 7..4: type nibble (0=base VK/VK, 1=base SC/VK, 2=base VK/SC, 3=base SC/SC, 6=enterprise VK, 7=enterprise SC)
+ * - bits 3..0: network ID (0 = testnet, 1 = mainnet)
+ */
+export function encodeCardanoAddressHex(networkId: CardanoNetworkId, addr: Address): HexString {
+  assertNetworkIdRuntime(networkId);
   const payIsScript = addr.paymentCredential.type === "Script";
   const payBytes = hexToBytes(addr.paymentCredential.hash);
   if (payBytes.length !== 28) {
@@ -320,7 +512,7 @@ function encodeAddressBytesInternal(networkId: ConwayNetworkId, addr: Address): 
     const out = new Uint8Array(29);
     out[0] = ((payIsScript ? 0b0111 : 0b0110) << 4) | networkId;
     out.set(payBytes, 1);
-    return out;
+    return bytesToHex(out);
   }
   const stakeIsScript = addr.stakeCredential.credential.type === "Script";
   const stakeBytes = hexToBytes(addr.stakeCredential.credential.hash);
@@ -332,11 +524,15 @@ function encodeAddressBytesInternal(networkId: ConwayNetworkId, addr: Address): 
   out[0] = (typeNibble << 4) | networkId;
   out.set(payBytes, 1);
   out.set(stakeBytes, 29);
-  return out;
+  return bytesToHex(out);
 }
 
-function encodeRewardAccountBytesInternal(networkId: ConwayNetworkId, cred: Credential): Uint8Array {
-  assertNetworkId(networkId);
+/**
+ * Encode a CVS `@cvs/core` staking `Credential` into a Cardano CIP-19 reward address (hex).
+ * Header byte: `0xe0 | networkId` (Key) or `0xf0 | networkId` (Script).
+ */
+export function encodeRewardAccountHex(networkId: CardanoNetworkId, cred: Credential): HexString {
+  assertNetworkIdRuntime(networkId);
   const hashBytes = hexToBytes(cred.hash);
   if (hashBytes.length !== 28) {
     throw new Error(`Invalid staking credential hash length: ${hashBytes.length}`);
@@ -344,7 +540,7 @@ function encodeRewardAccountBytesInternal(networkId: ConwayNetworkId, cred: Cred
   const out = new Uint8Array(29);
   out[0] = ((cred.type === "Script" ? 0b1111 : 0b1110) << 4) | networkId;
   out.set(hashBytes, 1);
-  return out;
+  return bytesToHex(out);
 }
 
 // ----------------------------------------------------------------------------
@@ -490,17 +686,24 @@ class ConwayCborReader {
     throw new Error(`Expected CBOR integer (major 0/1), got major ${h.major}`);
   }
 
-  readBytes(expectedLen?: number, maxLen?: number): Uint8Array {
-    const h = this.readHead();
+  readBytes(
+    expectedLen?: number,
+    maxLen?: number,
+    strictBytes = this.strictCanonical,
+  ): Uint8Array {
+    const h = this.readHead(strictBytes);
     if (h.major !== 2) {
       throw new Error(`Expected CBOR byte string (major 2), got major ${h.major}`);
     }
     let out: Uint8Array;
     if (h.ai === 31) {
+      if (strictBytes) {
+        throw new Error("Indefinite-length CBOR byte string forbidden in canonical mode");
+      }
       const chunks: Uint8Array[] = [];
       let total = 0;
       while (this.peekByte() !== 0xff) {
-        const ch = this.readHead();
+        const ch = this.readHead(strictBytes);
         if (ch.major !== 2 || ch.ai === 31) {
           throw new Error("Invalid chunk inside indefinite CBOR byte string");
         }
@@ -548,16 +751,18 @@ class ConwayCborReader {
     readonly allowSetTag: boolean;
     readonly requireNonEmpty: boolean;
     readonly label: string;
+    readonly strictHead?: boolean;
   }): { readonly length: number; readonly hadSetTag: boolean } {
     const start = this.offset;
-    let h = this.readHead();
+    const checkMinimal = opts.strictHead ?? this.strictCanonical;
+    let h = this.readHead(checkMinimal);
     let hadSetTag = false;
     if (h.major === 6) {
       if (h.arg !== 258n || !opts.allowSetTag) {
         throw new Error(`Unexpected CBOR tag #6.${h.arg.toString()} for ${opts.label}`);
       }
       hadSetTag = true;
-      h = this.readHead();
+      h = this.readHead(checkMinimal);
     } else if (opts.requireSetTag) {
       throw new Error(
         `Missing required Conway #6.258 set tag for ${opts.label} at offset ${start}`,
@@ -567,6 +772,9 @@ class ConwayCborReader {
       throw new Error(`Expected CBOR array for ${opts.label}, got major ${h.major}`);
     }
     if (h.ai === 31) {
+      if (this.strictCanonical) {
+        throw new Error(`Indefinite-length CBOR array forbidden for ${opts.label} in canonical mode`);
+      }
       if (opts.requireNonEmpty && this.peekByte() === 0xff) {
         throw new Error(`Conway nonempty_set ${opts.label} must not be empty`);
       }
@@ -587,7 +795,12 @@ class ConwayCborReader {
     if (h.major !== 5) {
       throw new Error(`Expected CBOR map for ${label}, got major ${h.major}`);
     }
-    if (h.ai === 31) return -1;
+    if (h.ai === 31) {
+      if (this.strictCanonical) {
+        throw new Error(`Indefinite-length CBOR map forbidden for ${label} in canonical mode`);
+      }
+      return -1;
+    }
     if (h.arg * 2n > BigInt(this.remaining())) {
       throw new Error(`CBOR map length ${h.arg.toString()} for ${label} exceeds input`);
     }
@@ -736,10 +949,12 @@ function scanCborItemRaw(
   reader: ConwayCborReader,
   maxDepth: number,
   maxNodes: number,
+  allowIndefinite = false,
 ): Uint8Array {
   const startOffset = reader.offset;
   const frames: ScanFrame[] = [];
   let nodes = 0;
+  const rejectIndefinite = reader.strictCanonical && !allowIndefinite;
 
   const countNode = () => {
     nodes++;
@@ -825,6 +1040,11 @@ function scanCborItemRaw(
       if (finishItem()) return reader.bytes.subarray(startOffset, reader.offset);
     } else if (head.major === 2 || head.major === 3) {
       if (head.ai === 31) {
+        if (rejectIndefinite) {
+          throw new Error(
+            `Indefinite-length CBOR major ${head.major} string forbidden in canonical mode`,
+          );
+        }
         while (reader.peekByte() !== 0xff) {
           countNode();
           const ch = reader.readHead();
@@ -852,6 +1072,9 @@ function scanCborItemRaw(
       if (finishItem()) return reader.bytes.subarray(startOffset, reader.offset);
     } else if (head.major === 4) {
       if (head.ai === 31) {
+        if (rejectIndefinite) {
+          throw new Error("Indefinite-length CBOR array forbidden in canonical mode");
+        }
         if (frames.length + 1 > maxDepth) throw new Error(`CBOR scan exceeded maxDepth=${maxDepth}`);
         frames.push({ kind: "array", remaining: -1 });
       } else {
@@ -868,6 +1091,9 @@ function scanCborItemRaw(
       }
     } else if (head.major === 5) {
       if (head.ai === 31) {
+        if (rejectIndefinite) {
+          throw new Error("Indefinite-length CBOR map forbidden in canonical mode");
+        }
         if (frames.length + 1 > maxDepth) throw new Error(`CBOR scan exceeded maxDepth=${maxDepth}`);
         frames.push({
           kind: "map",
@@ -950,29 +1176,58 @@ export function assertCanonicalPlutusDataCbor(
     }
   };
 
+  const readIndefiniteBoundedBytesStrict = (): Uint8Array => {
+    const chunks: Uint8Array[] = [];
+    let totalLen = 0;
+    while (reader.peekByte() !== 0xff) {
+      countNode();
+      const ch = reader.readHead(true);
+      if (ch.major !== 2 || ch.ai === 31) {
+        throw new Error("Invalid chunk in indefinite PlutusData byte string");
+      }
+      if (ch.arg === 0n) {
+        throw new Error("Empty chunk forbidden in indefinite PlutusData byte string");
+      }
+      if (ch.arg > BigInt(CHUNK_LIMIT)) {
+        throw new Error(`PlutusData byte chunk exceeds 64 bytes: ${ch.arg.toString()}`);
+      }
+      if (ch.arg > BigInt(reader.remaining())) {
+        throw new Error("Unexpected end of PlutusData byte chunk");
+      }
+      const chunkLen = Number(ch.arg);
+      chunks.push(reader.readSlice(chunkLen));
+      totalLen += chunkLen;
+    }
+    reader.readByte(); // 0xff
+    if (chunks.length === 0) {
+      throw new Error("Empty indefinite PlutusData byte string (5f ff) forbidden");
+    }
+    if (totalLen <= CHUNK_LIMIT) {
+      throw new Error(
+        `Indefinite PlutusData byte string must exceed 64 bytes (got ${totalLen})`,
+      );
+    }
+    for (let i = 0; i < chunks.length - 1; i++) {
+      if (chunks[i]!.length !== CHUNK_LIMIT) {
+        throw new Error(
+          `Non-canonical leading chunk length ${chunks[i]!.length} in indefinite PlutusData byte string (expected 64)`,
+        );
+      }
+    }
+    const lastLen = chunks[chunks.length - 1]!.length;
+    if (lastLen < 1 || lastLen > CHUNK_LIMIT) {
+      throw new Error(`Invalid final chunk length ${lastLen} in indefinite PlutusData byte string`);
+    }
+    return concatBytes(chunks);
+  };
+
   const readBoundedBytesStrict = (): Uint8Array => {
     const h = reader.readHead(true);
     if (h.major !== 2) {
       throw new Error(`Expected PlutusData byte string (major 2), got major ${h.major}`);
     }
     if (h.ai === 31) {
-      const chunks: Uint8Array[] = [];
-      while (reader.peekByte() !== 0xff) {
-        countNode();
-        const ch = reader.readHead(true);
-        if (ch.major !== 2 || ch.ai === 31) {
-          throw new Error("Invalid chunk in indefinite PlutusData byte string");
-        }
-        if (ch.arg > BigInt(CHUNK_LIMIT)) {
-          throw new Error(`PlutusData byte chunk exceeds 64 bytes: ${ch.arg.toString()}`);
-        }
-        if (ch.arg > BigInt(reader.remaining())) {
-          throw new Error("Unexpected end of PlutusData byte chunk");
-        }
-        chunks.push(reader.readSlice(Number(ch.arg)));
-      }
-      reader.readByte();
-      return concatBytes(chunks);
+      return readIndefiniteBoundedBytesStrict();
     }
     if (h.arg > BigInt(CHUNK_LIMIT)) {
       throw new Error(`Definite PlutusData byte string exceeds 64 bytes: ${h.arg.toString()}`);
@@ -997,11 +1252,17 @@ export function assertCanonicalPlutusDataCbor(
         return false;
       }
       if (!top.expectingValue) {
-        const keyHex = bytesToHex(bytes.subarray(top.keyStart, reader.offset));
-        if (top.seenKeys.has(keyHex)) {
-          throw new Error(`Duplicate key in PlutusData CBOR map (${keyHex})`);
+        const keySlice = bytes.subarray(top.keyStart, reader.offset);
+        const canonicalKeyHex = bytesToHex(
+          encodePlutusData(decodePlutusData(keySlice, { maxDepth, maxNodes }), {
+            maxDepth,
+            maxNodes,
+          }),
+        );
+        if (top.seenKeys.has(canonicalKeyHex)) {
+          throw new Error(`Duplicate key in PlutusData CBOR map (${canonicalKeyHex})`);
         }
-        top.seenKeys.add(keyHex);
+        top.seenKeys.add(canonicalKeyHex);
         top.expectingValue = true;
         return false;
       }
@@ -1051,21 +1312,7 @@ export function assertCanonicalPlutusDataCbor(
       if (finishItem()) break;
     } else if (head.major === 2) {
       if (head.ai === 31) {
-        while (reader.peekByte() !== 0xff) {
-          countNode();
-          const ch = reader.readHead(true);
-          if (ch.major !== 2 || ch.ai === 31) {
-            throw new Error("Invalid chunk in indefinite PlutusData byte string");
-          }
-          if (ch.arg > BigInt(CHUNK_LIMIT)) {
-            throw new Error(`PlutusData byte chunk exceeds 64 bytes: ${ch.arg.toString()}`);
-          }
-          if (ch.arg > BigInt(reader.remaining())) {
-            throw new Error("Unexpected end of PlutusData byte chunk");
-          }
-          reader.readSlice(Number(ch.arg));
-        }
-        reader.readByte();
+        readIndefiniteBoundedBytesStrict();
       } else {
         if (head.arg > BigInt(CHUNK_LIMIT)) {
           throw new Error(`Definite PlutusData byte string exceeds 64 bytes: ${head.arg.toString()}`);
@@ -1078,6 +1325,9 @@ export function assertCanonicalPlutusDataCbor(
       if (finishItem()) break;
     } else if (head.major === 4) {
       if (head.ai === 31) {
+        if (reader.peekByte() === 0xff) {
+          throw new Error("Empty indefinite PlutusData list (9f ff) forbidden");
+        }
         if (frames.length + 1 > maxDepth) throw new Error(`PlutusData CBOR exceeded maxDepth=${maxDepth}`);
         frames.push({ kind: "list", remaining: -1 });
       } else {
@@ -1094,31 +1344,23 @@ export function assertCanonicalPlutusDataCbor(
       }
     } else if (head.major === 5) {
       if (head.ai === 31) {
+        throw new Error("Indefinite PlutusData CBOR map (bf ... ff) forbidden");
+      }
+      if (head.arg * 2n > BigInt(reader.remaining())) {
+        throw new Error("PlutusData map length exceeds remaining input");
+      }
+      const len = Number(head.arg);
+      if (len === 0) {
+        if (finishItem()) break;
+      } else {
         if (frames.length + 1 > maxDepth) throw new Error(`PlutusData CBOR exceeded maxDepth=${maxDepth}`);
         frames.push({
           kind: "map",
-          remainingPairs: -1,
+          remainingPairs: len,
           expectingValue: false,
           keyStart: reader.offset,
           seenKeys: new Set(),
         });
-      } else {
-        if (head.arg * 2n > BigInt(reader.remaining())) {
-          throw new Error("PlutusData map length exceeds remaining input");
-        }
-        const len = Number(head.arg);
-        if (len === 0) {
-          if (finishItem()) break;
-        } else {
-          if (frames.length + 1 > maxDepth) throw new Error(`PlutusData CBOR exceeded maxDepth=${maxDepth}`);
-          frames.push({
-            kind: "map",
-            remainingPairs: len,
-            expectingValue: false,
-            keyStart: reader.offset,
-            seenKeys: new Set(),
-          });
-        }
       }
     } else if (head.major === 6) {
       const tag = head.arg;
@@ -1140,6 +1382,9 @@ export function assertCanonicalPlutusDataCbor(
           throw new Error(`Expected array after PlutusData Constr tag #6.${tag.toString()}`);
         }
         if (arrHead.ai === 31) {
+          if (reader.peekByte() === 0xff) {
+            throw new Error("Empty indefinite PlutusData Constr field list (9f ff) forbidden");
+          }
           if (frames.length + 1 > maxDepth) throw new Error(`PlutusData CBOR exceeded maxDepth=${maxDepth}`);
           frames.push({ kind: "list", remaining: -1 });
         } else {
@@ -1176,6 +1421,9 @@ export function assertCanonicalPlutusDataCbor(
           throw new Error("Expected field array inside #6.102 PlutusData Constr");
         }
         if (arrHead.ai === 31) {
+          if (reader.peekByte() === 0xff) {
+            throw new Error("Empty indefinite PlutusData Constr field list (9f ff) forbidden");
+          }
           if (frames.length + 1 > maxDepth) throw new Error(`PlutusData CBOR exceeded maxDepth=${maxDepth}`);
           frames.push({ kind: "list", remaining: -1 });
         } else {
@@ -1254,7 +1502,7 @@ function readOutRefSet(
   return out;
 }
 
-function readValue(reader: ConwayCborReader): DecodedValue {
+function readValue(reader: ConwayCborReader): Value {
   const first = reader.peekByte();
   const major = first >>> 5;
   if (major === 0) {
@@ -1401,7 +1649,7 @@ function readTxOutput(
     const seenKeys = new Set<number>();
     let addressHex: HexString | null = null;
     let decodedAddr: DecodedAddress | null = null;
-    let value: DecodedValue | null = null;
+    let value: Value | null = null;
     let datumHash: Hash32 | null = null;
     let inlineDatum: PlutusData | null = null;
     let inlineDatumCborHex: HexString | null = null;
@@ -1606,7 +1854,7 @@ export function decodeConwayTxBody(
   let scriptDataHash: Hash32 | null = null;
   let collateralInputs: readonly OutputReference[] = [];
   let requiredSigners: Hash28[] = [];
-  let networkId: ConwayNetworkId | null = null;
+  let networkId: CardanoNetworkId | null = null;
   let collateralReturn: DecodedTxOutput | null = null;
   let totalCollateral: bigint | null = null;
   let referenceInputs: readonly OutputReference[] = [];
@@ -1641,6 +1889,9 @@ export function decodeConwayTxBody(
         }
         const outList: DecodedTxOutput[] = [];
         if (arrHead.ai === 31) {
+          if (strictCanonical) {
+            throw new Error("Indefinite-length CBOR array forbidden for body.outputs in canonical mode");
+          }
           while (reader.peekByte() !== 0xff) {
             outList.push(readTxOutput(reader, maxDepth, maxNodes));
           }
@@ -1673,9 +1924,20 @@ export function decodeConwayTxBody(
           label: "body.certificates",
         });
         certificates = [];
+        const seenCerts = new Set<string>();
+        const readOneCert = () => {
+          const certStart = reader.offset;
+          const cert = readCertificate(reader, maxDepth, maxNodes);
+          const certHex = bytesToHex(reader.bytes.subarray(certStart, reader.offset));
+          if (seenCerts.has(certHex)) {
+            throw new Error("Duplicate certificate in body.certificates");
+          }
+          seenCerts.add(certHex);
+          certificates.push(cert);
+        };
         if (length === -1) {
           while (reader.peekByte() !== 0xff) {
-            certificates.push(readCertificate(reader, maxDepth, maxNodes));
+            readOneCert();
           }
           reader.readByte();
           if (certificates.length === 0) {
@@ -1683,7 +1945,7 @@ export function decodeConwayTxBody(
           }
         } else {
           for (let i = 0; i < length; i++) {
-            certificates.push(readCertificate(reader, maxDepth, maxNodes));
+            readOneCert();
           }
         }
         break;
@@ -1753,6 +2015,11 @@ export function decodeConwayTxBody(
             const qty = reader.readSignedInt64();
             if (qty === 0n) {
               throw new Error(`Zero mint quantity forbidden for ${policyHex}.${nameHex}`);
+            }
+            if (qty < MIN_INT64 || qty > MAX_INT64) {
+              throw new Error(
+                `Mint quantity out of Conway nonZeroInt64 range for ${policyHex}.${nameHex}: ${qty.toString()}`,
+              );
             }
             mint[`${policyHex}.${nameHex}`] = qty;
             tokenCount++;
@@ -1864,10 +2131,19 @@ export function decodeConwayTxBody(
           label: "body.proposal_procedures",
         });
         let count = 0;
+        const seenProposals = new Set<string>();
+        const readOneProposal = () => {
+          const raw = scanCborItemRaw(reader, maxDepth, maxNodes);
+          const hex = bytesToHex(raw);
+          if (seenProposals.has(hex)) {
+            throw new Error("Duplicate proposal_procedure in body.proposal_procedures");
+          }
+          seenProposals.add(hex);
+          count++;
+        };
         if (length === -1) {
           while (reader.peekByte() !== 0xff) {
-            scanCborItemRaw(reader, maxDepth, maxNodes);
-            count++;
+            readOneProposal();
           }
           reader.readByte();
           if (count === 0) {
@@ -1875,8 +2151,7 @@ export function decodeConwayTxBody(
           }
         } else {
           for (let i = 0; i < length; i++) {
-            scanCborItemRaw(reader, maxDepth, maxNodes);
-            count++;
+            readOneProposal();
           }
         }
         proposalProceduresCount = count;
@@ -1951,6 +2226,9 @@ function computeWitnessSetFingerprint(parts: {
   readonly redeemers: readonly DecodedRedeemer[];
   readonly v2RawHashes: readonly Hash32[];
   readonly v3RawHashes: readonly Hash32[];
+  readonly scriptDataHash: Hash32 | null;
+  readonly plutusDataWireHash: Hash32 | null;
+  readonly redeemersWireHash: Hash32 | null;
 }): Hash32 {
   const writer = new ConwayCborWriter(256);
   const writeSortedHashList = (list: readonly Hash32[]) => {
@@ -1961,7 +2239,8 @@ function computeWitnessSetFingerprint(parts: {
     }
   };
 
-  writer.writeArrayHeader(7);
+  const bindWireScriptData = parts.scriptDataHash !== null;
+  writer.writeArrayHeader(bindWireScriptData ? 9 : 7);
   writeSortedHashList(parts.nativeRawHashes);
   writeSortedHashList(parts.bootstrapRawHashes);
   writeSortedHashList(parts.v1RawHashes);
@@ -1983,6 +2262,15 @@ function computeWitnessSetFingerprint(parts: {
   writeSortedHashList(parts.v2RawHashes);
   writeSortedHashList(parts.v3RawHashes);
 
+  if (bindWireScriptData) {
+    writer.writeByteString(
+      parts.plutusDataWireHash !== null ? hexToBytes(parts.plutusDataWireHash) : new Uint8Array(0),
+    );
+    writer.writeByteString(
+      parts.redeemersWireHash !== null ? hexToBytes(parts.redeemersWireHash) : new Uint8Array(0),
+    );
+  }
+
   return blake2b256Hex(writer.toUint8Array());
 }
 
@@ -1990,6 +2278,7 @@ function readWitnessSet(
   reader: ConwayCborReader,
   maxDepth: number,
   maxNodes: number,
+  scriptDataHash: Hash32 | null = null,
 ): DecodedWitnessSet {
   const mapLen = reader.readMapHeader("transaction_witness_set");
   const seenKeys = new Set<number>();
@@ -2006,14 +2295,17 @@ function readWitnessSet(
   const v2RawHashes: Hash32[] = [];
   const plutusV3ScriptHashes: Hash28[] = [];
   const v3RawHashes: Hash32[] = [];
+  let plutusDataWireHash: Hash32 | null = null;
+  let redeemersWireHash: Hash32 | null = null;
 
-  const readWitnessArray = (label: string, onItem: () => void) => {
+  const readWitnessArray = (label: string, onItem: () => void, strictHead?: boolean) => {
     // CIP-30 wallet compatibility: accept BOTH #6.258 AND untagged non-empty arrays on witness sets!
     const { length } = reader.readArrayOrSetHeader({
       requireSetTag: false,
       allowSetTag: true,
       requireNonEmpty: true,
       label,
+      strictHead,
     });
     let count = 0;
     if (length === -1) {
@@ -2065,59 +2357,97 @@ function readWitnessSet(
 
     switch (key) {
       case 0: {
-        readWitnessArray("witness.vkeywitness", () => {
-          const h = reader.readHead();
-          if (h.major !== 4 || h.ai === 31 || h.arg !== 2n) {
-            throw new Error("vkeywitness must be a 2-element array [vkey32, sig64]");
-          }
-          const vkey = reader.readBytes(32);
-          const sig = reader.readBytes(64);
-          vkeyWitnesses.push({ vkeyHex: bytesToHex(vkey), signatureHex: bytesToHex(sig) });
-        });
+        const seenVkeys = new Set<string>();
+        readWitnessArray(
+          "witness.vkeywitness",
+          () => {
+            // Always enforce minimal heads & no indefinite byte strings on witness key 0 (even post-signing)
+            const h = reader.readHead(true);
+            if (h.major !== 4 || h.ai === 31 || h.arg !== 2n) {
+              throw new Error("vkeywitness must be a 2-element array [vkey32, sig64]");
+            }
+            const vkey = reader.readBytes(32, undefined, true);
+            const sig = reader.readBytes(64, undefined, true);
+            const vkeyHex = bytesToHex(vkey);
+            if (seenVkeys.has(vkeyHex)) {
+              throw new Error(`Duplicate vkeywitness for vkey ${vkeyHex}`);
+            }
+            seenVkeys.add(vkeyHex);
+            vkeyWitnesses.push({ vkeyHex, signatureHex: bytesToHex(sig) });
+          },
+          true,
+        );
         break;
       }
       case 1: {
+        const seenNative = new Set<string>();
         readWitnessArray("witness.native_script", () => {
           const raw = scanCborItemRaw(reader, maxDepth, maxNodes);
+          const rawHash = blake2b256Hex(raw);
+          if (seenNative.has(rawHash)) {
+            throw new Error("Duplicate element in witness.native_script");
+          }
+          seenNative.add(rawHash);
           const prefixed = new Uint8Array(1 + raw.length);
           prefixed[0] = 0;
           prefixed.set(raw, 1);
           nativeScriptHashes.push(blake2b224Hex(prefixed));
-          nativeRawHashes.push(blake2b256Hex(raw));
+          nativeRawHashes.push(rawHash);
         });
         break;
       }
       case 2: {
+        const seenBootstrap = new Set<string>();
         readWitnessArray("witness.bootstrap_witness", () => {
           const raw = scanCborItemRaw(reader, maxDepth, maxNodes);
-          bootstrapRawHashes.push(blake2b256Hex(raw));
+          const rawHash = blake2b256Hex(raw);
+          if (seenBootstrap.has(rawHash)) {
+            throw new Error("Duplicate element in witness.bootstrap_witness");
+          }
+          seenBootstrap.add(rawHash);
+          bootstrapRawHashes.push(rawHash);
         });
         break;
       }
       case 3: {
+        const seenV1 = new Set<string>();
         readWitnessArray("witness.plutus_v1_script", () => {
           const raw = reader.readBytes();
+          const rawHash = blake2b256Hex(raw);
+          if (seenV1.has(rawHash)) {
+            throw new Error("Duplicate element in witness.plutus_v1_script");
+          }
+          seenV1.add(rawHash);
           const prefixed = new Uint8Array(1 + raw.length);
           prefixed[0] = 1;
           prefixed.set(raw, 1);
           plutusV1ScriptHashes.push(blake2b224Hex(prefixed));
-          v1RawHashes.push(blake2b256Hex(raw));
+          v1RawHashes.push(rawHash);
         });
         break;
       }
       case 4: {
+        const key4Start = reader.offset;
+        const seenPd = new Set<string>();
         readWitnessArray("witness.plutus_data", () => {
-          const raw = scanCborItemRaw(reader, maxDepth, maxNodes);
+          const raw = scanCborItemRaw(reader, maxDepth, maxNodes, true);
           if (reader.strictCanonical) {
             assertCanonicalPlutusDataCbor(raw, { maxDepth, maxNodes });
           } else {
             decodePlutusData(raw, { maxDepth, maxNodes });
           }
-          plutusDataRawHashes.push(blake2b256Hex(raw));
+          const rawHash = blake2b256Hex(raw);
+          if (seenPd.has(rawHash)) {
+            throw new Error("Duplicate element in witness.plutus_data");
+          }
+          seenPd.add(rawHash);
+          plutusDataRawHashes.push(rawHash);
         });
+        plutusDataWireHash = blake2b256Hex(reader.bytes.subarray(key4Start, reader.offset));
         break;
       }
       case 5: {
+        const key5Start = reader.offset;
         const firstMajor = reader.peekByte() >>> 5;
         const seenRedeemers = new Set<string>();
         const pushRedeemer = (
@@ -2156,12 +2486,17 @@ function readWitnessSet(
             }
             const { tag, tagNum } = readRedeemerTag();
             const index = reader.readSafeUInt("redeemer_index");
-            const rawData = scanCborItemRaw(reader, maxDepth, maxNodes);
+            const rawData = scanCborItemRaw(reader, maxDepth, maxNodes, true);
             const exUnits = readExUnits();
             pushRedeemer(tag, tagNum, index, rawData, exUnits);
           };
           let count = 0;
           if (arrHead.ai === 31) {
+            if (reader.strictCanonical) {
+              throw new Error(
+                "Indefinite-length CBOR array forbidden for witness.redeemers in canonical mode",
+              );
+            }
             while (reader.peekByte() !== 0xff) {
               readAlonzoEntry();
               count++;
@@ -2194,7 +2529,7 @@ function readWitnessSet(
             if (vh.major !== 4 || vh.ai === 31 || vh.arg !== 2n) {
               throw new Error("Conway redeemer value must be a 2-element array [data, ex_units]");
             }
-            const rawData = scanCborItemRaw(reader, maxDepth, maxNodes);
+            const rawData = scanCborItemRaw(reader, maxDepth, maxNodes, true);
             const exUnits = readExUnits();
             pushRedeemer(tag, tagNum, index, rawData, exUnits);
           };
@@ -2217,27 +2552,40 @@ function readWitnessSet(
         } else {
           throw new Error(`Invalid witness.redeemers major type: ${firstMajor}`);
         }
+        redeemersWireHash = blake2b256Hex(reader.bytes.subarray(key5Start, reader.offset));
         break;
       }
       case 6: {
+        const seenV2 = new Set<string>();
         readWitnessArray("witness.plutus_v2_script", () => {
           const raw = reader.readBytes();
+          const rawHash = blake2b256Hex(raw);
+          if (seenV2.has(rawHash)) {
+            throw new Error("Duplicate element in witness.plutus_v2_script");
+          }
+          seenV2.add(rawHash);
           const prefixed = new Uint8Array(1 + raw.length);
           prefixed[0] = 2;
           prefixed.set(raw, 1);
           plutusV2ScriptHashes.push(blake2b224Hex(prefixed));
-          v2RawHashes.push(blake2b256Hex(raw));
+          v2RawHashes.push(rawHash);
         });
         break;
       }
       case 7: {
+        const seenV3 = new Set<string>();
         readWitnessArray("witness.plutus_v3_script", () => {
           const raw = reader.readBytes();
+          const rawHash = blake2b256Hex(raw);
+          if (seenV3.has(rawHash)) {
+            throw new Error("Duplicate element in witness.plutus_v3_script");
+          }
+          seenV3.add(rawHash);
           const prefixed = new Uint8Array(1 + raw.length);
           prefixed[0] = 3;
           prefixed.set(raw, 1);
           plutusV3ScriptHashes.push(blake2b224Hex(prefixed));
-          v3RawHashes.push(blake2b256Hex(raw));
+          v3RawHashes.push(rawHash);
         });
         break;
       }
@@ -2259,6 +2607,9 @@ function readWitnessSet(
     redeemers,
     v2RawHashes,
     v3RawHashes,
+    scriptDataHash,
+    plutusDataWireHash,
+    redeemersWireHash,
   });
 
   return {
@@ -2316,6 +2667,9 @@ function readScriptListNonEmpty(
   }
   let count = 0;
   if (h.ai === 31) {
+    if (reader.strictCanonical) {
+      throw new Error("Indefinite-length CBOR array forbidden for auxiliary scripts in canonical mode");
+    }
     while (reader.peekByte() !== 0xff) {
       scanCborItemRaw(reader, maxDepth, maxNodes);
       count++;
@@ -2418,9 +2772,11 @@ export function decodeConwayTransaction(
   }
 
   // Duplicate-key and RFC 8949 canonical structural scan over the entire transaction
+  // (allowIndefinite=true here so inline PlutusData in witness keys 4/5 can be validated by assertCanonicalPlutusDataCbor;
+  //  body, witness containers, and auxiliary_data each strictly reject ai===31 below)
   if (strictCanonical) {
     const preReader = new ConwayCborReader(txBytes, true, 0);
-    scanCborItemRaw(preReader, maxDepth, maxNodes);
+    scanCborItemRaw(preReader, maxDepth, maxNodes, true);
     if (preReader.offset !== txBytes.length) {
       throw new Error(
         `Trailing bytes in Conway transaction CBOR: consumed ${preReader.offset} of ${txBytes.length}`,
@@ -2439,7 +2795,7 @@ export function decodeConwayTransaction(
   const body = decodeConwayTxBody(bodySlice, { strictCanonical, maxDepth, maxNodes });
 
   // Element 1: transaction_witness_set
-  const witnessSet = readWitnessSet(reader, maxDepth, maxNodes);
+  const witnessSet = readWitnessSet(reader, maxDepth, maxNodes, body.scriptDataHash);
 
   // Element 2: is_valid (boolean)
   const isValid = reader.readBool();
@@ -2468,7 +2824,7 @@ export function decodeConwayTransaction(
 
 export interface ConwayTxOutputEncodeInput {
   readonly address: Address;
-  readonly value: DecodedValue;
+  readonly value: Value;
   readonly datum?: PlutusData | null;
   readonly datumHash?: Hash32 | null;
   readonly referenceScript?: {
@@ -2494,7 +2850,7 @@ export interface ConwayMintEncodeInput {
 }
 
 export interface ConwayTxBodyEncodeInput {
-  readonly networkId: ConwayNetworkId;
+  readonly networkId: CardanoNetworkId;
   readonly inputs: readonly OutputReference[];
   readonly outputs: readonly ConwayTxOutputEncodeInput[];
   readonly feeLovelace: bigint;
@@ -2570,7 +2926,7 @@ function writeOutRef(writer: ConwayCborWriter, ref: OutputReference): void {
 
 function writePostAlonzoOutput(
   writer: ConwayCborWriter,
-  networkId: ConwayNetworkId,
+  networkId: CardanoNetworkId,
   out: ConwayTxOutputEncodeInput,
 ): void {
   const hasDatum = (out.datum !== undefined && out.datum !== null) ||
@@ -2584,7 +2940,7 @@ function writePostAlonzoOutput(
 
   // 0: address
   writer.writeUInt(0);
-  writer.writeByteString(encodeAddressBytesInternal(networkId, out.address));
+  writer.writeByteString(hexToBytes(encodeCardanoAddressHex(networkId, out.address)));
 
   // 1: value
   writer.writeUInt(1);
@@ -2623,7 +2979,7 @@ function writePostAlonzoOutput(
       writer.writeByteString(polBytes);
       const sortedTokens = [...tokMap.entries()]
         .map(([nameHex, qty]) => ({ nameBytes: hexToBytes(nameHex), qty }))
-        .sort((a, b) => compareBytes(a.nameBytes, b.nameBytes));
+        .sort((a, b) => compareCborBytesCanonical(a.nameBytes, b.nameBytes));
       writer.writeMapHeader(sortedTokens.length);
       for (const { nameBytes, qty } of sortedTokens) {
         if (nameBytes.length > 32) throw new Error(`Asset name exceeds 32 bytes: ${nameBytes.length}`);
@@ -2787,10 +3143,10 @@ export function encodeConwayTxBody(input: ConwayTxBodyEncodeInput): Uint8Array {
     if (tokMap.size === 0) mintByPolicy.delete(pol);
   }
 
-  // Sort withdrawals by raw reward account bytes
+  // Sort withdrawals by raw reward account bytes (RFC 8949 map key order)
   const sortedWithdrawals = (input.withdrawals ?? [])
     .map((w) => ({
-      rewardBytes: encodeRewardAccountBytesInternal(input.networkId, w.credential),
+      rewardBytes: hexToBytes(encodeRewardAccountHex(input.networkId, w.credential)),
       lovelace: w.lovelace,
     }))
     .sort((a, b) => compareBytes(a.rewardBytes, b.rewardBytes));
@@ -2828,9 +3184,37 @@ export function encodeConwayTxBody(input: ConwayTxBodyEncodeInput): Uint8Array {
   }
   const sortedRefInputs = [...refInputMap.values()].sort(compareOutRef);
 
-  const certs = input.certificates ?? [];
+  // Encode & deduplicate certificates (#6.258 set — preserve semantic execution order!)
+  const encodedCerts: Uint8Array[] = [];
+  const seenCertHex = new Set<string>();
+  for (const c of input.certificates ?? []) {
+    const cw = new ConwayCborWriter(96);
+    writeCertificate(cw, c);
+    const bytes = cw.toUint8Array();
+    const hex = bytesToHex(bytes);
+    if (!seenCertHex.has(hex)) {
+      seenCertHex.add(hex);
+      encodedCerts.push(bytes);
+    }
+  }
+
   const votes = input.votingProcedures ?? [];
-  const proposals = input.proposalProcedures ?? [];
+
+  // Encode, deduplicate, and canonically sort proposal_procedures (#6.258 set)
+  const rawProposals: Uint8Array[] = [];
+  for (const p of input.proposalProcedures ?? []) {
+    const pw = new ConwayCborWriter(128);
+    pw.writeArrayHeader(4);
+    pw.writeUInt(p.deposit);
+    pw.writeByteString(hexToBytes(encodeRewardAccountHex(input.networkId, p.rewardCredential)));
+    pw.writeArrayHeader(1);
+    pw.writeUInt(6); // info_action
+    pw.writeArrayHeader(2);
+    pw.writeTextString("https://example.invalid");
+    pw.writeByteString(new Uint8Array(32));
+    rawProposals.push(pw.toUint8Array());
+  }
+  const encodedProposals = dedupAndSortCborItems(rawProposals);
 
   if (input.donationLovelace !== undefined && input.donationLovelace !== null && input.donationLovelace < 0n) {
     throw new Error(`Invalid negative donationLovelace: ${input.donationLovelace}`);
@@ -2843,7 +3227,7 @@ export function encodeConwayTxBody(input: ConwayTxBodyEncodeInput): Uint8Array {
   // Count present map keys
   let keyCount = 3; // 0, 1, 2
   if (input.ttl !== undefined && input.ttl !== null) keyCount++;
-  if (certs.length > 0) keyCount++;
+  if (encodedCerts.length > 0) keyCount++;
   if (sortedWithdrawals.length > 0) keyCount++;
   if (input.auxiliaryDataHash !== undefined && input.auxiliaryDataHash !== null) keyCount++;
   if (input.validityIntervalStart !== undefined && input.validityIntervalStart !== null) keyCount++;
@@ -2856,7 +3240,7 @@ export function encodeConwayTxBody(input: ConwayTxBodyEncodeInput): Uint8Array {
   if (input.totalCollateral !== undefined && input.totalCollateral !== null) keyCount++;
   if (sortedRefInputs.length > 0) keyCount++;
   if (votes.length > 0) keyCount++;
-  if (proposals.length > 0) keyCount++;
+  if (encodedProposals.length > 0) keyCount++;
   if (input.currentTreasuryValue !== undefined && input.currentTreasuryValue !== null) keyCount++;
   if (hasDonation) keyCount++;
 
@@ -2884,10 +3268,10 @@ export function encodeConwayTxBody(input: ConwayTxBodyEncodeInput): Uint8Array {
   }
 
   // 4: certificates (#6.258)
-  if (certs.length > 0) {
+  if (encodedCerts.length > 0) {
     writer.writeUInt(4);
-    writer.writeSetHeader(certs.length);
-    for (const c of certs) writeCertificate(writer, c);
+    writer.writeSetHeader(encodedCerts.length);
+    for (const cBytes of encodedCerts) writer.pushBytes(cBytes);
   }
 
   // 5: withdrawals
@@ -2926,10 +3310,13 @@ export function encodeConwayTxBody(input: ConwayTxBodyEncodeInput): Uint8Array {
       writer.writeByteString(polBytes);
       const sortedTokens = [...tokMap.entries()]
         .map(([nameHex, qty]) => ({ nameBytes: hexToBytes(nameHex), qty }))
-        .sort((a, b) => compareBytes(a.nameBytes, b.nameBytes));
+        .sort((a, b) => compareCborBytesCanonical(a.nameBytes, b.nameBytes));
       writer.writeMapHeader(sortedTokens.length);
       for (const { nameBytes, qty } of sortedTokens) {
         if (nameBytes.length > 32) throw new Error(`Mint asset name exceeds 32 bytes: ${nameBytes.length}`);
+        if (qty < MIN_INT64 || qty > MAX_INT64) {
+          throw new Error(`Mint quantity out of Conway nonZeroInt64 range: ${qty.toString()}`);
+        }
         writer.writeByteString(nameBytes);
         writer.writeSignedInt(qty);
       }
@@ -3002,19 +3389,10 @@ export function encodeConwayTxBody(input: ConwayTxBodyEncodeInput): Uint8Array {
   }
 
   // 20: proposal_procedures (#6.258)
-  if (proposals.length > 0) {
+  if (encodedProposals.length > 0) {
     writer.writeUInt(20);
-    writer.writeSetHeader(proposals.length);
-    for (const p of proposals) {
-      writer.writeArrayHeader(4);
-      writer.writeUInt(p.deposit);
-      writer.writeByteString(encodeRewardAccountBytesInternal(input.networkId, p.rewardCredential));
-      writer.writeArrayHeader(1);
-      writer.writeUInt(6); // info_action
-      writer.writeArrayHeader(2);
-      writer.writeTextString("https://example.invalid");
-      writer.writeByteString(new Uint8Array(32));
-    }
+    writer.writeSetHeader(encodedProposals.length);
+    for (const pBytes of encodedProposals) writer.pushBytes(pBytes);
   }
 
   // 21: current_treasury_value
@@ -3130,13 +3508,25 @@ function encodeAuxiliaryData259(
 }
 
 function writeWitnessSet(writer: ConwayCborWriter, ws: ConwayWitnessSetEncodeInput | undefined): void {
-  const vkeys = ws?.vkeyWitnesses ?? [];
-  const nativeScripts = ws?.nativeScriptsCbor ?? [];
-  const v1Scripts = ws?.plutusV1Scripts ?? [];
-  const pData = ws?.plutusData ?? [];
+  // Deduplicate and canonically sort all Conway #6.258 witness sets
+  const vkeyMap = new Map<string, { readonly vk: Uint8Array; readonly sig: Uint8Array }>();
+  for (const w of ws?.vkeyWitnesses ?? []) {
+    const vk = hexToBytes(w.vkeyHex);
+    const sig = hexToBytes(w.signatureHex);
+    if (vk.length !== 32 || sig.length !== 64) {
+      throw new Error("Invalid VKey witness lengths (expected 32B vkey and 64B signature)");
+    }
+    const vkHex = bytesToHex(vk);
+    vkeyMap.set(vkHex, { vk, sig });
+  }
+  const vkeys = [...vkeyMap.values()].sort((a, b) => compareBytes(a.vk, b.vk));
+
+  const nativeScripts = dedupAndSortCborItems(ws?.nativeScriptsCbor ?? []);
+  const v1Scripts = dedupAndSortCborItems(ws?.plutusV1Scripts ?? []);
+  const pData = dedupAndSortCborItems((ws?.plutusData ?? []).map((d) => encodePlutusData(d)));
   const redeemers = ws?.redeemers ?? [];
-  const v2Scripts = ws?.plutusV2Scripts ?? [];
-  const v3Scripts = ws?.plutusV3Scripts ?? [];
+  const v2Scripts = dedupAndSortCborItems(ws?.plutusV2Scripts ?? []);
+  const v3Scripts = dedupAndSortCborItems(ws?.plutusV3Scripts ?? []);
 
   let keyCount = 0;
   if (vkeys.length > 0) keyCount++;
@@ -3153,14 +3543,9 @@ function writeWitnessSet(writer: ConwayCborWriter, ws: ConwayWitnessSetEncodeInp
     writer.writeUInt(0);
     writer.writeSetHeader(vkeys.length);
     for (const w of vkeys) {
-      const vk = hexToBytes(w.vkeyHex);
-      const sig = hexToBytes(w.signatureHex);
-      if (vk.length !== 32 || sig.length !== 64) {
-        throw new Error("Invalid VKey witness lengths (expected 32B vkey and 64B signature)");
-      }
       writer.writeArrayHeader(2);
-      writer.writeByteString(vk);
-      writer.writeByteString(sig);
+      writer.writeByteString(w.vk);
+      writer.writeByteString(w.sig);
     }
   }
 
@@ -3179,13 +3564,23 @@ function writeWitnessSet(writer: ConwayCborWriter, ws: ConwayWitnessSetEncodeInp
   if (pData.length > 0) {
     writer.writeUInt(4);
     writer.writeSetHeader(pData.length);
-    for (const d of pData) writer.pushBytes(encodePlutusData(d));
+    for (const dBytes of pData) writer.pushBytes(dBytes);
   }
 
   if (redeemers.length > 0) {
     const sortedRedeemers = [...redeemers]
       .map((r) => ({ ...r, tagNum: REDEEMER_NUM_BY_TAG[r.tag] }))
       .sort((a, b) => (a.tagNum !== b.tagNum ? a.tagNum - b.tagNum : a.index - b.index));
+    for (let i = 1; i < sortedRedeemers.length; i++) {
+      if (
+        sortedRedeemers[i - 1]!.tagNum === sortedRedeemers[i]!.tagNum &&
+        sortedRedeemers[i - 1]!.index === sortedRedeemers[i]!.index
+      ) {
+        throw new Error(
+          `Duplicate redeemer (${sortedRedeemers[i]!.tag}:${sortedRedeemers[i]!.index}) in encodeConwayTransaction`,
+        );
+      }
+    }
     // Canonical Conway map redeemers: { [tag, index] => [data, [mem, steps]] }
     writer.writeUInt(5);
     writer.writeMapHeader(sortedRedeemers.length);
@@ -3269,25 +3664,34 @@ export function attachVkeyWitnessesToConwayTx(
 
   // Parse witness map preserving exact raw value bytes for keys 1..7
   const wsMapLen = reader.readMapHeader("witness_set");
+  const seenWsKeys = new Set<number>();
   const existingVkeys: DecodedVkeyWitness[] = [];
   const preservedEntries: { readonly key: number; readonly rawValue: Uint8Array }[] = [];
   const readWsEntry = () => {
     const key = reader.readSafeUInt("witness_key");
+    if (key > 7) {
+      throw new Error(`Invalid transaction_witness_set key: ${key}`);
+    }
+    if (seenWsKeys.has(key)) {
+      throw new Error(`Duplicate transaction_witness_set key: ${key}`);
+    }
+    seenWsKeys.add(key);
     if (key === 0) {
       const { length } = reader.readArrayOrSetHeader({
         requireSetTag: false,
         allowSetTag: true,
         requireNonEmpty: false,
         label: "witness.vkeywitness",
+        strictHead: true,
       });
       const readOne = () => {
-        const h = reader.readHead(false);
+        const h = reader.readHead(true);
         if (h.major !== 4 || h.ai === 31 || h.arg !== 2n) {
           throw new Error("Invalid vkeywitness entry");
         }
         existingVkeys.push({
-          vkeyHex: bytesToHex(reader.readBytes(32)),
-          signatureHex: bytesToHex(reader.readBytes(64)),
+          vkeyHex: bytesToHex(reader.readBytes(32, undefined, true)),
+          signatureHex: bytesToHex(reader.readBytes(64, undefined, true)),
         });
       };
       if (length === -1) {
@@ -3297,7 +3701,7 @@ export function attachVkeyWitnessesToConwayTx(
         for (let i = 0; i < length; i++) readOne();
       }
     } else {
-      const rawValue = scanCborItemRaw(reader, DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES);
+      const rawValue = scanCborItemRaw(reader, DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES, true);
       preservedEntries.push({ key, rawValue });
     }
   };
@@ -3310,22 +3714,25 @@ export function attachVkeyWitnessesToConwayTx(
 
   // Exact is_valid byte & exact raw auxiliary_data bytes
   const isValidByte = reader.readByte();
-  const auxRaw = scanCborItemRaw(reader, DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES);
+  if (isValidByte !== 0xf4 && isValidByte !== 0xf5) {
+    throw new Error(`Expected CBOR boolean (0xf4/0xf5) for is_valid, got 0x${isValidByte.toString(16)}`);
+  }
+  const auxRaw = scanCborItemRaw(reader, DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES, true);
   if (reader.offset !== txBytes.length) {
     throw new Error("Trailing bytes in Conway transaction");
   }
 
-  // Merge and deduplicate VKey witnesses
-  const mergedVkeys: DecodedVkeyWitness[] = [];
-  const seen = new Set<string>();
+  // Merge, deduplicate by vkey, and canonically sort VKey witnesses
+  const mergedVkeyMap = new Map<string, { readonly vk: Uint8Array; readonly sig: Uint8Array }>();
   for (const w of [...existingVkeys, ...newVkeys]) {
-    const normVk = w.vkeyHex.toLowerCase();
-    const normSig = w.signatureHex.toLowerCase();
-    const k = `${normVk}:${normSig}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    mergedVkeys.push({ vkeyHex: normVk, signatureHex: normSig });
+    const vk = hexToBytes(w.vkeyHex);
+    const sig = hexToBytes(w.signatureHex);
+    if (vk.length !== 32 || sig.length !== 64) {
+      throw new Error("Invalid VKey witness length");
+    }
+    mergedVkeyMap.set(bytesToHex(vk), { vk, sig });
   }
+  const mergedVkeys = [...mergedVkeyMap.values()].sort((a, b) => compareBytes(a.vk, b.vk));
 
   preservedEntries.sort((a, b) => a.key - b.key);
 
@@ -3337,14 +3744,9 @@ export function attachVkeyWitnessesToConwayTx(
     out.writeUInt(0);
     out.writeSetHeader(mergedVkeys.length);
     for (const w of mergedVkeys) {
-      const vk = hexToBytes(w.vkeyHex);
-      const sig = hexToBytes(w.signatureHex);
-      if (vk.length !== 32 || sig.length !== 64) {
-        throw new Error("Invalid VKey witness length");
-      }
       out.writeArrayHeader(2);
-      out.writeByteString(vk);
-      out.writeByteString(sig);
+      out.writeByteString(w.vk);
+      out.writeByteString(w.sig);
     }
   }
   for (const entry of preservedEntries) {

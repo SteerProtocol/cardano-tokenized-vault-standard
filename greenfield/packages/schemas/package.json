@@ -3,10 +3,17 @@
   "version": "0.1.0",
   "description": "CVS-WIRE-3 exact PlutusData datum/redeemer codecs (Tags 0..7, wire.cddl §5.1–§5.10), CIP-68 metadata, and CIP-57 blueprint loader.",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
   "dependencies": {

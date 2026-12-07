@@ -36,6 +36,7 @@ export function addressesEqual(a: Address, b: Address): boolean {
   if (a.stakeCredential === null && b.stakeCredential === null) return true;
   if (a.stakeCredential === null || b.stakeCredential === null) return false;
   return (
+    a.stakeCredential.type === b.stakeCredential.type &&
     a.stakeCredential.credential.type === b.stakeCredential.credential.type &&
     hexEq(a.stakeCredential.credential.hash, b.stakeCredential.credential.hash)
   );
@@ -55,7 +56,7 @@ export function validPlbAddress(
   if (addr.paymentCredential.type !== "Script" || !hexEq(addr.paymentCredential.hash, plBase)) {
     return false;
   }
-  if (addr.stakeCredential === null) return false;
+  if (addr.stakeCredential === null || addr.stakeCredential.type !== "Inline") return false;
   if (forbiddenVaultId === undefined) return true;
   const sc = addr.stakeCredential.credential;
   return !(sc.type === "Script" && hexEq(sc.hash, forbiddenVaultId));

@@ -26,6 +26,8 @@ import {
   assetKey,
   assertCanonicalPlutusDataCbor,
   attachVkeyWitnessesToConwayTx,
+  bech32Encode,
+  compareLedgerRewardAccount,
   createBlazeCoreBridge,
   createMockEd25519Keypair,
   decodeCardanoAddressHex,
@@ -658,6 +660,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
           { address: userPlbAddr, value: mkValue(2_650_000n, { [usdmKey]: 1_000n }), datum: null, referenceScriptHash: null },
         ],
         requiredSigners: [userKp.vkh],
+        validityRange: { validFrom: 1_000n, validTo: 1_600n },
       }),
     );
     const plbApproval = verifyWalletEffects(plbEval, {
@@ -676,6 +679,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
           { address: attackerPlbAddr, value: mkValue(2_650_000n, { [usdmKey]: 1_000n }), datum: null, referenceScriptHash: null },
         ],
         requiredSigners: [userKp.vkh],
+        validityRange: { validFrom: 1_000n, validTo: 1_600n },
       }),
     );
     const attackerPlbApproval = verifyWalletEffects(attackerPlbEval, {
@@ -743,6 +747,8 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
           },
         ],
         feeLovelace: 350_000n,
+        validityIntervalStart: 1_000n,
+        ttl: 1_600n,
       },
     });
     assert.throws(
@@ -756,14 +762,15 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
       }),
     );
 
-    // Check 8: Exact 1-to-1 multiset certificate matching (rejects extra, missing, or duplicate)
+    // Check 8: Exact 1-to-1 multiset certificate matching (rejects extra, missing, or mismatched)
     const regCert = { kind: "RegisterCredential" as const, credential: { type: "Script" as const, hash: H_VAULT } };
-    const dupCertEval = await adapter.buildAndEvaluate({
+    const delCert = { kind: "DelegatePool" as const, credential: { type: "Script" as const, hash: H_VAULT }, poolId: H_POOL };
+    const extraCertEval = await adapter.buildAndEvaluate({
       ...basePlan,
-      certificates: [regCert, regCert],
+      certificates: [regCert, delCert],
     });
     assert.throws(
-      () => verifyWalletEffects(dupCertEval, { ...baseCtx, allowedCertificates: [regCert] }),
+      () => verifyWalletEffects(extraCertEval, { ...baseCtx, allowedCertificates: [regCert] }),
       /certificate count mismatch/,
     );
     assert.throws(
@@ -834,6 +841,8 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
         inputs: [userIn.ref],
         outputs: [{ address: userBase, value: mkValue(9_650_000n) }],
         feeLovelace: 350_000n,
+        validityIntervalStart: 1_000n,
+        ttl: 1_600n,
         auxiliaryDataHash: "ff".repeat(32),
       },
       auxiliaryData: { 721: { version: 2 } },
@@ -850,6 +859,8 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
         inputs: [userIn.ref],
         outputs: [{ address: userBase, value: mkValue(9_650_000n) }],
         feeLovelace: 350_000n,
+        validityIntervalStart: 1_000n,
+        ttl: 1_600n,
       },
       auxiliaryData: { 721: { version: 2 } },
       auxiliaryScripts: { plutusV3Scripts: [hexToBytes("4e4d01000033222220051200120011")] },
@@ -866,6 +877,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
         inputs: [userEnt ? mkUtxo("02", 0, userEnt, 10_000_000n) : userIn, stateIn],
         outputs: [{ address: userBase, value: mkValue(12_650_000n), datum: null, referenceScriptHash: null }],
         spendRedeemers: [], // missing Spend redeemer for stateIn!
+        validityRange: { validFrom: 1_000n, validTo: 1_600n },
       }),
     );
     assert.throws(() => verifyWalletEffects(missingSpendRedEval, baseCtx), /missing Spend redeemer/);
@@ -875,6 +887,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
         inputs: [userIn],
         outputs: [{ address: userBase, value: mkValue(9_650_000n), datum: null, referenceScriptHash: null }],
         spendRedeemers: [{ inputRef: userIn.ref, redeemer: pdConstr(0, []) }], // Spend redeemer on VK input!
+        validityRange: { validFrom: 1_000n, validTo: 1_600n },
       }),
     );
     assert.throws(() => verifyWalletEffects(vkSpendRedEval, baseCtx), /Spend redeemer attached to non-Plutus/);
@@ -891,6 +904,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
             { inputRef: reqB.ref, redeemer: pdConstr(0, []) },
           ],
           outputs: [{ address: userBase, value: mkValue(13_650_000n), datum: null, referenceScriptHash: null }],
+          validityRange: { validFrom: 1_000n, validTo: 1_600n },
           withdrawals: [
             {
               credential: { type: "Script", hash: H_BATCH },
@@ -1276,6 +1290,12 @@ describe("BlazeTxAdapter, slot snapping, createBlazeCoreBridge & BoundedTtlCache
                 totalCollateral: 1_000_000n,
                 requiredSigners: [userKp.vkh],
               },
+              witnessSet: {
+                // Zero-ExUnits placeholder triggers provider.evaluateTransaction fallback & numeric tag normalization!
+                redeemers: [
+                  { tag: "cert", index: 1, data: pdConstr(0, []), exUnits: { mem: 0n, steps: 0n } },
+                ],
+              },
             });
             return { toCbor: () => enc.txHex, getId: () => enc.txBodyHash };
           },
@@ -1415,5 +1435,736 @@ describe("BlazeTxAdapter, slot snapping, createBlazeCoreBridge & BoundedTtlCache
     t = 150;
     assert.equal(cache.get("b"), undefined);
     assert.equal(cache.size, 0);
+  });
+});
+
+// ============================================================================
+// 5. Round-2 Security & Canonicality Regression Tests (C-1, H-1..H-5, M-1..M-4)
+// ============================================================================
+
+describe("Round-2 Conway CBOR & Verifier security regressions", () => {
+  it("[C-1] uses exact Cardano Ledger Ord RewardAccount (Script before Key) for batch_logic redeemer index while keeping RFC 8949 wire map order", async () => {
+    const userKp = await createMockEd25519Keypair();
+    const userCred: Credential = { type: "VerificationKey", hash: userKp.vkh };
+    const batchCred: Credential = { type: "Script", hash: H_BATCH };
+
+    // Unit-check compareLedgerRewardAccount directly:
+    // 1. networkId 0 < 1
+    assert.ok(
+      compareLedgerRewardAccount(
+        { networkId: 0, credential: userCred },
+        { networkId: 1, credential: batchCred },
+      ) < 0,
+    );
+    // 2. Same network: Script (0) sorts BEFORE VerificationKey (1) even if raw wire bytes have 0xe0 < 0xf0!
+    assert.ok(
+      compareLedgerRewardAccount(
+        { networkId: 0, credential: batchCred },
+        { networkId: 0, credential: userCred },
+      ) < 0,
+    );
+    assert.ok(
+      compareLedgerRewardAccount(
+        { networkId: 0, credential: userCred },
+        { networkId: 0, credential: batchCred },
+      ) > 0,
+    );
+
+    const userBase: Address = {
+      paymentCredential: userCred,
+      stakeCredential: { type: "Inline", credential: userCred },
+    };
+    const userIn = mkUtxo("02", 0, userBase, 10_000_000n);
+    const reqA = mkUtxo("10", 0, { paymentCredential: { type: "Script", hash: H_STATE_GUARD }, stakeCredential: null }, 2_000_000n);
+    const reqB = mkUtxo("20", 0, { paymentCredential: { type: "Script", hash: H_STATE_GUARD }, stakeCredential: null }, 2_000_000n);
+
+    const adapter = new InMemoryMockTxAdapter({ keypairs: [userKp], networkId: 0 });
+    const batchRedeemer = encodeBatchLogicRedeemer({
+      magic: CVS_MAGIC_HEX,
+      wireVersion: CVS_WIRE_VERSION,
+      vaultId: H_VAULT,
+      stateInputRef: userIn.ref,
+      stateOutput: 0,
+      entries: [
+        { requestRef: reqA.ref, outputIndex: 0, remainderOutput: null, topupLovelace: 0n },
+        { requestRef: reqB.ref, outputIndex: 0, remainderOutput: null, topupLovelace: 0n },
+      ],
+      settlerRewardOutput: null,
+    });
+
+    // Co-withdraw Key (0xe0...) AND batch_logic Script (0xf0...) in the same tx!
+    const evalTx = await adapter.buildAndEvaluate(
+      emptyPlan({
+        inputs: [userIn, reqA, reqB],
+        spendRedeemers: [
+          { inputRef: reqA.ref, redeemer: pdConstr(0, []) },
+          { inputRef: reqB.ref, redeemer: pdConstr(0, []) },
+        ],
+        outputs: [{ address: userBase, value: mkValue(14_650_000n), datum: null, referenceScriptHash: null }],
+        withdrawals: [
+          { credential: userCred, lovelace: 1_000_000n, redeemer: null },
+          { credential: batchCred, lovelace: 0n, redeemer: batchRedeemer },
+        ],
+      }),
+    );
+
+    // Wire CBOR body.withdrawals map STILL has Key (0xe0...) BEFORE Script (0xf0...) per RFC 8949!
+    const dec = decodeConwayTransaction(hexToBytes(evalTx.txHex), { strictCanonical: true });
+    assert.equal(dec.body.withdrawals[0]!.credential.type, "VerificationKey");
+    assert.equal(dec.body.withdrawals[1]!.credential.type, "Script");
+    // Yet Cardano Ledger Withdraw redeemer index for batch_logic Script MUST be 0 (Script before Key)!
+    const wdRedeemers = dec.witnessSet.redeemers.filter((r) => r.tag === "withdraw");
+    assert.equal(wdRedeemers.length, 1);
+    assert.equal(wdRedeemers[0]!.index, 0);
+
+    // Verifier Check 13b locates batch_logic at index 0 and validates strictly ascending entries!
+    const approval = verifyWalletEffects(evalTx, {
+      userCredentials: [userCred],
+      allowedWithdrawZeroScripts: [H_BATCH],
+      allowedUserKeyWithdrawals: [userKp.vkh],
+      batchLogicScriptHash: H_BATCH,
+      expectedMint: {},
+      allowedSigners: [],
+      networkId: 0,
+    });
+    assert.ok(approval.verifiedChecks.includes("batch_logic_entries_ordered"));
+  });
+
+  it("[H-3/H-5/M-3] rejects indefinite CBOR under strictCanonical, non-canonical PlutusData chunking/maps/semantic dup keys, duplicate set elements, int64 overflow, bad attachVkeyWitnesses, and non-minimal witness key 0", () => {
+    // 1. PlutusData canonicality hardening:
+    // Reject empty indefinite byte string (5f ff)
+    assert.throws(() => assertCanonicalPlutusDataCbor(hexToBytes("5fff")), /Empty indefinite/);
+    // Reject empty chunk inside indefinite byte string (5f 40 ff)
+    assert.throws(() => assertCanonicalPlutusDataCbor(hexToBytes("5f40ff")), /Empty chunk/);
+    // Reject indefinite byte string with totalLen <= 64 (5f 41 aa ff)
+    assert.throws(() => assertCanonicalPlutusDataCbor(hexToBytes("5f41aaff")), /must exceed 64 bytes/);
+    // Reject indefinite byte string with leading chunk != 64 bytes (63 + 2 = 65 bytes)
+    assert.throws(
+      () => assertCanonicalPlutusDataCbor(hexToBytes(`5f583f${"aa".repeat(63)}42bbbbff`)),
+      /leading chunk length 63/,
+    );
+    // Accept valid 64 + 1 = 65 byte indefinite byte string
+    assert.doesNotThrow(() =>
+      assertCanonicalPlutusDataCbor(hexToBytes(`5f5840${"aa".repeat(64)}41bbff`)),
+    );
+    // Reject empty indefinite list (9f ff) and empty indefinite Constr fields (d8 79 9f ff)
+    assert.throws(() => assertCanonicalPlutusDataCbor(hexToBytes("9fff")), /Empty indefinite/);
+    assert.throws(() => assertCanonicalPlutusDataCbor(hexToBytes("d8799fff")), /Empty indefinite/);
+    // Reject indefinite PlutusData map (bf 01 02 ff)
+    assert.throws(() => assertCanonicalPlutusDataCbor(hexToBytes("bf0102ff")), /Indefinite PlutusData CBOR map/);
+    // Reject semantically duplicate PlutusData map keys: { [1]: 1, [_ 1]: 2 } -> a2 81 01 01 9f 01 ff 02
+    assert.throws(
+      () => assertCanonicalPlutusDataCbor(hexToBytes("a28101019f01ff02")),
+      /Duplicate key/,
+    );
+
+    // 2. Under strictCanonical: true, reject indefinite-length maps, arrays, byte strings, text strings in tx body & aux
+    const baseOutRef = `825820${"aa".repeat(32)}00`;
+    const indefBodyMap = `bf00d9010281${baseOutRef}01800201ff`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(indefBodyMap), { strictCanonical: true }),
+      /Indefinite-length/,
+    );
+    const indefOutputs = `a300d9010281${baseOutRef}019fff0201`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(indefOutputs), { strictCanonical: true }),
+      /Indefinite-length/,
+    );
+    const indefInputs = `a300d901029f${baseOutRef}ff01800201`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(indefInputs), { strictCanonical: true }),
+      /Indefinite-length/,
+    );
+    const indefBytesTxId = `a300d9010281825f5820${"aa".repeat(32)}ff0001800201`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(indefBytesTxId), { strictCanonical: true }),
+      /Indefinite-length/,
+    );
+    const canonicalMinBody = `a300d9010281${baseOutRef}01800201`;
+    // Indefinite text string in auxiliary_data: { 674: (_ "hi") } -> a1 19 02a2 7f 62 6869 ff
+    const indefAuxText = "a11902a27f626869ff";
+    assert.throws(
+      () =>
+        decodeConwayTransaction(hexToBytes(`84${canonicalMinBody}a0f5${indefAuxText}`), {
+          strictCanonical: true,
+        }),
+      /Indefinite-length/,
+    );
+
+    // 3. Reject duplicate elements in body.certificates, body.proposal_procedures, witness keys 0..4, 6, 7
+    const certHex = `82008201581c${H_VAULT}`;
+    const dupCertBody = `a400d9010281${baseOutRef}0180020104d9010282${certHex}${certHex}`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(dupCertBody), { strictCanonical: true }),
+      /Duplicate certificate/,
+    );
+    const dupPropBody = `a400d9010281${baseOutRef}0180020114d90102820101`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(dupPropBody), { strictCanonical: true }),
+      /Duplicate proposal_procedure/,
+    );
+    const vkeyEntry = `825820${"11".repeat(32)}5840${"22".repeat(64)}`;
+    const dupVkeyWs = `a100d9010282${vkeyEntry}${vkeyEntry}`;
+    assert.throws(
+      () => decodeConwayTransaction(hexToBytes(`84${canonicalMinBody}${dupVkeyWs}f5f6`)),
+      /Duplicate vkeywitness/,
+    );
+    const dupV3Ws = "a107d90102824301020343010203";
+    assert.throws(
+      () => decodeConwayTransaction(hexToBytes(`84${canonicalMinBody}${dupV3Ws}f5f6`)),
+      /Duplicate element in witness\.plutus_v3_script/,
+    );
+    const dupPdWs = "a104d90102820101";
+    assert.throws(
+      () => decodeConwayTransaction(hexToBytes(`84${canonicalMinBody}${dupPdWs}f5f6`)),
+      /Duplicate element in witness\.plutus_data/,
+    );
+
+    // 4. Witness key 0 rejects non-minimal heads & indefinite byte strings EVEN when strictCanonical: false
+    const nonMinimalVkeyWs = `a1008182590020${"11".repeat(32)}5840${"22".repeat(64)}`; // 59 00 20 is non-minimal for 32!
+    assert.throws(
+      () =>
+        decodeConwayTransaction(hexToBytes(`84${canonicalMinBody}${nonMinimalVkeyWs}f5f6`), {
+          strictCanonical: false,
+        }),
+      /Non-minimal CBOR integer head/,
+    );
+    const indefSigWs = `a10081825820${"11".repeat(32)}5f5840${"22".repeat(64)}ff`;
+    assert.throws(
+      () =>
+        decodeConwayTransaction(hexToBytes(`84${canonicalMinBody}${indefSigWs}f5f6`), {
+          strictCanonical: false,
+        }),
+      /Indefinite-length CBOR byte string/,
+    );
+
+    // 5. RFC 8949 length-first asset-name ordering ("ff" 1-byte sorts BEFORE "0000" 2-byte!)
+    const userAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: "11".repeat(28) },
+      stakeCredential: null,
+    };
+    const encodedOrder = encodeConwayTxBody({
+      networkId: 0,
+      inputs: [{ transactionId: "aa".repeat(32), outputIndex: 0 }],
+      outputs: [
+        {
+          address: userAddr,
+          value: mkValue(2_000_000n, {
+            [assetKey(H_USDM, "0000")]: 1n,
+            [assetKey(H_USDM, "ff")]: 2n,
+          }),
+        },
+      ],
+      feeLovelace: 200_000n,
+      mints: [{ policy: H_USDM, tokens: { "0000": 1n, ff: 2n } }],
+    });
+    const encodedHex = bytesToHex(encodedOrder);
+    // "41ff" (1-byte bstr 0xff) MUST appear before "420000" (2-byte bstr 0x0000) in both output & mint!
+    const firstFf = encodedHex.indexOf("41ff02");
+    const first0000 = encodedHex.indexOf("42000001");
+    assert.ok(firstFf > 0 && first0000 > firstFf);
+    const secondFf = encodedHex.indexOf("41ff02", first0000);
+    const second0000 = encodedHex.indexOf("42000001", first0000 + 1);
+    assert.ok(secondFf > 0 && second0000 > secondFf);
+
+    // 6. Conway nonZeroInt64 bounds on body.mint (2^63 rejected on encode & decode)
+    assert.throws(
+      () =>
+        encodeConwayTxBody({
+          networkId: 0,
+          inputs: [{ transactionId: "aa".repeat(32), outputIndex: 0 }],
+          outputs: [],
+          feeLovelace: 200_000n,
+          mints: [{ policy: H_USDM, tokens: { "01": 1n << 63n } }],
+        }),
+      /nonZeroInt64/,
+    );
+    // Raw CBOR mint with uint 2^63 (0x1b 8000000000000000)
+    const overflowMintBody =
+      `a400d9010281${baseOutRef}0180020109a1581c${H_USDM}a141011b8000000000000000`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(overflowMintBody), { strictCanonical: true }),
+      /nonZeroInt64/,
+    );
+
+    // 7. attachVkeyWitnessesToConwayTx rejects invalid is_valid byte (0xf6) and duplicate witness map keys
+    assert.throws(
+      () => attachVkeyWitnessesToConwayTx(hexToBytes(`84${canonicalMinBody}a0f6f6`), []),
+      /Expected CBOR boolean/,
+    );
+    assert.throws(
+      () =>
+        attachVkeyWitnessesToConwayTx(
+          hexToBytes(`84${canonicalMinBody}a20781410107814102f5f6`),
+          [],
+        ),
+      /Duplicate transaction_witness_set key/,
+    );
+  });
+
+  it("binds exact raw wire bytes of witness keys 4 and 5 in witnessSet.fingerprint whenever scriptDataHash !== null", async () => {
+    const userKp = await createMockEd25519Keypair();
+    const userAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: userKp.vkh },
+      stakeCredential: null,
+    };
+    const sdh = "99".repeat(32);
+    const rd0 = pdConstr(0, []);
+    const enc = encodeConwayTransaction({
+      body: {
+        networkId: 0,
+        includeNetworkId: true,
+        inputs: [{ transactionId: "aa".repeat(32), outputIndex: 0 }],
+        outputs: [{ address: userAddr, value: mkValue(9_650_000n) }],
+        feeLovelace: 350_000n,
+        scriptDataHash: sdh,
+      },
+      witnessSet: {
+        plutusData: [pdInt(1), pdInt(2)],
+        redeemers: [{ tag: "withdraw", index: 0, data: rd0, exUnits: { mem: 100n, steps: 200n } }],
+      },
+      isValid: true,
+    });
+    const decConway = decodeConwayTransaction(enc.txBytes, { strictCanonical: true });
+
+    // Re-encode witness key 5 as Alonzo array instead of Conway map -> breaks script_data_hash!
+    const rd0Hex = bytesToHex(encodePlutusData(rd0));
+    const alonzoWsHex =
+      "a2" +
+      "04d90102820102" +
+      `0581840300${rd0Hex}82186418c8`;
+    const alonzoTx = hexToBytes(`84${enc.txBodyHex}${alonzoWsHex}f5f6`);
+    const decAlonzo = decodeConwayTransaction(alonzoTx, { strictCanonical: false });
+    assert.notEqual(decAlonzo.witnessSet.fingerprint, decConway.witnessSet.fingerprint);
+
+    // Reorder witness key 4 (plutus_data: [2, 1] instead of [1, 2]) -> breaks script_data_hash!
+    const reorderedPdWsHex =
+      "a2" +
+      "04d90102820201" +
+      `05a182030082${rd0Hex}82186418c8`;
+    const reorderedPdTx = hexToBytes(`84${enc.txBodyHex}${reorderedPdWsHex}f5f6`);
+    const decReordered = decodeConwayTransaction(reorderedPdTx, { strictCanonical: false });
+    assert.notEqual(decReordered.witnessSet.fingerprint, decConway.witnessSet.fingerprint);
+
+    // End-to-end: verifySignedWitnessBinding catches the wire-re-encoded Alonzo redeemer!
+    const sig = await userKp.sign(hexToBytes(enc.txBodyHash));
+    const signedReencoded = attachVkeyWitnessesToConwayTx(alonzoTx, [
+      { vkeyHex: userKp.vkeyHex, signatureHex: bytesToHex(sig) },
+    ]);
+    const evaluated: EvaluatedTx = {
+      plan: emptyPlan(),
+      sortedInputs: [mkUtxo("aa", 0, userAddr, 10_000_000n)],
+      resolvedCollateralInputs: [],
+      indexedSpendRedeemers: [],
+      txHex: enc.txHex,
+      txBodyHex: enc.txBodyHex,
+      txBodyHash: enc.txBodyHash,
+      exUnits: {},
+      feeLovelace: 350_000n,
+    };
+    const approval = verifyWalletEffects(evaluated, {
+      userCredentials: [userAddr.paymentCredential],
+      expectedMint: {},
+      allowedSigners: [],
+      networkId: 0,
+    });
+    await assert.rejects(
+      () =>
+        verifySignedWitnessBinding(approval, {
+          evaluated,
+          vkeyWitnesses: [{ vkeyHex: userKp.vkeyHex, signatureHex: bytesToHex(sig) }],
+          txHex: bytesToHex(signedReencoded),
+        }),
+      /witness set keys 1\.\.7/,
+    );
+  });
+
+  it("[H-1/H-2/H-4/M-1/M-2/M-4] enforces hijacked input accounting, collateralReturn VK/no-datum, partial-sign & subset binding, maxValidityWindowSlots bounds, reg_cert tag 7, and M-4 hardenings", async () => {
+    const userKp = await createMockEd25519Keypair();
+    const stakeKp = await createMockEd25519Keypair();
+    const attackerKp = await createMockEd25519Keypair();
+
+    const userCred: Credential = { type: "VerificationKey", hash: userKp.vkh };
+    const stakeCred: Credential = { type: "VerificationKey", hash: stakeKp.vkh };
+    const attackerCred: Credential = { type: "VerificationKey", hash: attackerKp.vkh };
+
+    const userBase: Address = {
+      paymentCredential: userCred,
+      stakeCredential: { type: "Inline", credential: stakeCred },
+    };
+    const hijackedAddr: Address = {
+      paymentCredential: userCred,
+      stakeCredential: { type: "Inline", credential: attackerCred },
+    };
+    const plbWithStakeCred: Address = {
+      paymentCredential: { type: "Script", hash: H_PLB },
+      stakeCredential: { type: "Inline", credential: stakeCred },
+    };
+    const usdmKey = assetKey(H_USDM, "5553444d");
+
+    const adapter = new InMemoryMockTxAdapter({ keypairs: [userKp, stakeKp], networkId: 0 });
+    const baseCtx = {
+      userCredentials: [userCred],
+      allowedUserStakeCredentials: [stakeCred],
+      cip113PlBaseHashes: [H_PLB],
+      expectedMint: {},
+      allowedSigners: [userKp.vkh, stakeKp.vkh],
+      networkId: 0 as const,
+    };
+
+    // [H-1] Spending a "hijacked" input (userPayCred, attackerStakeCred) MUST be deducted from userNetDeltas!
+    const hijackedIn = mkUtxo("0a", 0, hijackedAddr, 5_000_000n, { [usdmKey]: 250n });
+    const hijackInEval = await adapter.buildAndEvaluate(
+      emptyPlan({
+        inputs: [hijackedIn],
+        outputs: [
+          {
+            address: userBase,
+            value: mkValue(4_650_000n, { [usdmKey]: 250n }),
+            datum: null,
+            referenceScriptHash: null,
+          },
+        ],
+      }),
+    );
+    const hijackInApproval = verifyWalletEffects(hijackInEval, baseCtx);
+    assert.equal(hijackInApproval.userNetDeltas.lovelace, -350_000n);
+    assert.equal(hijackInApproval.userNetDeltas[usdmKey], undefined); // 250 in - 250 out = 0!
+
+    // [H-2] Reject collateralReturn to user's PLB Script address AND reject collateralReturn with datumHash/inlineDatum!
+    const userIn = mkUtxo("0b", 0, userBase, 10_000_000n);
+    const colIn = mkUtxo("0c", 0, userBase, 3_000_000n);
+    const plbColRetEval = await adapter.buildAndEvaluate(
+      emptyPlan({
+        inputs: [userIn],
+        outputs: [{ address: userBase, value: mkValue(9_650_000n), datum: null, referenceScriptHash: null }],
+        collateralInputs: [colIn],
+        collateralReturn: { address: plbWithStakeCred, value: mkValue(2_000_000n), datum: null, referenceScriptHash: null },
+        totalCollateral: 1_000_000n,
+      }),
+    );
+    assert.throws(
+      () => verifyWalletEffects(plbColRetEval, baseCtx),
+      /collateral_return address must be VerificationKey-controlled/,
+    );
+    const datumHashColRetEnc = encodeConwayTransaction({
+      body: {
+        networkId: 0,
+        inputs: [userIn.ref],
+        outputs: [{ address: userBase, value: mkValue(9_650_000n) }],
+        feeLovelace: 350_000n,
+        collateralInputs: [colIn.ref],
+        collateralReturn: {
+          address: userBase,
+          value: mkValue(2_000_000n),
+          datumHash: "77".repeat(32),
+        },
+        totalCollateral: 1_000_000n,
+      },
+    });
+    assert.throws(
+      () =>
+        verifyWalletEffects(
+          {
+            plan: emptyPlan(),
+            sortedInputs: [userIn],
+            resolvedCollateralInputs: [colIn],
+            indexedSpendRedeemers: [],
+            txHex: datumHashColRetEnc.txHex,
+            txBodyHex: datumHashColRetEnc.txBodyHex,
+            txBodyHash: datumHashColRetEnc.txBodyHash,
+            exUnits: {},
+            feeLovelace: 350_000n,
+          },
+          baseCtx,
+        ),
+      /datumHash or inlineDatum forbidden on collateral_return/,
+    );
+
+    // [H-4] verifySignedWitnessBinding:
+    // 1. allowPartialSign: true with no requiredSignerSubset rejects rogue-key-only signature!
+    const multiEval = await adapter.buildAndEvaluate(
+      emptyPlan({
+        inputs: [userIn],
+        outputs: [{ address: userBase, value: mkValue(9_650_000n), datum: null, referenceScriptHash: null }],
+        requiredSigners: [userKp.vkh, stakeKp.vkh],
+      }),
+    );
+    const multiApproval = verifyWalletEffects(multiEval, baseCtx);
+    const rogueSig = await attackerKp.sign(hexToBytes(multiEval.txBodyHash));
+    const rogueTx = attachVkeyWitnessesToConwayTx(hexToBytes(multiEval.txHex), [
+      { vkeyHex: attackerKp.vkeyHex, signatureHex: bytesToHex(rogueSig) },
+    ]);
+    await assert.rejects(
+      () =>
+        verifySignedWitnessBinding(
+          multiApproval,
+          {
+            evaluated: multiEval,
+            vkeyWitnesses: [{ vkeyHex: attackerKp.vkeyHex, signatureHex: bytesToHex(rogueSig) }],
+            txHex: bytesToHex(rogueTx),
+          },
+          { allowPartialSign: true },
+        ),
+      /matching approval\.requiredKeyHashes/,
+    );
+    // 2. allowPartialSign: false with requiredSignerSubset CANNOT downgrade approval.requiredKeyHashes!
+    const onlyUserSig = await userKp.sign(hexToBytes(multiEval.txBodyHash));
+    const onlyUserTx = attachVkeyWitnessesToConwayTx(hexToBytes(multiEval.txHex), [
+      { vkeyHex: userKp.vkeyHex, signatureHex: bytesToHex(onlyUserSig) },
+    ]);
+    await assert.rejects(
+      () =>
+        verifySignedWitnessBinding(
+          multiApproval,
+          {
+            evaluated: multiEval,
+            vkeyWitnesses: [{ vkeyHex: userKp.vkeyHex, signatureHex: bytesToHex(onlyUserSig) }],
+            txHex: bytesToHex(onlyUserTx),
+          },
+          { allowPartialSign: false, requiredSignerSubset: [userKp.vkh] },
+        ),
+      /missing valid Ed25519 VKey witness/,
+    );
+
+    // [M-1] maxValidityWindowSlots rejects omitting validFrom or ttl!
+    const noTtlEval = await adapter.buildAndEvaluate(
+      emptyPlan({
+        inputs: [userIn],
+        outputs: [{ address: userBase, value: mkValue(9_650_000n), datum: null, referenceScriptHash: null }],
+        validityRange: { validFrom: 1_000n, validTo: null },
+      }),
+    );
+    assert.throws(
+      () => verifyWalletEffects(noTtlEval, { ...baseCtx, maxValidityWindowSlots: 500n }),
+      /maxValidityWindowSlots requires both/,
+    );
+    const noFromEval = await adapter.buildAndEvaluate(
+      emptyPlan({
+        inputs: [userIn],
+        outputs: [{ address: userBase, value: mkValue(9_650_000n), datum: null, referenceScriptHash: null }],
+        validityRange: { validFrom: null, validTo: 1_500n },
+      }),
+    );
+    assert.throws(
+      () => verifyWalletEffects(noFromEval, { ...baseCtx, maxValidityWindowSlots: 500n }),
+      /maxValidityWindowSlots requires both/,
+    );
+
+    // [M-2] Conway reg_cert (tag 7, deposit !== null) requires VK witness; Shelley tag 0 does NOT!
+    const regTag7Enc = encodeConwayTransaction({
+      body: {
+        networkId: 0,
+        inputs: [userIn.ref],
+        outputs: [{ address: userBase, value: mkValue(7_650_000n) }],
+        feeLovelace: 350_000n,
+        certificates: [{ kind: "RegisterCredential", credential: stakeCred, deposit: 2_000_000n }],
+      },
+    });
+    const regTag7Eval: EvaluatedTx = {
+      plan: emptyPlan(),
+      sortedInputs: [userIn],
+      resolvedCollateralInputs: [],
+      indexedSpendRedeemers: [],
+      txHex: regTag7Enc.txHex,
+      txBodyHex: regTag7Enc.txBodyHex,
+      txBodyHash: regTag7Enc.txBodyHash,
+      exUnits: {},
+      feeLovelace: 350_000n,
+    };
+    const regTag7Approval = verifyWalletEffects(regTag7Eval, {
+      ...baseCtx,
+      allowedCertificates: [{ kind: "RegisterCredential", credential: stakeCred }],
+    });
+    assert.ok(regTag7Approval.requiredKeyHashes.includes(stakeKp.vkh));
+    const regTag7Signed = await adapter.signTx(regTag7Eval);
+    await verifySignedWitnessBinding(regTag7Approval, regTag7Signed);
+
+    // [M-2] trustedReferenceNativeScriptHashes exempts referenced native script inputs from Spend redeemer requirement
+    const refNativeHash = "ab".repeat(28);
+    const refNativeIn = mkUtxo(
+      "0d",
+      0,
+      { paymentCredential: { type: "Script", hash: refNativeHash }, stakeCredential: null },
+      2_000_000n,
+    );
+    const refNativeEval = await adapter.buildAndEvaluate(
+      emptyPlan({
+        inputs: [userIn, refNativeIn],
+        outputs: [{ address: userBase, value: mkValue(11_650_000n), datum: null, referenceScriptHash: null }],
+      }),
+    );
+    assert.throws(() => verifyWalletEffects(refNativeEval, baseCtx), /missing Spend redeemer/);
+    assert.doesNotThrow(() =>
+      verifyWalletEffects(refNativeEval, {
+        ...baseCtx,
+        trustedReferenceNativeScriptHashes: [refNativeHash],
+      }),
+    );
+
+    // [M-4] CIP-113 PLB stake cred matched against allowedUserStakeCredentials
+    const plbStakeEval = await adapter.buildAndEvaluate(
+      emptyPlan({
+        inputs: [userIn],
+        outputs: [{ address: plbWithStakeCred, value: mkValue(9_650_000n), datum: null, referenceScriptHash: null }],
+      }),
+    );
+    const plbStakeApproval = verifyWalletEffects(plbStakeEval, baseCtx);
+    assert.equal(plbStakeApproval.userNetDeltas.lovelace, -350_000n);
+
+    // [M-4] RoleAuth::WithdrawScript matching userCredentials/allowedUserStakeCredentials deducted from userNetDeltas
+    const roleUserCred: Credential = { type: "Script", hash: H_ROLE };
+    const roleUserWdEval = await adapter.buildAndEvaluate(
+      emptyPlan({
+        inputs: [userIn],
+        outputs: [{ address: userBase, value: mkValue(10_150_000n), datum: null, referenceScriptHash: null }],
+        withdrawals: [{ credential: roleUserCred, lovelace: 500_000n, redeemer: pdConstr(0, []) }],
+      }),
+    );
+    const roleUserApproval = verifyWalletEffects(roleUserWdEval, {
+      ...baseCtx,
+      allowedUserStakeCredentials: [stakeCred, roleUserCred],
+      allowedRoleAuthWithdrawScripts: [H_ROLE],
+    });
+    // Spent 10M input + 0.5M script reward withdrawal, received 10.15M -> net -350_000n!
+    assert.equal(roleUserApproval.userNetDeltas.lovelace, -350_000n);
+
+    // [M-4] Validate input UTxO lovelace >= 0n, qty > 0n, and consistency across sortedInputs & resolvedCollateralInputs
+    assert.throws(
+      () =>
+        verifyWalletEffects(
+          {
+            ...hijackInEval,
+            sortedInputs: [{ ...hijackedIn, value: mkValue(-1n) }],
+          },
+          baseCtx,
+        ),
+      /negative lovelace/,
+    );
+    assert.throws(
+      () =>
+        verifyWalletEffects(
+          {
+            ...hijackInEval,
+            sortedInputs: [{ ...hijackedIn, value: { lovelace: 5_000_000n, assets: { [usdmKey]: -5n } } }],
+          },
+          baseCtx,
+        ),
+      /non-positive asset quantity/,
+    );
+    assert.throws(
+      () =>
+        verifyWalletEffects(
+          {
+            ...hijackInEval,
+            resolvedCollateralInputs: [{ ...hijackedIn, value: mkValue(999_999n) }],
+          },
+          baseCtx,
+        ),
+      /inconsistent UTxO metadata/,
+    );
+
+    // [M-4] Reject bootstrap_witness (witness key 2), rogue vote/propose redeemers, and empty {} auxiliary data
+    const minBodyEnc = encodeConwayTransaction({
+      body: {
+        networkId: 0,
+        inputs: [userIn.ref],
+        outputs: [{ address: userBase, value: mkValue(9_650_000n) }],
+        feeLovelace: 350_000n,
+      },
+    });
+    const bootstrapTxHex = `84${minBodyEnc.txBodyHex}a102d90102818101f5f6`;
+    assert.throws(
+      () =>
+        verifyWalletEffects(
+          {
+            plan: emptyPlan(),
+            sortedInputs: [userIn],
+            resolvedCollateralInputs: [],
+            indexedSpendRedeemers: [],
+            txHex: bootstrapTxHex,
+            txBodyHex: minBodyEnc.txBodyHex,
+            txBodyHash: minBodyEnc.txBodyHash,
+            exUnits: {},
+            feeLovelace: 350_000n,
+          },
+          baseCtx,
+        ),
+      /bootstrap_witness/,
+    );
+    const voteRedEnc = encodeConwayTransaction({
+      body: {
+        networkId: 0,
+        inputs: [userIn.ref],
+        outputs: [{ address: userBase, value: mkValue(9_650_000n) }],
+        feeLovelace: 350_000n,
+      },
+      witnessSet: {
+        redeemers: [{ tag: "vote", index: 0, data: pdConstr(0, []) }],
+      },
+    });
+    assert.throws(
+      () =>
+        verifyWalletEffects(
+          {
+            plan: emptyPlan(),
+            sortedInputs: [userIn],
+            resolvedCollateralInputs: [],
+            indexedSpendRedeemers: [],
+            txHex: voteRedEnc.txHex,
+            txBodyHex: voteRedEnc.txBodyHex,
+            txBodyHash: voteRedEnc.txBodyHash,
+            exUnits: {},
+            feeLovelace: 350_000n,
+          },
+          baseCtx,
+        ),
+      /rogue governance redeemer/,
+    );
+    const emptyAuxEnc = encodeConwayTransaction({
+      body: {
+        networkId: 0,
+        inputs: [userIn.ref],
+        outputs: [{ address: userBase, value: mkValue(9_650_000n) }],
+        feeLovelace: 350_000n,
+      },
+      auxiliaryData: {},
+    });
+    assert.throws(
+      () =>
+        verifyWalletEffects(
+          {
+            plan: emptyPlan(),
+            sortedInputs: [userIn],
+            resolvedCollateralInputs: [],
+            indexedSpendRedeemers: [],
+            txHex: emptyAuxEnc.txHex,
+            txBodyHex: emptyAuxEnc.txBodyHex,
+            txBodyHash: emptyAuxEnc.txBodyHash,
+            exUnits: {},
+            feeLovelace: 350_000n,
+          },
+          baseCtx,
+        ),
+      /empty auxiliary_data/,
+    );
+  });
+
+  it("encodes CIP-19 / CIP-5 Bech32 test vectors accurately via pure bech32Encode", () => {
+    // Official CIP-19 reward account test vectors:
+    assert.equal(
+      bech32Encode(
+        "stake_test",
+        hexToBytes("e0337b62cfff6403a06a3acbc34f8c46003c69fe79a3628cefa9c47251"),
+      ),
+      "stake_test1uqehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gssrtvn",
+    );
+    assert.equal(
+      bech32Encode(
+        "stake",
+        hexToBytes("e1337b62cfff6403a06a3acbc34f8c46003c69fe79a3628cefa9c47251"),
+      ),
+      "stake1uyehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gh6ffgw",
+    );
   });
 });

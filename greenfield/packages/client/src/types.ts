@@ -1,7 +1,14 @@
 // Browser/Edge-safe OpenAPI v1 DTOs for `@cvs/indexer` (CVS-ECOSYSTEM §6.3).
 // STRICT: Zero Node globals, zero WASM.
 
-import type { EpochPhase, Hash28, Hash32, HexString } from "@cvs/core";
+import type {
+  Cip113ProtocolRef,
+  EpochPhase,
+  Hash28,
+  Hash32,
+  HexString,
+  RoleAuth,
+} from "@cvs/core";
 
 /** Canonical base-10 integer string for 128-bit unsigned (`uqty`) or signed (`sqty`) quantities. */
 export type DecimalString = string;
@@ -180,21 +187,34 @@ export interface VaultSummaryDto {
   readonly closedSlot?: number | null;
 }
 
-/**
- * Coherent vault state & terms snapshot returned by `GET /v1/vaults/{vaultId}`
- * and embedded inside `VaultReadResponse.snapshot`.
- */
-export interface VaultSnapshotDto {
+export type MetadataStatus = "active" | "burned";
+
+/** Core vault identity and lifecycle metadata (`vaults` row, CVS-ECOSYSTEM §6.2–§6.3). */
+export interface VaultMetaDto {
   readonly vaultId: Hash28;
-  readonly basis?: BasisCursor;
-  readonly factoryPolicy?: Hash28 | null;
+  readonly factoryPolicy: Hash28 | null;
+  readonly templateVersion?: number | null;
+  readonly seedTxId?: Hash32;
+  readonly seedIndex?: number;
+  readonly underlyingPolicy: Hash28 | null;
+  readonly underlyingName: HexString | null;
+  readonly underlyingCip113?: Cip113ProtocolRef | null;
+  readonly shareProfileKind?: "cip68_default" | "cip113_programmable";
+  readonly sharePolicy: Hash28;
+  readonly shareAssetName: HexString;
+  readonly refNftName?: HexString | null;
+  readonly accountingProfileKind?: "direct_custody" | "managed_vault";
+  readonly executionModes?: number;
   readonly status: VaultStatus;
+  readonly createdSlot?: number;
+  readonly updatedSlot?: number;
   readonly closedSlot?: number | null;
+}
+
+/** Vault configuration snapshot (`vault_configs` row, CVS-ECOSYSTEM §6.2–§6.3). */
+export interface VaultConfigDto {
   readonly configVersion?: number;
-  readonly sharePolicy?: Hash28;
-  readonly shareAssetName?: HexString;
-  readonly underlyingPolicy?: Hash28 | null;
-  readonly underlyingName?: HexString | null;
+  readonly utxoRef?: OutRefString;
   readonly entryBps: DecimalString;
   readonly exitBps: DecimalString;
   readonly managementBps: DecimalString;
@@ -204,20 +224,78 @@ export interface VaultSnapshotDto {
   readonly maxBacking: DecimalString | null;
   readonly executionModes: number;
   readonly accountingProfile: AccountingProfileDto;
+  readonly maxBatch?: number;
+  readonly maxRequestTtlMs?: number | DecimalString;
+  readonly maxTxValidityMs?: number | DecimalString;
+  readonly storageLovelace?: DecimalString;
+  readonly modules?: Readonly<Record<string, Hash28 | null>>;
+  readonly governance?: Readonly<Record<string, unknown>>;
+  readonly pendingUpdate?: Readonly<Record<string, unknown>> | null;
+  readonly configCbor?: HexString;
+  readonly slot?: number;
+}
+
+/** Live vault state snapshot (`vault_states` row, CVS-ECOSYSTEM §6.2–§6.3). */
+export interface VaultStateDto {
+  readonly sequence?: DecimalString;
+  readonly configVersion?: number;
+  readonly utxoRef?: OutRefString | null;
+  readonly idleAssets: DecimalString;
+  readonly economicSupply: DecimalString;
+  readonly storageLovelace?: DecimalString;
   readonly health: HealthStateDto;
   readonly pause: PauseStateDto | null;
   readonly fees: FeeStateDto | null;
   readonly managed: ManagedStateDto | null;
   readonly epoch: EpochStateDto | null;
-  readonly idleAssets: DecimalString;
-  readonly economicSupply: DecimalString;
-  readonly metadata?: unknown;
-  readonly nav?: VaultNavReportDto;
+  readonly stateCbor?: HexString;
+  readonly slot?: number;
+}
+
+/** CIP-68 / CIP-25 vault metadata (`metadata_cip68` row, CVS-ECOSYSTEM §6.2–§6.3). */
+export interface VaultMetadataDto {
+  readonly refUtxoRef?: OutRefString;
+  readonly status?: MetadataStatus;
+  readonly version?: number;
+  readonly name?: string | null;
+  readonly ticker?: string | null;
+  readonly decimals?: number | null;
+  readonly description?: string | null;
+  readonly logo?: string | null;
+  readonly image?: string | null;
+  readonly url?: string | null;
+  readonly rawMetadata?: Readonly<Record<string, unknown>> | null;
+  readonly cip25Fallback?: Readonly<Record<string, unknown>> | null;
+  readonly updatedSlot?: number;
+}
+
+/**
+ * Coherent nested vault snapshot embedded inside `VaultReadResponse.snapshot` (§6.3.1),
+ * sharing the exact nested structure as `GET /v1/vaults/{vaultId}`.
+ */
+export interface VaultSnapshotDto {
+  readonly basis?: BasisCursor;
+  readonly vault: VaultMetaDto;
+  readonly config: VaultConfigDto;
+  readonly state: VaultStateDto;
+  readonly metadata?: VaultMetadataDto | null;
+}
+
+/**
+ * Coherent single-block 6-key envelope returned by `GET /v1/vaults/{vaultId}` (§6.3):
+ * `{ basis, vault, config, state, metadata, nav }`.
+ */
+export interface VaultDetailResponse {
+  readonly basis: BasisCursor;
+  readonly vault: VaultMetaDto;
+  readonly config: VaultConfigDto;
+  readonly state: VaultStateDto;
+  readonly metadata: VaultMetadataDto | null;
+  readonly nav: VaultNavReportDto;
 }
 
 export type NavProvenance =
   | "direct"
-  | "onchain"
   | "onchain_valuation"
   | "pull_oracle"
   | "epoch_attested";
@@ -310,11 +388,58 @@ export interface VaultReadQuoteItem {
   readonly assets?: DecimalString;
 }
 
+/** Narrowed synchronous preview quote item with guaranteed `(gross, fee, net, shares)` fields. */
+export interface SyncQuoteItem {
+  readonly op: SyncPreviewOp;
+  readonly amount: DecimalString;
+  readonly gross: DecimalString;
+  readonly fee: DecimalString;
+  readonly net: DecimalString;
+  readonly shares: DecimalString;
+  readonly assets?: DecimalString;
+}
+
 export interface DecomposedExitLimitDto {
   readonly effectiveSync: DecimalString;
   readonly byNav: DecimalString;
   readonly byIdleLiquidity: DecimalString;
   readonly asyncAvailable: boolean;
+}
+
+/** Separated entry & exit limits returned by `POST /v1/vaults/{vaultId}/read` (§6.3.1). */
+export interface VaultMaxLimitsDto {
+  readonly maxDeposit: DecimalString;
+  readonly maxMint: DecimalString;
+  readonly maxWithdraw: DecomposedExitLimitDto;
+  readonly maxRedeem: DecomposedExitLimitDto;
+}
+
+/** Holder balance, implied NAV, and open async state returned by `POST /v1/vaults/{vaultId}/read` (§6.3.1). */
+export interface VaultOwnershipDto {
+  readonly holderCredential: string;
+  readonly balance: DecimalString;
+  readonly impliedAssets: DecimalString;
+  readonly requests: readonly RequestDto[];
+  readonly claims: readonly ClaimDto[];
+}
+
+/** Ready-to-build UTxO reference descriptor for transaction builders and discovery (§6.3). */
+export interface UtxoRefDto {
+  readonly utxoRef: OutRefString;
+  readonly address?: string;
+  readonly lovelace?: DecimalString;
+  readonly datumCbor?: HexString | null;
+}
+
+/** Ready-to-build UTxO & reference script context returned by `POST /v1/vaults/{vaultId}/read` (§6.3.1). */
+export interface VaultContextDto {
+  readonly configUtxo: UtxoRefDto;
+  readonly stateUtxo: UtxoRefDto;
+  readonly metadataUtxo: UtxoRefDto | null;
+  readonly registryUtxo?: UtxoRefDto | null;
+  readonly cip113CustodyUtxos: readonly Cip113CustodyUtxoDto[];
+  readonly referenceScripts: Readonly<Record<string, OutRefString | null>>;
+  readonly valuationEnvelopeCbor?: HexString | null;
 }
 
 /** Response body for `POST /v1/vaults/{vaultId}/read` (§6.3.1). */
@@ -324,17 +449,37 @@ export interface VaultReadResponse {
   readonly asOfPosixMs: number;
   readonly snapshot?: VaultSnapshotDto;
   readonly nav?: VaultNavReportDto;
-  readonly maxLimits?: Readonly<Record<string, DecimalString | DecomposedExitLimitDto>>;
-  readonly ownership?: unknown;
-  readonly context?: unknown;
+  readonly maxLimits?: VaultMaxLimitsDto;
+  readonly ownership?: VaultOwnershipDto;
+  readonly context?: VaultContextDto | null;
   readonly quotes?: readonly VaultReadQuoteItem[];
+}
+
+export type Cip113CustodyRole = "vault_custody" | "request_escrow" | "claim_escrow";
+export type Cip113CustodyStatus = "unspent" | "spent";
+
+/** Paired CIP-113 companion custody or escrow UTxO (`cip113_custody_utxos`, CVS-ECOSYSTEM §6.2). */
+export interface Cip113CustodyUtxoDto {
+  readonly utxoRef: OutRefString;
+  readonly vaultId: Hash28;
+  readonly role: Cip113CustodyRole;
+  readonly pairedRef: OutRefString | null;
+  readonly programmableLogicBase: Hash28;
+  readonly stakeScriptHash: Hash28;
+  readonly assetPolicy: Hash28;
+  readonly assetName: HexString;
+  readonly quantity: DecimalString;
+  readonly lovelace: DecimalString;
+  readonly status: Cip113CustodyStatus;
+  readonly createdSlot?: number;
+  readonly spentSlot?: number | null;
 }
 
 export type RequestStatus = "open" | "settled" | "cancelled" | "expired_refunded";
 
 export interface RequestRecoveryDto {
   readonly vaultId: Hash28;
-  readonly controller: unknown;
+  readonly controller: string | RoleAuth;
   readonly refundAddress: string;
   readonly deadlinePosixMs: number | DecimalString;
 }
@@ -364,7 +509,7 @@ export interface RequestDto {
   readonly bodyValid: boolean;
   readonly valueValid: boolean;
   readonly body: RequestBodyDto | null;
-  readonly cip113EscrowUtxo: OutRefString | null;
+  readonly cip113EscrowUtxo: Cip113CustodyUtxoDto | null;
   readonly createdSlot?: number;
   readonly resolvedSlot?: number | null;
   readonly resolvedTxId?: Hash32 | null;
@@ -396,7 +541,7 @@ export interface ClaimDto {
   readonly economicQuantity: DecimalString;
   readonly receiver: string;
   readonly carriedLovelace: DecimalString;
-  readonly cip113EscrowUtxo: OutRefString | null;
+  readonly cip113EscrowUtxo: Cip113CustodyUtxoDto | null;
   readonly createdSlot?: number;
   readonly deliveredSlot?: number | null;
   readonly deliveredTxId?: Hash32 | null;
@@ -415,9 +560,9 @@ export interface ListClaimsParams {
 export interface DiscoverVaultDto {
   readonly vaultId: Hash28;
   readonly factoryPolicy: Hash28 | null;
-  readonly shareProfile: "cip68_default" | "cip113_programmable" | (string & {});
-  readonly configUtxo: unknown;
-  readonly stateUtxo: unknown;
-  readonly metadata: unknown;
+  readonly shareProfile: "cip68_default" | "cip113_programmable";
+  readonly configUtxo: UtxoRefDto;
+  readonly stateUtxo: UtxoRefDto | null;
+  readonly metadata: VaultMetadataDto | null;
   readonly basis: BasisCursor;
 }

@@ -39,6 +39,7 @@ import type {
   BasisMismatchErrorBody,
   ClaimDto,
   DiscoverVaultDto,
+  ExecutionModeName,
   ExpectedBasis,
   FeeStateDto,
   HealthLiveResponse,
@@ -48,15 +49,16 @@ import type {
   ListClaimsParams,
   ListRequestsParams,
   ListVaultsParams,
+  OutRefString,
   PaginatedResponse,
   PauseStateDto,
   RequestDto,
   SyncPreviewOp,
+  SyncQuoteItem,
+  VaultDetailResponse,
   VaultNavReportDto,
-  VaultReadQuoteItem,
   VaultReadRequest,
   VaultReadResponse,
-  VaultSnapshotDto,
   VaultSummaryDto,
 } from "./types.ts";
 
@@ -78,6 +80,14 @@ const BASIS_KEYS = [
 
 type BasisKey = (typeof BASIS_KEYS)[number];
 
+const BASIS_KEY_SET: ReadonlySet<string> = new Set(BASIS_KEYS);
+const VALID_EXECUTION_MODE_NAMES: ReadonlySet<string> = new Set([
+  "sync_entry",
+  "sync_exit",
+  "async_entry",
+  "async_exit",
+]);
+
 const ZERO_ADDRESS: Address = {
   paymentCredential: { type: "VerificationKey", hash: "00".repeat(28) },
   stakeCredential: null,
@@ -85,7 +95,7 @@ const ZERO_ADDRESS: Address = {
 
 /** Strictly parse a canonical base-10 unsigned 128-bit quantity string (`uqty`). */
 export function parseUQty(raw: unknown): bigint {
-  if (typeof raw !== "string" || !UQTY_RE.test(raw)) {
+  if (typeof raw !== "string" || raw.length > 39 || !UQTY_RE.test(raw)) {
     throw new Error(`Invalid UQty decimal string: ${String(raw)}`);
   }
   const value = BigInt(raw);
@@ -97,7 +107,7 @@ export function parseUQty(raw: unknown): bigint {
 
 /** Strictly parse a canonical base-10 signed 128-bit quantity string (`sqty`). */
 export function parseSQty(raw: unknown): bigint {
-  if (typeof raw !== "string" || !SQTY_RE.test(raw)) {
+  if (typeof raw !== "string" || raw.length > 40 || !SQTY_RE.test(raw)) {
     throw new Error(`Invalid SQty decimal string: ${String(raw)}`);
   }
   const value = BigInt(raw);
@@ -161,6 +171,92 @@ function validateShareAssetNameHex(assetNameHex: string): HexString {
   return assetNameHex.toLowerCase();
 }
 
+function validateUnderlying(underlying: string): string {
+  if (underlying === "ada") return "ada";
+  if (typeof underlying !== "string") {
+    throw new Error(`Invalid underlying filter: ${String(underlying)}`);
+  }
+  const dotIdx = underlying.indexOf(".");
+  if (dotIdx === -1 || underlying.indexOf(".", dotIdx + 1) !== -1) {
+    throw new Error(
+      `Invalid underlying filter (expected "ada" or "<policy56>.<assetHex>"): ${underlying}`,
+    );
+  }
+  const policy = underlying.slice(0, dotIdx);
+  const name = underlying.slice(dotIdx + 1);
+  if (!HEX28_RE.test(policy) || !ASSET_NAME_HEX_RE.test(name)) {
+    throw new Error(
+      `Invalid underlying filter (expected "ada" or "<policy56>.<assetHex>"): ${underlying}`,
+    );
+  }
+  return `${policy.toLowerCase()}.${name.toLowerCase()}`;
+}
+
+function validateModesFilter(modes: number | string | readonly ExecutionModeName[]): string {
+  if (Array.isArray(modes)) {
+    if (modes.length === 0) {
+      throw new Error("Invalid modes filter: must not be empty");
+    }
+    const out: string[] = [];
+    for (const mode of modes) {
+      if (typeof mode !== "string" || !VALID_EXECUTION_MODE_NAMES.has(mode)) {
+        throw new Error(`Invalid execution mode name in modes filter: ${String(mode)}`);
+      }
+      out.push(mode);
+    }
+    return out.join(",");
+  }
+  if (typeof modes === "number") {
+    if (!Number.isSafeInteger(modes) || modes < 1 || modes > 15) {
+      throw new Error(`Invalid modes bitmask (expected integer 1..15): ${String(modes)}`);
+    }
+    return String(modes);
+  }
+  if (typeof modes === "string") {
+    if (modes.length === 0) {
+      throw new Error("Invalid modes filter: must not be empty");
+    }
+    if (/^[0-9]+$/.test(modes)) {
+      const bitmask = Number(modes);
+      if (!Number.isSafeInteger(bitmask) || bitmask < 1 || bitmask > 15) {
+        throw new Error(`Invalid modes bitmask (expected integer 1..15): ${modes}`);
+      }
+      return String(bitmask);
+    }
+    const parts = modes.split(",");
+    for (const part of parts) {
+      if (!VALID_EXECUTION_MODE_NAMES.has(part)) {
+        throw new Error(`Invalid execution mode name in modes filter: ${part}`);
+      }
+    }
+    return parts.join(",");
+  }
+  throw new Error(`Invalid modes filter: ${String(modes)}`);
+}
+
+function validateEpochId(epochId: string | bigint | number): string {
+  if (typeof epochId === "bigint") {
+    if (!validUQty(epochId)) {
+      throw new Error(`Invalid epochId (out of 128-bit UQty bounds): ${epochId.toString()}`);
+    }
+    return epochId.toString();
+  }
+  if (typeof epochId === "number") {
+    if (!Number.isSafeInteger(epochId) || epochId < 0) {
+      throw new Error(`Invalid epochId (expected non-negative safe integer): ${String(epochId)}`);
+    }
+    return parseUQty(String(epochId)).toString();
+  }
+  return parseUQty(epochId).toString();
+}
+
+function validateOutRef(ref: string, fieldName: string): OutRefString {
+  if (typeof ref !== "string" || !OUTREF_RE.test(ref)) {
+    throw new Error(`Invalid ${fieldName} (expected "<64-hex>#<index>"): ${String(ref)}`);
+  }
+  return ref.toLowerCase();
+}
+
 function validateLimit(limit: number): number {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
     throw new Error(`Invalid pagination limit (expected integer 1..100): ${String(limit)}`);
@@ -200,7 +296,7 @@ function parsePosixMs(raw: unknown, fieldName: string): bigint {
     }
     return v;
   }
-  if (typeof raw === "string" && UQTY_RE.test(raw)) {
+  if (typeof raw === "string" && raw.length <= 16 && UQTY_RE.test(raw)) {
     const v = BigInt(raw);
     if (!validPosixMs(v)) {
       throw new Error(`${fieldName} POSIX ms out of bounds: ${raw}`);
@@ -240,7 +336,12 @@ function isValidBasisCursor(value: unknown): value is BasisCursor {
   if (stateRef !== null && (typeof stateRef !== "string" || !OUTREF_RE.test(stateRef))) {
     return false;
   }
-  if (typeof sequence !== "string" || !UQTY_RE.test(sequence) || !validUQty(BigInt(sequence))) {
+  if (
+    typeof sequence !== "string" ||
+    sequence.length > 39 ||
+    !UQTY_RE.test(sequence) ||
+    !validUQty(BigInt(sequence))
+  ) {
     return false;
   }
   if (
@@ -252,6 +353,7 @@ function isValidBasisCursor(value: unknown): value is BasisCursor {
   }
   if (
     typeof strategyNonce !== "string" ||
+    strategyNonce.length > 39 ||
     !UQTY_RE.test(strategyNonce) ||
     !validUQty(BigInt(strategyNonce))
   ) {
@@ -260,28 +362,106 @@ function isValidBasisCursor(value: unknown): value is BasisCursor {
   return true;
 }
 
-function basisEqual(a: BasisCursor, b: BasisCursor): boolean {
-  return (
-    a.slot === b.slot &&
-    a.blockHash.toLowerCase() === b.blockHash.toLowerCase() &&
-    (a.stateRef === null
-      ? b.stateRef === null
-      : b.stateRef !== null && a.stateRef.toLowerCase() === b.stateRef.toLowerCase()) &&
-    a.sequence === b.sequence &&
-    a.configVersion === b.configVersion &&
-    a.strategyNonce === b.strategyNonce
-  );
+function basisKeyValueEqual(key: BasisKey, a: unknown, b: unknown): boolean {
+  switch (key) {
+    case "blockHash":
+      return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+    case "stateRef":
+      return a === null
+        ? b === null
+        : typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+    case "slot":
+    case "sequence":
+    case "configVersion":
+    case "strategyNonce":
+      return a === b;
+  }
 }
 
-function extractPinnedKeys(expectedBasis: ExpectedBasis | undefined): BasisKey[] {
-  if (!expectedBasis) return [];
-  const pinned: BasisKey[] = [];
-  for (const key of BASIS_KEYS) {
-    if (expectedBasis[key] !== undefined) {
-      pinned.push(key);
+function basisEqual(a: BasisCursor, b: BasisCursor): boolean {
+  return BASIS_KEYS.every((key) => basisKeyValueEqual(key, a[key], b[key]));
+}
+
+function expectedBasisEqual(a: ExpectedBasis, b: ExpectedBasis, keys: readonly BasisKey[]): boolean {
+  return keys.every((key) => basisKeyValueEqual(key, a[key], b[key]));
+}
+
+function basisSatisfiesExpected(
+  actual: BasisCursor,
+  expected: ExpectedBasis,
+  keys: readonly BasisKey[],
+): boolean {
+  return keys.every((key) => basisKeyValueEqual(key, actual[key], expected[key]));
+}
+
+function validateExpectedBasis(expectedBasis: ExpectedBasis | undefined): {
+  pinnedKeys: BasisKey[];
+  normalized: ExpectedBasis | undefined;
+} {
+  if (expectedBasis === undefined) {
+    return { pinnedKeys: [], normalized: undefined };
+  }
+  if (!isRecord(expectedBasis)) {
+    throw new Error("Invalid expectedBasis: expected an object");
+  }
+  for (const key of Object.keys(expectedBasis)) {
+    if (!BASIS_KEY_SET.has(key)) {
+      throw new Error(`Unknown expectedBasis key: ${key}`);
     }
   }
-  return pinned;
+
+  const pinnedKeys: BasisKey[] = [];
+  const normalized: {
+    slot?: number;
+    blockHash?: string;
+    stateRef?: string | null;
+    sequence?: string;
+    configVersion?: number;
+    strategyNonce?: string;
+  } = {};
+
+  for (const key of BASIS_KEYS) {
+    const val = expectedBasis[key];
+    if (val === undefined) continue;
+    switch (key) {
+      case "slot":
+        if (typeof val !== "number" || !Number.isSafeInteger(val) || val < 0) {
+          throw new Error(`Invalid expectedBasis.slot: ${String(val)}`);
+        }
+        normalized.slot = val;
+        break;
+      case "blockHash":
+        if (typeof val !== "string" || !HEX32_RE.test(val)) {
+          throw new Error(`Invalid expectedBasis.blockHash: ${String(val)}`);
+        }
+        normalized.blockHash = val;
+        break;
+      case "stateRef":
+        if (val !== null && (typeof val !== "string" || !OUTREF_RE.test(val))) {
+          throw new Error(`Invalid expectedBasis.stateRef: ${String(val)}`);
+        }
+        normalized.stateRef = val;
+        break;
+      case "sequence":
+        normalized.sequence = parseUQty(val).toString();
+        break;
+      case "configVersion":
+        if (typeof val !== "number" || !Number.isSafeInteger(val) || val < 0) {
+          throw new Error(`Invalid expectedBasis.configVersion: ${String(val)}`);
+        }
+        normalized.configVersion = val;
+        break;
+      case "strategyNonce":
+        normalized.strategyNonce = parseUQty(val).toString();
+        break;
+    }
+    pinnedKeys.push(key);
+  }
+
+  return {
+    pinnedKeys,
+    normalized: pinnedKeys.length > 0 ? normalized : undefined,
+  };
 }
 
 function pickBasisKeys(source: BasisCursor, keys: readonly BasisKey[]): ExpectedBasis {
@@ -377,15 +557,21 @@ function parseFeeState(dto: FeeStateDto | null): FeeState | null {
   };
 }
 
+export interface RequestOptions {
+  readonly signal?: AbortSignal;
+}
+
 export interface CvsClientOptions {
   readonly baseUrl: string;
   readonly fetchFn?: typeof fetch;
   readonly headers?: HeadersInit;
+  /** Optional default AbortSignal applied to every request made by this client. */
+  readonly signal?: AbortSignal;
   /** Default retry budget when `retryOnBasisMismatch: true` is opted into (0..20, default 3). */
   readonly maxBasisRetries?: number;
 }
 
-export interface ReadVaultOptions {
+export interface ReadVaultOptions extends RequestOptions {
   /**
    * Opt-in automatic retry on HTTP `409 BASIS_MISMATCH`.
    * Defaults to `false` (fails closed with `CvsBasisMismatchError`).
@@ -395,10 +581,16 @@ export interface ReadVaultOptions {
   readonly maxBasisRetries?: number;
 }
 
-export interface IterateOptions {
+export interface IterateOptions extends RequestOptions {
   readonly pageLimit?: number;
   readonly maxPages?: number;
 }
+
+export type IterateOpenRequestsOptions = IterateOptions &
+  Omit<ListRequestsParams, "status" | "cursor" | "limit">;
+
+export type IterateOpenClaimsOptions = IterateOptions &
+  Omit<ListClaimsParams, "status" | "cursor" | "limit">;
 
 export interface VerifiedSyncQuoteOptions extends ReadVaultOptions {
   readonly expectedBasis?: ExpectedBasis;
@@ -406,7 +598,7 @@ export interface VerifiedSyncQuoteOptions extends ReadVaultOptions {
 }
 
 export interface VerifiedSyncQuoteResult {
-  readonly quote: VaultReadQuoteItem;
+  readonly quote: SyncQuoteItem;
   readonly local: Quote;
   readonly response: VaultReadResponse;
 }
@@ -444,6 +636,7 @@ export class CvsClient {
   private readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly defaultHeaders: Headers;
+  private readonly defaultSignal?: AbortSignal;
   private readonly maxBasisRetries: number;
 
   constructor(opts: CvsClientOptions) {
@@ -454,13 +647,24 @@ export class CvsClient {
     }
     this.fetchFn = rawFetch === globalThis.fetch ? rawFetch.bind(globalThis) : rawFetch;
     this.defaultHeaders = new Headers(opts.headers);
+    this.defaultSignal = opts.signal;
     this.maxBasisRetries =
       opts.maxBasisRetries !== undefined ? validateMaxRetries(opts.maxBasisRetries) : 3;
   }
 
+  private resolveSignal(callSignal?: AbortSignal): AbortSignal | undefined {
+    if (this.defaultSignal === undefined) return callSignal;
+    if (callSignal === undefined) return this.defaultSignal;
+    const anyFn = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+    if (typeof anyFn === "function") {
+      return anyFn([this.defaultSignal, callSignal]);
+    }
+    return this.defaultSignal.aborted ? this.defaultSignal : callSignal;
+  }
+
   private async requestJson<T>(
     path: string,
-    init: { method?: string; body?: unknown } = {},
+    init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
   ): Promise<T> {
     const headers = new Headers();
     headers.set("accept", "application/json");
@@ -471,11 +675,13 @@ export class CvsClient {
       headers.set(key, value);
     });
 
+    const signal = this.resolveSignal(init.signal);
     const fn = this.fetchFn;
     const res = await fn(`${this.baseUrl}${path}`, {
       method: init.method ?? "GET",
       headers,
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      ...(signal !== undefined ? { signal } : {}),
     });
 
     const text = await res.text();
@@ -535,41 +741,46 @@ export class CvsClient {
   }
 
   /** 1. `GET /v1/health/live` */
-  async healthLive(): Promise<HealthLiveResponse> {
-    return this.requestJson<HealthLiveResponse>("/v1/health/live");
+  async healthLive(opts: RequestOptions = {}): Promise<HealthLiveResponse> {
+    return this.requestJson<HealthLiveResponse>("/v1/health/live", { signal: opts.signal });
   }
 
   /** 2. `GET /v1/health/ready` */
-  async healthReady(): Promise<HealthReadyResponse> {
-    return this.requestJson<HealthReadyResponse>("/v1/health/ready");
+  async healthReady(opts: RequestOptions = {}): Promise<HealthReadyResponse> {
+    return this.requestJson<HealthReadyResponse>("/v1/health/ready", { signal: opts.signal });
   }
 
   /** 3. `GET /v1/status` */
-  async getStatus(): Promise<IndexerStatusDto> {
-    return this.requestJson<IndexerStatusDto>("/v1/status");
+  async getStatus(opts: RequestOptions = {}): Promise<IndexerStatusDto> {
+    return this.requestJson<IndexerStatusDto>("/v1/status", { signal: opts.signal });
   }
 
   /** 4. `GET /v1/vaults` */
-  async listVaults(params: ListVaultsParams = {}): Promise<PaginatedResponse<VaultSummaryDto>> {
+  async listVaults(
+    params: ListVaultsParams = {},
+    opts: RequestOptions = {},
+  ): Promise<PaginatedResponse<VaultSummaryDto>> {
     const qs = new URLSearchParams();
     if (params.factory !== undefined) qs.set("factory", validateFactory(params.factory));
-    if (params.underlying !== undefined) qs.set("underlying", params.underlying);
+    if (params.underlying !== undefined) qs.set("underlying", validateUnderlying(params.underlying));
     if (params.profile !== undefined) qs.set("profile", params.profile);
     if (params.status !== undefined) qs.set("status", params.status);
     if (params.health !== undefined) qs.set("health", params.health);
-    if (params.modes !== undefined) {
-      qs.set("modes", Array.isArray(params.modes) ? params.modes.join(",") : String(params.modes));
-    }
+    if (params.modes !== undefined) qs.set("modes", validateModesFilter(params.modes));
     if (params.cursor !== undefined) qs.set("cursor", params.cursor);
     if (params.limit !== undefined) qs.set("limit", String(validateLimit(params.limit)));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return this.requestJson<PaginatedResponse<VaultSummaryDto>>(`/v1/vaults${suffix}`);
+    return this.requestJson<PaginatedResponse<VaultSummaryDto>>(`/v1/vaults${suffix}`, {
+      signal: opts.signal,
+    });
   }
 
   /** 5. `GET /v1/vaults/{vaultId}` */
-  async getVault(vaultId: Hash28): Promise<VaultSnapshotDto> {
+  async getVault(vaultId: Hash28, opts: RequestOptions = {}): Promise<VaultDetailResponse> {
     const id = validateVaultId(vaultId);
-    return this.requestJson<VaultSnapshotDto>(`/v1/vaults/${encodeURIComponent(id)}`);
+    return this.requestJson<VaultDetailResponse>(`/v1/vaults/${encodeURIComponent(id)}`, {
+      signal: opts.signal,
+    });
   }
 
   /**
@@ -577,7 +788,9 @@ export class CvsClient {
    * Fails closed on `409 BASIS_MISMATCH` by default (`CvsBasisMismatchError`).
    * When `{ retryOnBasisMismatch: true }` is explicitly enabled, retries ONLY on
    * `CvsBasisMismatchError` while refreshing ONLY the exact subset of keys originally
-   * pinned in `req.expectedBasis` (never stripping `expectedBasis`).
+   * pinned in `req.expectedBasis` (never stripping `expectedBasis`, and aborting
+   * immediately on zero progress). On `200 OK`, verifies `res.basis` satisfies every
+   * pinned key in `expectedBasis`.
    */
   async readVault(
     vaultId: Hash28,
@@ -594,23 +807,13 @@ export class CvsClient {
       opts.maxBasisRetries !== undefined
         ? validateMaxRetries(opts.maxBasisRetries)
         : this.maxBasisRetries;
-    const pinnedKeys = extractPinnedKeys(req.expectedBasis);
-
-    let currentExpected: ExpectedBasis | undefined =
-      pinnedKeys.length > 0 && req.expectedBasis !== undefined
-        ? (() => {
-            const initial: Record<string, unknown> = {};
-            for (const key of pinnedKeys) {
-              initial[key] = req.expectedBasis[key];
-            }
-            return initial as ExpectedBasis;
-          })()
-        : undefined;
+    const { pinnedKeys, normalized } = validateExpectedBasis(req.expectedBasis);
+    let currentExpected: ExpectedBasis | undefined = normalized;
 
     const maxAttempts = retryOnBasisMismatch ? maxRetries : 0;
     const path = `/v1/vaults/${encodeURIComponent(id)}/read`;
 
-    for (let attempt = 0; attempt <= maxAttempts; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       const body: Record<string, unknown> = {};
       if (currentExpected !== undefined) body["expectedBasis"] = currentExpected;
       if (req.asOfPosixMs !== undefined) body["asOfPosixMs"] = req.asOfPosixMs;
@@ -620,38 +823,56 @@ export class CvsClient {
       if (req.quotes !== undefined) body["quotes"] = req.quotes;
 
       try {
-        return await this.requestJson<VaultReadResponse>(path, {
+        const res = await this.requestJson<VaultReadResponse>(path, {
           method: "POST",
           body,
+          signal: opts.signal,
         });
+        if (currentExpected !== undefined && pinnedKeys.length > 0) {
+          if (!isRecord(res) || !isValidBasisCursor(res.basis)) {
+            throw new Error(
+              `VaultReadResponse on ${path} returned invalid basis cursor while expectedBasis was pinned`,
+            );
+          }
+          if (!basisSatisfiesExpected(res.basis, currentExpected, pinnedKeys)) {
+            throw new Error(
+              `Server ignored expectedBasis on ${path}: response basis does not satisfy pinned keys (${pinnedKeys.join(", ")})`,
+            );
+          }
+        }
+        return res;
       } catch (err) {
         if (
           retryOnBasisMismatch &&
           err instanceof CvsBasisMismatchError &&
           pinnedKeys.length > 0 &&
+          currentExpected !== undefined &&
           attempt < maxAttempts
         ) {
-          currentExpected = pickBasisKeys(err.currentBasis, pinnedKeys);
+          const nextExpected = pickBasisKeys(err.currentBasis, pinnedKeys);
+          if (expectedBasisEqual(nextExpected, currentExpected, pinnedKeys)) {
+            throw err;
+          }
+          currentExpected = nextExpected;
           continue;
         }
         throw err;
       }
     }
-
-    throw new Error("Exhausted expectedBasis retries");
   }
 
   /** 7. `GET /v1/vaults/{vaultId}/requests` */
   async listRequests(
     vaultId: Hash28,
     params: ListRequestsParams = {},
+    opts: RequestOptions = {},
   ): Promise<PaginatedResponse<RequestDto>> {
     const id = validateVaultId(vaultId);
     const qs = new URLSearchParams();
     if (params.status !== undefined) qs.set("status", params.status);
     if (params.controller !== undefined) qs.set("controller", params.controller);
     if (params.receiver !== undefined) qs.set("receiver", params.receiver);
-    if (params.epochId !== undefined) qs.set("epochId", String(params.epochId));
+    if (params.epochId !== undefined) qs.set("epochId", validateEpochId(params.epochId));
     if (params.kind !== undefined) qs.set("kind", params.kind);
     if (params.deliveryMode !== undefined) qs.set("deliveryMode", params.deliveryMode);
     if (params.cursor !== undefined) qs.set("cursor", params.cursor);
@@ -659,6 +880,7 @@ export class CvsClient {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return this.requestJson<PaginatedResponse<RequestDto>>(
       `/v1/vaults/${encodeURIComponent(id)}/requests${suffix}`,
+      { signal: opts.signal },
     );
   }
 
@@ -666,112 +888,143 @@ export class CvsClient {
   async listClaims(
     vaultId: Hash28,
     params: ListClaimsParams = {},
+    opts: RequestOptions = {},
   ): Promise<PaginatedResponse<ClaimDto>> {
     const id = validateVaultId(vaultId);
     const qs = new URLSearchParams();
     if (params.status !== undefined) qs.set("status", params.status);
     if (params.receiver !== undefined) qs.set("receiver", params.receiver);
-    if (params.requestRef !== undefined) qs.set("requestRef", params.requestRef);
+    if (params.requestRef !== undefined) {
+      qs.set("requestRef", validateOutRef(params.requestRef, "requestRef"));
+    }
     if (params.cursor !== undefined) qs.set("cursor", params.cursor);
     if (params.limit !== undefined) qs.set("limit", String(validateLimit(params.limit)));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return this.requestJson<PaginatedResponse<ClaimDto>>(
       `/v1/vaults/${encodeURIComponent(id)}/claims${suffix}`,
+      { signal: opts.signal },
     );
   }
 
   /** 9. `GET /v1/vaults/{vaultId}/nav` */
-  async getNav(vaultId: Hash28): Promise<VaultNavReportDto> {
+  async getNav(vaultId: Hash28, opts: RequestOptions = {}): Promise<VaultNavReportDto> {
     const id = validateVaultId(vaultId);
-    return this.requestJson<VaultNavReportDto>(`/v1/vaults/${encodeURIComponent(id)}/nav`);
+    return this.requestJson<VaultNavReportDto>(`/v1/vaults/${encodeURIComponent(id)}/nav`, {
+      signal: opts.signal,
+    });
   }
 
   /** 10. `GET /v1/discover?share={policy}.{assetName}` */
-  async discoverByShare(sharePolicy: Hash28, shareAssetNameHex: string): Promise<DiscoverVaultDto> {
+  async discoverByShare(
+    sharePolicy: Hash28,
+    shareAssetNameHex: string,
+    opts: RequestOptions = {},
+  ): Promise<DiscoverVaultDto> {
     const policy = validateSharePolicy(sharePolicy);
     const name = validateShareAssetNameHex(shareAssetNameHex);
     const qs = new URLSearchParams({ share: `${policy}.${name}` });
-    return this.requestJson<DiscoverVaultDto>(`/v1/discover?${qs.toString()}`);
+    return this.requestJson<DiscoverVaultDto>(`/v1/discover?${qs.toString()}`, {
+      signal: opts.signal,
+    });
+  }
+
+  private async *paginate<T>(
+    endpointLabel: string,
+    fetchPage: (cursor: string | undefined, limit: number) => Promise<PaginatedResponse<T>>,
+    opts: IterateOptions = {},
+  ): AsyncGenerator<T, void, void> {
+    const limit = validateLimit(opts.pageLimit ?? 50);
+    const maxPages = opts.maxPages !== undefined ? validateMaxPages(opts.maxPages) : undefined;
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined = undefined;
+    let pages = 0;
+
+    while (true) {
+      if (maxPages !== undefined && pages >= maxPages) break;
+      const page = await fetchPage(cursor, limit);
+      if (!isRecord(page) || !Array.isArray(page.items)) {
+        throw new Error(`Invalid paginated response on ${endpointLabel}: items must be an array`);
+      }
+      pages++;
+      for (const item of page.items) {
+        yield item;
+      }
+      const next: unknown = page.nextCursor;
+      if (next === null || next === undefined || next === "") break;
+      if (typeof next !== "string") {
+        throw new Error(
+          `Invalid nextCursor on ${endpointLabel}: expected string, null, or undefined, got ${typeof next}`,
+        );
+      }
+      if (seenCursors.has(next)) {
+        throw new Error(`Pagination cursor cycle detected on ${endpointLabel}: ${next}`);
+      }
+      seenCursors.add(next);
+      cursor = next;
+    }
   }
 
   /**
-   * Cursor-paginated async iterator over `status=open` requests with empty-cursor stop,
-   * cycle detection, and optional `maxPages` cap.
+   * Cursor-paginated async iterator over `status=open` requests with filter forwarding,
+   * empty/null/undefined-cursor stop, cycle detection, and optional `maxPages` cap.
    */
   async *iterateOpenRequests(
     vaultId: Hash28,
-    opts: IterateOptions = {},
+    opts: IterateOpenRequestsOptions = {},
   ): AsyncGenerator<RequestDto, void, void> {
     const id = validateVaultId(vaultId);
-    const limit = validateLimit(opts.pageLimit ?? 50);
-    const maxPages = opts.maxPages !== undefined ? validateMaxPages(opts.maxPages) : undefined;
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined = undefined;
-    let pages = 0;
-
-    while (true) {
-      if (maxPages !== undefined && pages >= maxPages) break;
-      const page = await this.listRequests(id, {
-        status: "open",
-        limit,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      pages++;
-      for (const item of page.items) {
-        yield item;
-      }
-      const next = page.nextCursor;
-      if (next === null || next === "") break;
-      if (seenCursors.has(next)) {
-        throw new Error(`Pagination cursor cycle detected on /v1/vaults/${id}/requests: ${next}`);
-      }
-      seenCursors.add(next);
-      cursor = next;
-    }
+    const { pageLimit, maxPages, signal, ...filters } = opts;
+    yield* this.paginate(
+      `/v1/vaults/${id}/requests`,
+      (cursor, limit) =>
+        this.listRequests(
+          id,
+          {
+            ...filters,
+            status: "open",
+            limit,
+            ...(cursor !== undefined ? { cursor } : {}),
+          },
+          signal !== undefined ? { signal } : undefined,
+        ),
+      { pageLimit, maxPages, signal },
+    );
   }
 
   /**
-   * Cursor-paginated async iterator over `status=unclaimed` claims with empty-cursor stop,
-   * cycle detection, and optional `maxPages` cap.
+   * Cursor-paginated async iterator over `status=unclaimed` claims with filter forwarding,
+   * empty/null/undefined-cursor stop, cycle detection, and optional `maxPages` cap.
    */
   async *iterateOpenClaims(
     vaultId: Hash28,
-    opts: IterateOptions = {},
+    opts: IterateOpenClaimsOptions = {},
   ): AsyncGenerator<ClaimDto, void, void> {
     const id = validateVaultId(vaultId);
-    const limit = validateLimit(opts.pageLimit ?? 50);
-    const maxPages = opts.maxPages !== undefined ? validateMaxPages(opts.maxPages) : undefined;
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined = undefined;
-    let pages = 0;
-
-    while (true) {
-      if (maxPages !== undefined && pages >= maxPages) break;
-      const page = await this.listClaims(id, {
-        status: "unclaimed",
-        limit,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      pages++;
-      for (const item of page.items) {
-        yield item;
-      }
-      const next = page.nextCursor;
-      if (next === null || next === "") break;
-      if (seenCursors.has(next)) {
-        throw new Error(`Pagination cursor cycle detected on /v1/vaults/${id}/claims: ${next}`);
-      }
-      seenCursors.add(next);
-      cursor = next;
-    }
+    const { pageLimit, maxPages, signal, ...filters } = opts;
+    yield* this.paginate(
+      `/v1/vaults/${id}/claims`,
+      (cursor, limit) =>
+        this.listClaims(
+          id,
+          {
+            ...filters,
+            status: "unclaimed",
+            limit,
+            ...(cursor !== undefined ? { cursor } : {}),
+          },
+          signal !== undefined ? { signal } : undefined,
+        ),
+      { pageLimit, maxPages, signal },
+    );
   }
 
   /**
    * Atomic synchronous quote via a SINGLE `POST /v1/vaults/{vaultId}/read`
    * (`include: ["snapshot", "nav"]`, `quotes: [{ op, amount }]`), fully cross-verified
-   * locally against `@cvs/core` (gates, NAV composition, circuit breaker, management +
-   * performance `accrueFees`, `Closing(_, false)` exit-fee waiver, post-op liquidity/solvency/
-   * `maxBacking` invariants, and bit-for-bit `(gross, fee, net, shares)` equality).
+   * locally against `@cvs/core` (gates, NAV composition, Mode 1/2 provenance, staleness
+   * bounds, circuit breaker, management + performance `accrueFees`, `Closing(_, false)`
+   * exit-fee waiver, post-op liquidity/solvency/`maxBacking` invariants, and bit-for-bit
+   * `(gross, fee, net, shares, assets)` equality).
    */
   async verifiedSyncQuote(
     vaultId: Hash28,
@@ -803,6 +1056,7 @@ export class CvsClient {
       {
         retryOnBasisMismatch: opts.retryOnBasisMismatch,
         maxBasisRetries: opts.maxBasisRetries,
+        signal: opts.signal,
       },
     );
 
@@ -816,20 +1070,60 @@ export class CvsClient {
       throw new Error("VaultReadResponse contains invalid basis cursor");
     }
     const asOfMs = parsePosixMs(res.asOfPosixMs, "asOfPosixMs");
+    if (opts.asOfPosixMs !== undefined && BigInt(opts.asOfPosixMs) !== asOfMs) {
+      throw new Error(
+        `VaultReadResponse asOfPosixMs mismatch: expected ${String(opts.asOfPosixMs)}, got ${asOfMs.toString()}`,
+      );
+    }
 
     const snapshot = res.snapshot;
     const nav = res.nav;
-    if (!snapshot || !nav) {
+    if (!isRecord(snapshot) || !isRecord(nav)) {
       throw new Error("VaultReadResponse missing required snapshot or nav");
     }
-    if (typeof snapshot.vaultId !== "string" || snapshot.vaultId.toLowerCase() !== id) {
-      throw new Error(`Snapshot vaultId mismatch: expected ${id}, got ${String(snapshot.vaultId)}`);
+    const vault = snapshot.vault;
+    const config = snapshot.config;
+    const state = snapshot.state;
+    if (!isRecord(vault) || !isRecord(config) || !isRecord(state)) {
+      throw new Error("VaultReadResponse snapshot missing required nested vault, config, or state");
+    }
+
+    if (snapshot.basis !== undefined) {
+      if (!isValidBasisCursor(snapshot.basis) || !basisEqual(snapshot.basis, res.basis)) {
+        throw new Error("Snapshot basis does not match atomic read response basis");
+      }
+    }
+    if (config.configVersion !== undefined) {
+      if (
+        typeof config.configVersion !== "number" ||
+        !Number.isSafeInteger(config.configVersion) ||
+        config.configVersion !== res.basis.configVersion
+      ) {
+        throw new Error(
+          `Snapshot config.configVersion (${String(config.configVersion)}) does not match basis.configVersion (${String(res.basis.configVersion)})`,
+        );
+      }
+    }
+    if (state.configVersion !== undefined) {
+      if (
+        typeof state.configVersion !== "number" ||
+        !Number.isSafeInteger(state.configVersion) ||
+        state.configVersion !== res.basis.configVersion
+      ) {
+        throw new Error(
+          `Snapshot state.configVersion (${String(state.configVersion)}) does not match basis.configVersion (${String(res.basis.configVersion)})`,
+        );
+      }
+    }
+
+    if (typeof vault.vaultId !== "string" || vault.vaultId.toLowerCase() !== id) {
+      throw new Error(`Snapshot vault.vaultId mismatch: expected ${id}, got ${String(vault.vaultId)}`);
     }
     if (typeof nav.vaultId !== "string" || nav.vaultId.toLowerCase() !== id) {
       throw new Error(`NAV vaultId mismatch: expected ${id}, got ${String(nav.vaultId)}`);
     }
-    if (snapshot.status !== "active") {
-      throw new Error(`Vault ${id} is not active (status=${String(snapshot.status)})`);
+    if (vault.status !== "active") {
+      throw new Error(`Vault ${id} is not active (status=${String(vault.status)})`);
     }
     if (res.basis.stateRef === null) {
       throw new Error(`Active vault ${id} must have non-null basis.stateRef`);
@@ -840,7 +1134,10 @@ export class CvsClient {
     if (!Array.isArray(res.quotes) || res.quotes.length !== 1) {
       throw new Error("VaultReadResponse must return exactly 1 quote");
     }
-    const serverQuote = res.quotes[0]!;
+    const serverQuote = res.quotes[0];
+    if (!isRecord(serverQuote)) {
+      throw new Error("VaultReadResponse quote item must be an object");
+    }
     if (serverQuote.op !== op || parseUQty(serverQuote.amount) !== amount) {
       throw new Error(
         `Server quote op/amount mismatch: expected (${op}, ${amount.toString()}), got (${String(serverQuote.op)}, ${String(serverQuote.amount)})`,
@@ -848,48 +1145,65 @@ export class CvsClient {
     }
 
     const sequence = parseUQty(res.basis.sequence);
+    if (state.sequence !== undefined && parseUQty(state.sequence) !== sequence) {
+      throw new Error(
+        `Snapshot state.sequence (${String(state.sequence)}) does not match basis.sequence (${sequence.toString()})`,
+      );
+    }
     if (!validUQty(sequence + 1n)) {
       throw new Error("Vault sequence reached UQTY_MAX");
     }
 
-    const idleAssets = parseUQty(snapshot.idleAssets);
-    const supply = parseUQty(snapshot.economicSupply);
-    const va = parseUQty(snapshot.virtualAssets);
-    const vs = parseUQty(snapshot.virtualShares);
+    const idleAssets = parseUQty(state.idleAssets);
+    const supply = parseUQty(state.economicSupply);
+    const va = parseUQty(config.virtualAssets);
+    const vs = parseUQty(config.virtualShares);
     if (!validUQtyPos(va) || !validUQtyPos(vs)) {
-      throw new Error("Snapshot virtualAssets and virtualShares must be positive UQty");
+      throw new Error("Snapshot config virtualAssets and virtualShares must be positive UQty");
     }
 
-    const entryBps = parseBps(snapshot.entryBps, MAX_ENTRY_EXIT_BPS, "entryBps");
-    const exitBps = parseBps(snapshot.exitBps, MAX_ENTRY_EXIT_BPS, "exitBps");
-    const managementBps = parseBps(snapshot.managementBps, MAX_MGMT_BPS, "managementBps");
-    const performanceBps = parseBps(snapshot.performanceBps, MAX_PERF_BPS, "performanceBps");
-    const maxBacking = snapshot.maxBacking === null ? null : parseUQty(snapshot.maxBacking);
+    const entryBps = parseBps(config.entryBps, MAX_ENTRY_EXIT_BPS, "entryBps");
+    const exitBps = parseBps(config.exitBps, MAX_ENTRY_EXIT_BPS, "exitBps");
+    const managementBps = parseBps(config.managementBps, MAX_MGMT_BPS, "managementBps");
+    const performanceBps = parseBps(config.performanceBps, MAX_PERF_BPS, "performanceBps");
+    const maxBacking = config.maxBacking === null ? null : parseUQty(config.maxBacking);
 
-    if (!Number.isSafeInteger(snapshot.executionModes) || snapshot.executionModes < 0) {
-      throw new Error(`Invalid snapshot executionModes: ${String(snapshot.executionModes)}`);
+    if (
+      typeof config.executionModes !== "number" ||
+      !Number.isSafeInteger(config.executionModes) ||
+      config.executionModes < 3 ||
+      config.executionModes > 15
+    ) {
+      throw new Error(
+        `Invalid snapshot config.executionModes (expected integer 3..15): ${String(config.executionModes)}`,
+      );
     }
 
     const isEntry = op === "previewDeposit" || op === "previewMint";
 
     // Execution modes gate
     if (isEntry) {
-      if ((snapshot.executionModes & MODE_SYNC_ENTRY) === 0) {
+      if ((config.executionModes & MODE_SYNC_ENTRY) === 0) {
         throw new Error(`Sync entry mode disabled for vault ${id}`);
       }
     } else {
-      if ((snapshot.executionModes & MODE_SYNC_EXIT) === 0) {
+      if ((config.executionModes & MODE_SYNC_EXIT) === 0) {
         throw new Error(`Sync exit mode disabled for vault ${id}`);
       }
     }
 
     // Epoch phase gate
-    if (snapshot.epoch !== null && snapshot.epoch.phase !== "EpochOpen") {
-      throw new Error(`Sync operations blocked during epoch phase ${snapshot.epoch.phase}`);
+    if (state.epoch !== null) {
+      if (!isRecord(state.epoch) || typeof state.epoch.phase !== "string") {
+        throw new Error("Invalid snapshot state.epoch object");
+      }
+      if (state.epoch.phase !== "EpochOpen") {
+        throw new Error(`Sync operations blocked during epoch phase ${state.epoch.phase}`);
+      }
     }
 
     // Pause gate with auto-clear at asOfPosixMs
-    const pause = parsePauseState(snapshot.pause);
+    const pause = parsePauseState(state.pause);
     const { effectiveFlags } = evalPause(pause, asOfMs);
     if (isEntry && (effectiveFlags & PAUSE_ENTRY) !== 0) {
       throw new Error(`Vault ${id} entry is paused at ${asOfMs.toString()}`);
@@ -899,7 +1213,7 @@ export class CvsClient {
     }
 
     // Health gate & effectiveExitBps waiver on solvent Closing(_, false)
-    const health = parseHealthState(snapshot.health);
+    const health = parseHealthState(state.health);
     let effectiveExitBps: bigint;
     switch (health.kind) {
       case "Healthy":
@@ -928,7 +1242,12 @@ export class CvsClient {
         );
     }
 
-    const fees = parseFeeState(snapshot.fees);
+    const fees = parseFeeState(state.fees);
+    if (fees === null && (managementBps > 0n || performanceBps > 0n)) {
+      throw new Error(
+        "Snapshot state.fees cannot be null when managementBps or performanceBps is non-zero",
+      );
+    }
     const owed0 = owedFeesOf(fees);
 
     // NAV & e0 composition verification
@@ -938,34 +1257,46 @@ export class CvsClient {
     const navIdle = parseUQty(nav.totals.idleAssets);
     if (navIdle !== idleAssets) {
       throw new Error(
-        `NAV totals.idleAssets (${navIdle.toString()}) does not match snapshot.idleAssets (${idleAssets.toString()})`,
+        `NAV totals.idleAssets (${navIdle.toString()}) does not match snapshot.state.idleAssets (${idleAssets.toString()})`,
       );
     }
     const navNetEquity = parseSQty(nav.totals.netEquity);
 
+    const accountingProfile = config.accountingProfile;
+    if (!isRecord(accountingProfile) || typeof accountingProfile.kind !== "string") {
+      throw new Error("Invalid snapshot config.accountingProfile");
+    }
+
     let e0: bigint;
-    if (snapshot.accountingProfile.kind === "DirectCustody") {
-      if (snapshot.managed !== null) {
-        throw new Error("DirectCustody vault must have managed === null");
+    if (accountingProfile.kind === "DirectCustody") {
+      if (state.managed !== null) {
+        throw new Error("DirectCustody vault must have state.managed === null");
       }
       if (parseUQty(res.basis.strategyNonce) !== 0n) {
         throw new Error(`DirectCustody vault must have basis.strategyNonce="0", got "${res.basis.strategyNonce}"`);
       }
       if (nav.provenance !== "direct") {
-        throw new Error(`DirectCustody vault requires provenance="direct", got "${nav.provenance}"`);
+        throw new Error(`DirectCustody vault requires provenance="direct", got "${String(nav.provenance)}"`);
       }
       if (navNetEquity !== idleAssets) {
         throw new Error(
           `DirectCustody NAV netEquity (${navNetEquity.toString()}) must equal idleAssets (${idleAssets.toString()})`,
         );
       }
-      e0 = idleAssets;
-    } else if (snapshot.accountingProfile.kind === "ManagedVault") {
-      if (snapshot.managed === null) {
-        throw new Error("ManagedVault requires non-null snapshot.managed state");
+      if (nav.totals.grossAssets !== undefined && parseUQty(nav.totals.grossAssets) !== idleAssets) {
+        throw new Error(
+          `DirectCustody NAV grossAssets (${String(nav.totals.grossAssets)}) must equal idleAssets (${idleAssets.toString()})`,
+        );
       }
-      if (nav.provenance === "direct") {
-        throw new Error("ManagedVault cannot use direct NAV provenance");
+      e0 = idleAssets;
+    } else if (accountingProfile.kind === "ManagedVault") {
+      if (!isRecord(state.managed)) {
+        throw new Error("ManagedVault requires non-null snapshot.state.managed state");
+      }
+      if (nav.provenance !== "onchain_valuation" && nav.provenance !== "pull_oracle") {
+        throw new Error(
+          `ManagedVault sync quote requires "onchain_valuation" or "pull_oracle" provenance, got "${String(nav.provenance)}"`,
+        );
       }
       if (!isRecord(nav.staleness) || typeof nav.staleness.isStale !== "boolean") {
         throw new Error("ManagedVault NAV missing staleness metadata");
@@ -973,17 +1304,57 @@ export class CvsClient {
       if (nav.staleness.isStale) {
         throw new Error(`ManagedVault ${id} NAV is stale`);
       }
-      const managedNonce = parseUQty(snapshot.managed.strategyNonce);
+      if (
+        typeof nav.staleness.ageMs !== "number" ||
+        !Number.isFinite(nav.staleness.ageMs) ||
+        nav.staleness.ageMs < 0
+      ) {
+        throw new Error(
+          `ManagedVault NAV staleness.ageMs is invalid: ${String(nav.staleness.ageMs)}`,
+        );
+      }
+      if (
+        nav.staleness.maxValuationAgeMs !== null &&
+        nav.staleness.maxValuationAgeMs !== undefined
+      ) {
+        if (
+          typeof nav.staleness.maxValuationAgeMs !== "number" ||
+          !Number.isFinite(nav.staleness.maxValuationAgeMs) ||
+          nav.staleness.maxValuationAgeMs < 0
+        ) {
+          throw new Error(
+            `ManagedVault NAV staleness.maxValuationAgeMs is invalid: ${String(nav.staleness.maxValuationAgeMs)}`,
+          );
+        }
+        if (nav.staleness.ageMs > nav.staleness.maxValuationAgeMs) {
+          throw new Error(
+            `ManagedVault ${id} NAV ageMs (${nav.staleness.ageMs}) exceeds maxValuationAgeMs (${nav.staleness.maxValuationAgeMs})`,
+          );
+        }
+      }
+      if (accountingProfile.maxValuationAgeMs !== undefined) {
+        const profileMaxAgeMs = parsePosixMs(
+          accountingProfile.maxValuationAgeMs,
+          "accountingProfile.maxValuationAgeMs",
+        );
+        if (BigInt(Math.ceil(nav.staleness.ageMs)) > profileMaxAgeMs) {
+          throw new Error(
+            `ManagedVault ${id} NAV ageMs (${nav.staleness.ageMs}) exceeds config maxValuationAgeMs (${profileMaxAgeMs.toString()})`,
+          );
+        }
+      }
+
+      const managedNonce = parseUQty(state.managed.strategyNonce);
       const basisNonce = parseUQty(res.basis.strategyNonce);
       const navNonce = parseUQty(nav.strategyNonce);
       if (basisNonce !== managedNonce) {
         throw new Error(
-          `ManagedVault basis.strategyNonce (${basisNonce.toString()}) does not match snapshot.managed.strategyNonce (${managedNonce.toString()})`,
+          `ManagedVault basis.strategyNonce (${basisNonce.toString()}) does not match snapshot.state.managed.strategyNonce (${managedNonce.toString()})`,
         );
       }
       if (navNonce !== managedNonce) {
         throw new Error(
-          `ManagedVault NAV strategyNonce (${navNonce.toString()}) does not match snapshot.managed.strategyNonce (${managedNonce.toString()})`,
+          `ManagedVault NAV strategyNonce (${navNonce.toString()}) does not match snapshot.state.managed.strategyNonce (${managedNonce.toString()})`,
         );
       }
       const navDeployed = parseSQty(nav.totals.deployedValue);
@@ -994,10 +1365,21 @@ export class CvsClient {
           `ManagedVault NAV netEquity (${navNetEquity.toString()}) != idleAssets + deployedValue - liabilities (${composedEquity.toString()})`,
         );
       }
+      if (nav.totals.grossAssets !== undefined) {
+        const navGross =
+          navDeployed >= 0n
+            ? parseUQty(nav.totals.grossAssets)
+            : parseSQty(nav.totals.grossAssets);
+        if (navGross !== idleAssets + navDeployed || navGross - navLiabilities !== navNetEquity) {
+          throw new Error(
+            `ManagedVault NAV grossAssets (${navGross.toString()}) inconsistent with idleAssets + deployedValue (${(idleAssets + navDeployed).toString()}) and liabilities (${navLiabilities.toString()})`,
+          );
+        }
+      }
       e0 = navNetEquity;
 
       const maxNavDeviationBps = parseBps(
-        snapshot.accountingProfile.maxNavDeviationBps,
+        accountingProfile.maxNavDeviationBps,
         MAX_NAV_DEV_BPS,
         "maxNavDeviationBps",
       );
@@ -1006,8 +1388,8 @@ export class CvsClient {
         if (eHold0 <= 0n) {
           throw new Error("ManagedVault holder equity must be positive for circuit breaker");
         }
-        const anchorNum = parseUQty(snapshot.managed.navAnchorNum);
-        const anchorDen = parseUQty(snapshot.managed.navAnchorDen);
+        const anchorNum = parseUQty(state.managed.navAnchorNum);
+        const anchorDen = parseUQty(state.managed.navAnchorDen);
         if (!validUQtyPos(anchorNum) || !validUQtyPos(anchorDen)) {
           throw new Error("ManagedVault navAnchorNum and navAnchorDen must be positive UQty");
         }
@@ -1026,7 +1408,7 @@ export class CvsClient {
         }
       }
     } else {
-      throw new Error("Unknown snapshot.accountingProfile kind");
+      throw new Error("Unknown snapshot.config.accountingProfile kind");
     }
 
     // Pre-accrual dynamic solvency guard
@@ -1104,7 +1486,7 @@ export class CvsClient {
     }
     if (acc.feesPre === null) {
       if (local.fee !== 0n) {
-        throw new Error("Non-zero fee cannot be applied when snapshot.fees is null");
+        throw new Error("Non-zero fee cannot be applied when snapshot.state.fees is null");
       }
     } else {
       const owedNext = acc.feesPre.owedFees + local.fee;
@@ -1133,6 +1515,28 @@ export class CvsClient {
       );
     }
 
-    return { quote: serverQuote, local, response: res };
+    let verifiedAssets: string | undefined;
+    if (serverQuote.assets !== undefined) {
+      const serverAssets = parseUQty(serverQuote.assets);
+      const expectedAssets = isEntry ? local.gross : local.net;
+      if (serverAssets !== expectedAssets) {
+        throw new Error(
+          `Quote cross-verification mismatch for ${op} assets: server=${serverAssets.toString()} local=${expectedAssets.toString()}`,
+        );
+      }
+      verifiedAssets = serverAssets.toString();
+    }
+
+    const verifiedQuote: SyncQuoteItem = {
+      op,
+      amount: amount.toString(),
+      gross: serverGross.toString(),
+      fee: serverFee.toString(),
+      net: serverNet.toString(),
+      shares: serverShares.toString(),
+      ...(verifiedAssets !== undefined ? { assets: verifiedAssets } : {}),
+    };
+
+    return { quote: verifiedQuote, local, response: res };
   }
 }

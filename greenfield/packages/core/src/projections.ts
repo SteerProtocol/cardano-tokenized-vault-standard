@@ -18,6 +18,16 @@ import type {
   RoleAuth,
 } from "./types.ts";
 
+export interface ProjectRequestOptions extends CborDecodeOptions {
+  /**
+   * When `true`, allows arbitrary `vaultId` byte lengths and out-of-range `deadlinePosixMs`
+   * while still enforcing structural types, `RoleAuth`, and `Address` validity so emergency
+   * `CancelRequest` tooling can project any UTxO that `request_guard.ak` allows cancelling.
+   * Defaults to `false` (strict `wire.cddl` 28-byte `vaultId` and `validPosixMs` bounds).
+   */
+  readonly allowUnboundedRecoveryHeader?: boolean;
+}
+
 export interface ProjectedRequestRecovery {
   readonly magic: string;
   readonly wireVersion: number;
@@ -206,7 +216,7 @@ function decodeRoleAuthPd(pd: PlutusData): RoleAuth {
   throw new Error(`Invalid RoleAuth constructor tag=${pd.tag}`);
 }
 
-function decodeRecoveryHeaderPd(pd: PlutusData): RecoveryHeader {
+function decodeRecoveryHeaderPd(pd: PlutusData, allowUnbounded = false): RecoveryHeader {
   if (pd.kind !== "constr" || pd.tag !== 0 || pd.fields.length !== 4) {
     throw new Error("Invalid RecoveryHeader PlutusData");
   }
@@ -214,11 +224,13 @@ function decodeRecoveryHeaderPd(pd: PlutusData): RecoveryHeader {
   if (vid!.kind !== "bytes" || deadline!.kind !== "int") {
     throw new Error("Invalid RecoveryHeader field types");
   }
-  if (vid!.value.length !== 28) {
-    throw new Error(`Invalid RecoveryHeader vaultId length: ${vid!.value.length}`);
-  }
-  if (!validPosixMs(deadline!.value)) {
-    throw new Error(`Invalid RecoveryHeader deadlinePosixMs: ${deadline!.value.toString()}`);
+  if (!allowUnbounded) {
+    if (vid!.value.length !== 28) {
+      throw new Error(`Invalid RecoveryHeader vaultId length: ${vid!.value.length}`);
+    }
+    if (!validPosixMs(deadline!.value)) {
+      throw new Error(`Invalid RecoveryHeader deadlinePosixMs: ${deadline!.value.toString()}`);
+    }
   }
   return {
     vaultId: bytesToHex(vid!.value),
@@ -235,7 +247,7 @@ function decodeRecoveryHeaderPd(pd: PlutusData): RecoveryHeader {
  */
 export function projectRequestRecovery(
   cbor: Uint8Array,
-  options?: CborDecodeOptions,
+  options?: ProjectRequestOptions,
 ): ProjectedRequestRecovery {
   const header = readConstrHeaderOffset(cbor, DATUM_TAGS.RequestDatum, 4);
   let offset = header.offset;
@@ -267,7 +279,7 @@ export function projectRequestRecovery(
   return {
     magic: CVS_MAGIC_HEX,
     wireVersion: CVS_WIRE_VERSION,
-    recovery: decodeRecoveryHeaderPd(recRes.value),
+    recovery: decodeRecoveryHeaderPd(recRes.value, options?.allowUnboundedRecoveryHeader === true),
     rawEconomicBody: bodySkip.raw.slice(),
   };
 }

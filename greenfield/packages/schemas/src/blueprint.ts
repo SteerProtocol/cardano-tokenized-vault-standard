@@ -3,7 +3,7 @@
 
 import { hexToBytes, type Hash28, type ModuleSet } from "@cvs/core";
 import { assertHex28 } from "./datums.ts";
-import { hashPlutusV3Script } from "./uplc.ts";
+import { hashPlutusV3Script, unwrapCborByteString } from "./uplc.ts";
 
 export interface Cip57ValidatorEntry {
   readonly title: string;
@@ -76,6 +76,9 @@ export function loadCvsBlueprint(input: Cip57Blueprint | string): CvsBlueprintIn
     const purpose = parts.length >= 3 ? parts.slice(2).join(".") : "unknown";
     const compiledCodeLower = v.compiledCode.toLowerCase();
     const hashLower = assertHex28(v.hash, `${v.title}.hash`);
+    if (v.parameters !== undefined && !Array.isArray(v.parameters)) {
+      throw new Error(`Invalid CIP-57 validator parameters for ${v.title}: expected array`);
+    }
     const paramCount = v.parameters?.length ?? 0;
 
     const existing = grouped.get(id);
@@ -114,6 +117,7 @@ export function loadCvsBlueprint(input: Cip57Blueprint | string): CvsBlueprintIn
         `Plutus V3 script hash mismatch for ${id}: blueprint declared ${hashLower}, computed ${computedHash}`,
       );
     }
+    unwrapCborByteString(compiledBytes);
     const sizeBytes = compiledBytes.length;
     if (sizeBytes > maxSizeBytes) maxSizeBytes = sizeBytes;
     validators.set(id, {

@@ -25,15 +25,24 @@ import {
   parseSQty,
   parseUQty,
   type BasisCursor,
+  type Cip113CustodyUtxoDto,
   type SyncPreviewOp,
+  type SyncQuoteItem,
+  type VaultConfigDto,
+  type VaultDetailResponse,
+  type VaultMetaDto,
   type VaultNavReportDto,
   type VaultReadResponse,
   type VaultSnapshotDto,
+  type VaultStateDto,
 } from "@cvs/client";
 
 const H_VID = "aa".repeat(28);
 const H_FACTORY = "bb".repeat(28);
 const H_SHARE_POLICY = "cc".repeat(28);
+const H_PLB = "dd".repeat(28);
+const H_STAKE_SCRIPT = "ee".repeat(28);
+const H_ASSET_POLICY = "ff".repeat(28);
 const H_BLOCK_1 = "11".repeat(32);
 const H_BLOCK_2 = "22".repeat(32);
 const REF_1 = `${"11".repeat(32)}#0`;
@@ -61,10 +70,48 @@ function makeBasis(overrides: Partial<BasisCursor> = {}): BasisCursor {
   };
 }
 
-function makeDirectSnapshot(overrides: Partial<VaultSnapshotDto> = {}): VaultSnapshotDto {
+function makeEscrowUtxo(overrides: Partial<Cip113CustodyUtxoDto> = {}): Cip113CustodyUtxoDto {
   return {
+    utxoRef: ESCROW_REF_1,
     vaultId: H_VID,
+    role: "request_escrow",
+    pairedRef: REQ_REF_1,
+    programmableLogicBase: H_PLB,
+    stakeScriptHash: H_STAKE_SCRIPT,
+    assetPolicy: H_ASSET_POLICY,
+    assetName: "5553444d",
+    quantity: "1000000",
+    lovelace: "2000000",
+    status: "unspent",
+    createdSlot: 74_829_100,
+    spentSlot: null,
+    ...overrides,
+  };
+}
+
+function makeDirectSnapshot(overrides: {
+  basis?: BasisCursor;
+  vault?: Partial<VaultMetaDto>;
+  config?: Partial<VaultConfigDto>;
+  state?: Partial<VaultStateDto>;
+  metadata?: VaultSnapshotDto["metadata"];
+} = {}): VaultSnapshotDto {
+  const vault: VaultMetaDto = {
+    vaultId: H_VID,
+    factoryPolicy: H_FACTORY,
+    underlyingPolicy: null,
+    underlyingName: null,
+    shareProfileKind: "cip68_default",
+    sharePolicy: H_SHARE_POLICY,
+    shareAssetName: "0014df105348415245",
+    accountingProfileKind: "direct_custody",
+    executionModes: MODE_SYNC_ENTRY | MODE_SYNC_EXIT,
     status: "active",
+    closedSlot: null,
+    ...overrides.vault,
+  };
+
+  const config: VaultConfigDto = {
     configVersion: 1,
     entryBps: "50",
     exitBps: "25",
@@ -75,6 +122,14 @@ function makeDirectSnapshot(overrides: Partial<VaultSnapshotDto> = {}): VaultSna
     maxBacking: null,
     executionModes: MODE_SYNC_ENTRY | MODE_SYNC_EXIT,
     accountingProfile: { kind: "DirectCustody" },
+    ...overrides.config,
+  };
+
+  const state: VaultStateDto = {
+    sequence: "42",
+    configVersion: 1,
+    idleAssets: "50000000",
+    economicSupply: "48000000",
     health: { kind: "Healthy" },
     pause: null,
     fees: {
@@ -86,9 +141,15 @@ function makeDirectSnapshot(overrides: Partial<VaultSnapshotDto> = {}): VaultSna
     },
     managed: null,
     epoch: null,
-    idleAssets: "50000000",
-    economicSupply: "48000000",
-    ...overrides,
+    ...overrides.state,
+  };
+
+  return {
+    ...(overrides.basis !== undefined ? { basis: overrides.basis } : {}),
+    vault,
+    config,
+    state,
+    metadata: overrides.metadata !== undefined ? overrides.metadata : { name: "Test Vault" },
   };
 }
 
@@ -108,6 +169,7 @@ function makeDirectNav(
       idleAssets,
       deployedValue: "0",
       liabilities: "0",
+      grossAssets: idleAssets,
       netEquity: idleAssets,
     },
     positions: [],
@@ -122,34 +184,36 @@ function buildHonestReadResponse(
   nav: VaultNavReportDto,
   basis: BasisCursor,
   asOfPosixMs = 1_765_000_000_000,
+  opts: { includeAssetsField?: boolean } = {},
 ): VaultReadResponse {
-  const idleAssets = BigInt(snapshot.idleAssets);
-  const supply = BigInt(snapshot.economicSupply);
-  const va = BigInt(snapshot.virtualAssets);
-  const vs = BigInt(snapshot.virtualShares);
-  const entryBps = BigInt(snapshot.entryBps);
-  const exitBps = BigInt(snapshot.exitBps);
-  const managementBps = BigInt(snapshot.managementBps);
-  const performanceBps = BigInt(snapshot.performanceBps);
+  const { config, state } = snapshot;
+  const idleAssets = BigInt(state.idleAssets);
+  const supply = BigInt(state.economicSupply);
+  const va = BigInt(config.virtualAssets);
+  const vs = BigInt(config.virtualShares);
+  const entryBps = BigInt(config.entryBps);
+  const exitBps = BigInt(config.exitBps);
+  const managementBps = BigInt(config.managementBps);
+  const performanceBps = BigInt(config.performanceBps);
 
   const health: HealthState =
-    snapshot.health.kind === "Closing"
+    state.health.kind === "Closing"
       ? {
           kind: "Closing",
-          closeAfter: BigInt(snapshot.health.closeAfter),
-          insolvent: snapshot.health.insolvent,
+          closeAfter: BigInt(state.health.closeAfter),
+          insolvent: state.health.insolvent,
         }
-      : { kind: snapshot.health.kind };
+      : { kind: state.health.kind };
 
   const fees: FeeState | null =
-    snapshot.fees === null
+    state.fees === null
       ? null
       : {
-          owedFees: BigInt(snapshot.fees.owedFees),
-          feeMgmtRem: BigInt(snapshot.fees.feeMgmtRem),
-          lastFeeTimestamp: BigInt(snapshot.fees.lastFeeTimestamp),
-          hwmNum: BigInt(snapshot.fees.hwmNum),
-          hwmDen: BigInt(snapshot.fees.hwmDen),
+          owedFees: BigInt(state.fees.owedFees),
+          feeMgmtRem: BigInt(state.fees.feeMgmtRem),
+          lastFeeTimestamp: BigInt(state.fees.lastFeeTimestamp),
+          hwmNum: BigInt(state.fees.hwmNum),
+          hwmDen: BigInt(state.fees.hwmDen),
         };
 
   const schedule: FeeSchedule = {
@@ -161,7 +225,7 @@ function buildHonestReadResponse(
   };
 
   const e0 =
-    snapshot.accountingProfile.kind === "DirectCustody"
+    config.accountingProfile.kind === "DirectCustody"
       ? idleAssets
       : BigInt(nav.totals.netEquity);
   const acc = accrueFees(e0, supply, va, vs, health, schedule, fees, BigInt(asOfPosixMs));
@@ -177,6 +241,8 @@ function buildHonestReadResponse(
           ? quoteWithdraw(acc.ePre, supply, va, vs, effectiveExitBps, amount)
           : quoteRedeem(acc.ePre, supply, va, vs, effectiveExitBps, amount);
 
+  const isEntry = op === "previewDeposit" || op === "previewMint";
+
   return {
     vaultId: H_VID,
     basis,
@@ -191,13 +257,16 @@ function buildHonestReadResponse(
         fee: q.fee.toString(),
         net: q.net.toString(),
         shares: q.shares.toString(),
+        ...(opts.includeAssetsField
+          ? { assets: (isEntry ? q.gross : q.net).toString() }
+          : {}),
       },
     ],
   };
 }
 
 describe("@cvs/client §6.3 OpenAPI v1 client", () => {
-  it("parseUQty and parseSQty strictly validate canonical base-10 128-bit strings", () => {
+  it("parseUQty and parseSQty strictly validate canonical base-10 128-bit strings and guard oversized inputs", () => {
     assert.equal(parseUQty("0"), 0n);
     assert.equal(parseUQty("1"), 1n);
     assert.equal(parseUQty(UQTY_MAX.toString()), UQTY_MAX);
@@ -219,11 +288,13 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       "0x1",
       "1e5",
       (UQTY_MAX + 1n).toString(),
+      "9".repeat(40),
+      "1" + "0".repeat(10_000),
       123,
       null,
       undefined,
     ]) {
-      assert.throws(() => parseUQty(bad), `parseUQty should reject ${String(bad)}`);
+      assert.throws(() => parseUQty(bad), `parseUQty should reject ${String(bad).slice(0, 32)}`);
     }
 
     for (const bad of [
@@ -236,15 +307,18 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       "0x1",
       (SQTY_MAX + 1n).toString(),
       (SQTY_MIN - 1n).toString(),
+      "9".repeat(40),
+      "-" + "9".repeat(40),
+      "-" + "1" + "0".repeat(10_000),
       -5,
       null,
       undefined,
     ]) {
-      assert.throws(() => parseSQty(bad), `parseSQty should reject ${String(bad)}`);
+      assert.throws(() => parseSQty(bad), `parseSQty should reject ${String(bad).slice(0, 32)}`);
     }
   });
 
-  it("validates constructor options, normalizes headers case-insensitively, and invokes fetch as a free function", async () => {
+  it("validates constructor options, normalizes headers, invokes fetch as a free function, and threads AbortSignal", async () => {
     assert.throws(() => new CvsClient({ baseUrl: "ftp://indexer.steer.finance" }));
     assert.throws(() => new CvsClient({ baseUrl: "javascript:alert(1)" }));
     assert.throws(() => new CvsClient({ baseUrl: "not-a-url" }));
@@ -261,6 +335,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
 
     let capturedThis: unknown = "sentinel";
     let capturedHeaders: Headers | undefined;
+    let capturedSignal: AbortSignal | null | undefined;
     function strictFreeFetch(
       this: unknown,
       _input: RequestInfo | URL,
@@ -268,12 +343,18 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     ): Promise<Response> {
       capturedThis = this;
       capturedHeaders = new Headers(init?.headers);
+      capturedSignal = init?.signal;
+      if (init?.signal?.aborted) {
+        return Promise.reject(new DOMException("Aborted", "AbortError"));
+      }
       return Promise.resolve(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
     }
 
+    const defaultController = new AbortController();
     const client = new CvsClient({
       baseUrl: "https://indexer.steer.finance///",
       fetchFn: strictFreeFetch as typeof fetch,
+      signal: defaultController.signal,
       headers: [
         ["Accept", "application/vnd.cvs+json"],
         ["X-Api-Key", "secret-123"],
@@ -285,12 +366,39 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     assert.equal(capturedThis, undefined, "fetchFn must be invoked as a free function");
     assert.equal(capturedHeaders?.get("accept"), "application/vnd.cvs+json");
     assert.equal(capturedHeaders?.get("x-api-key"), "secret-123");
+    assert.equal(capturedSignal, defaultController.signal);
+
+    // Per-call AbortSignal aborts cleanly even if client default signal is not aborted
+    const callController = new AbortController();
+    callController.abort();
+    await assert.rejects(
+      () => client.healthLive({ signal: callController.signal }),
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+    assert.equal(capturedSignal?.aborted, true);
+
+    // Client-level AbortSignal aborts cleanly too
+    defaultController.abort();
+    await assert.rejects(
+      () => client.getStatus(),
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
   });
 
-  it("covers all 10 normative §6.3 HTTP endpoints and query parameter validation", async () => {
+  it("covers all 10 normative §6.3 HTTP endpoints, nested 6-key VaultDetailResponse, Cip113CustodyUtxoDto, and query validation", async () => {
     const calls: Array<{ method: string; url: string; body?: unknown }> = [];
     const basis = makeBasis();
     const tip = { slot: basis.slot, blockHash: basis.blockHash };
+    const escrowUtxo = makeEscrowUtxo();
+    const snapshot = makeDirectSnapshot();
+    const detailResponse: VaultDetailResponse = {
+      basis,
+      vault: snapshot.vault,
+      config: snapshot.config,
+      state: snapshot.state,
+      metadata: snapshot.metadata ?? null,
+      nav: makeDirectNav(basis, snapshot.state.idleAssets),
+    };
 
     const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
@@ -350,7 +458,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
         );
       }
       if (parsed.pathname === `/v1/vaults/${H_VID}`) {
-        return new Response(JSON.stringify({ ...makeDirectSnapshot(), basis }), { status: 200 });
+        return new Response(JSON.stringify(detailResponse), { status: 200 });
       }
       if (parsed.pathname === `/v1/vaults/${H_VID}/read`) {
         return new Response(
@@ -358,7 +466,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
             vaultId: H_VID,
             basis,
             asOfPosixMs: 1_765_000_000_000,
-            snapshot: makeDirectSnapshot(),
+            snapshot,
           }),
           { status: 200 },
         );
@@ -394,7 +502,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
                   allowPartialFill: false,
                   epochId: null,
                 },
-                cip113EscrowUtxo: ESCROW_REF_1,
+                cip113EscrowUtxo: escrowUtxo,
               },
             ],
             nextCursor: null,
@@ -418,7 +526,10 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
                 economicQuantity: "950000",
                 receiver: "addr_test1...",
                 carriedLovelace: "2000000",
-                cip113EscrowUtxo: null,
+                cip113EscrowUtxo: makeEscrowUtxo({
+                  role: "claim_escrow",
+                  pairedRef: CLAIM_REF_1,
+                }),
               },
             ],
             nextCursor: null,
@@ -436,8 +547,8 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
             vaultId: H_VID,
             factoryPolicy: H_FACTORY,
             shareProfile: "cip68_default",
-            configUtxo: { ref: REF_1 },
-            stateUtxo: { ref: REF_2 },
+            configUtxo: { utxoRef: REF_1 },
+            stateUtxo: { utxoRef: REF_2 },
             metadata: { name: "Test Vault" },
             basis,
           }),
@@ -455,7 +566,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     assert.equal((await client.healthReady()).status, "ok");
     // 3. /v1/status
     assert.equal((await client.getStatus()).wireVersion, "CVS-WIRE-3");
-    // 4. /v1/vaults (verify `factory`, NOT `factoryPolicy`)
+    // 4. /v1/vaults
     const listRes = await client.listVaults({
       factory: H_FACTORY.toUpperCase(),
       underlying: "ada",
@@ -472,20 +583,38 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     assert.equal(listUrl.searchParams.has("factoryPolicy"), false);
     assert.equal(listUrl.searchParams.get("modes"), "sync_entry,sync_exit");
     assert.equal(listUrl.searchParams.get("limit"), "25");
-    // Also supports factory="none"
-    await client.listVaults({ factory: "none" });
-    assert.equal(new URL(calls[4]!.url).searchParams.get("factory"), "none");
-    // 5. /v1/vaults/{vaultId} (case normalized)
-    const snap = await client.getVault(H_VID.toUpperCase());
-    assert.equal(snap.vaultId, H_VID);
+    // Also supports factory="none" and native underlying "<policy56>.<assetHex>"
+    await client.listVaults({
+      factory: "none",
+      underlying: `${H_ASSET_POLICY.toUpperCase()}.5553444D`,
+      modes: 3,
+    });
+    const listUrl2 = new URL(calls[4]!.url);
+    assert.equal(listUrl2.searchParams.get("factory"), "none");
+    assert.equal(listUrl2.searchParams.get("underlying"), `${H_ASSET_POLICY}.5553444d`);
+    assert.equal(listUrl2.searchParams.get("modes"), "3");
+
+    // 5. /v1/vaults/{vaultId} returns §6.3 6-key nested VaultDetailResponse
+    const detail = await client.getVault(H_VID.toUpperCase());
+    assert.deepEqual(
+      Object.keys(detail).sort(),
+      ["basis", "config", "metadata", "nav", "state", "vault"],
+    );
+    assert.equal(detail.vault.vaultId, H_VID);
+    assert.equal(detail.config.entryBps, "50");
+    assert.equal(detail.state.idleAssets, "50000000");
+    assert.equal(detail.nav.provenance, "direct");
     assert.equal(new URL(calls[5]!.url).pathname, `/v1/vaults/${H_VID}`);
+
     // 6. POST /v1/vaults/{vaultId}/read
     const readRes = await client.readVault(H_VID, {
       include: ["snapshot"],
       asOfPosixMs: 1_765_000_000_000,
     });
     assert.equal(readRes.basis.sequence, "42");
-    // 7. /v1/vaults/{vaultId}/requests
+    assert.equal(readRes.snapshot?.vault.vaultId, H_VID);
+
+    // 7. /v1/vaults/{vaultId}/requests with full Cip113CustodyUtxoDto
     const reqRes = await client.listRequests(H_VID, {
       status: "open",
       kind: "deposit",
@@ -493,27 +622,33 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       epochId: 3n,
       limit: 10,
     });
-    assert.equal(reqRes.items[0]?.cip113EscrowUtxo, ESCROW_REF_1);
+    assert.deepEqual(reqRes.items[0]?.cip113EscrowUtxo, escrowUtxo);
     assert.equal(new URL(calls[7]!.url).searchParams.get("epochId"), "3");
-    // 8. /v1/vaults/{vaultId}/claims
+
+    // 8. /v1/vaults/{vaultId}/claims with Cip113CustodyUtxoDto & requestRef normalization
     const claimRes = await client.listClaims(H_VID, {
       status: "unclaimed",
-      requestRef: REQ_REF_1,
+      requestRef: REQ_REF_1.toUpperCase(),
       limit: 10,
     });
     assert.equal(claimRes.items[0]?.claimRef, CLAIM_REF_1);
-    assert.equal(claimRes.items[0]?.cip113EscrowUtxo, null);
+    assert.equal(claimRes.items[0]?.cip113EscrowUtxo?.role, "claim_escrow");
+    assert.equal(claimRes.items[0]?.cip113EscrowUtxo?.pairedRef, CLAIM_REF_1);
+    assert.equal(new URL(calls[8]!.url).searchParams.get("requestRef"), REQ_REF_1);
+
     // 9. /v1/vaults/{vaultId}/nav
     const navRes = await client.getNav(H_VID);
     assert.equal(navRes.provenance, "direct");
+
     // 10. /v1/discover?share={policy}.{name}
     const discRes = await client.discoverByShare(H_SHARE_POLICY.toUpperCase(), "0014DF10");
     assert.equal(discRes.vaultId, H_VID);
+    assert.equal(discRes.configUtxo.utxoRef, REF_1);
+    assert.equal(discRes.stateUtxo?.utxoRef, REF_2);
     assert.equal(
       new URL(calls[10]!.url).searchParams.get("share"),
       `${H_SHARE_POLICY}.0014df10`,
     );
-    // Empty asset name is valid (0 bytes)
     await client.discoverByShare(H_SHARE_POLICY, "");
     assert.equal(new URL(calls[11]!.url).searchParams.get("share"), `${H_SHARE_POLICY}.`);
 
@@ -522,6 +657,21 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     await assert.rejects(() => client.listVaults({ factory: "bad" }), /Invalid factory/);
     await assert.rejects(() => client.listVaults({ limit: 0 }), /Invalid pagination limit/);
     await assert.rejects(() => client.listVaults({ limit: 101 }), /Invalid pagination limit/);
+    await assert.rejects(() => client.listVaults({ modes: [] }), /Invalid modes filter/);
+    await assert.rejects(() => client.listVaults({ modes: "" }), /Invalid modes filter/);
+    await assert.rejects(() => client.listVaults({ modes: 0 }), /Invalid modes bitmask/);
+    await assert.rejects(() => client.listVaults({ modes: 16 }), /Invalid modes bitmask/);
+    await assert.rejects(() => client.listVaults({ modes: "bogus_mode" }), /Invalid execution mode/);
+    await assert.rejects(() => client.listVaults({ underlying: "lovelace" }), /Invalid underlying/);
+    await assert.rejects(() => client.listVaults({ underlying: "short.aa" }), /Invalid underlying/);
+    await assert.rejects(
+      () => client.listVaults({ underlying: `${H_ASSET_POLICY}.abc` }),
+      /Invalid underlying/,
+    );
+    await assert.rejects(() => client.listRequests(H_VID, { epochId: "-1" }), /Invalid UQty/);
+    await assert.rejects(() => client.listRequests(H_VID, { epochId: -1n }), /Invalid epochId/);
+    await assert.rejects(() => client.listRequests(H_VID, { epochId: 1.5 }), /Invalid epochId/);
+    await assert.rejects(() => client.listClaims(H_VID, { requestRef: "bad-ref" }), /Invalid requestRef/);
     await assert.rejects(() => client.discoverByShare("short", "aa"), /Invalid sharePolicy/);
     await assert.rejects(
       () => client.discoverByShare(H_SHARE_POLICY, "abc"),
@@ -537,7 +687,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
   });
 
-  it("fails closed on 409 BASIS_MISMATCH by default and refreshes ONLY pinned keys on opt-in retry", async () => {
+  it("hardens readVault expectedBasis: fails closed, validates keys/types, verifies 200 OK satisfaction, and aborts zero-progress 409 retries", async () => {
     const basis1 = makeBasis({ slot: 100, blockHash: H_BLOCK_1, stateRef: REF_1, sequence: "5" });
     const basis2 = makeBasis({ slot: 105, blockHash: H_BLOCK_2, stateRef: REF_2, sequence: "6" });
     const sentExpectedBases: Array<unknown> = [];
@@ -587,8 +737,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
     assert.equal(callNum, 1);
 
-    // 2. Opt-in retry refreshes ONLY the originally pinned subset of keys (`stateRef` & `sequence`),
-    // never adding `slot`/`blockHash`/`configVersion`/`strategyNonce` and never stripping `expectedBasis`!
+    // 2. Opt-in retry refreshes ONLY the originally pinned subset of keys (`stateRef` & `sequence`)
     const res = await client.readVault(
       H_VID,
       { expectedBasis: { stateRef: basis1.stateRef, sequence: basis1.sequence } },
@@ -600,7 +749,87 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     assert.deepEqual(sentExpectedBases[2], { stateRef: REF_2, sequence: "6" });
     assert.deepEqual(Object.keys(sentExpectedBases[2] as object).sort(), ["sequence", "stateRef"]);
 
-    // 3. Non-basis 409 Conflict is NOT retried even when retryOnBasisMismatch: true
+    // 3. Rejects unknown keys (e.g. typo `{ seq: "42" }`) and invalid value types in expectedBasis
+    await assert.rejects(
+      () =>
+        client.readVault(H_VID, {
+          expectedBasis: { seq: "42" } as unknown as Partial<BasisCursor>,
+        }),
+      /Unknown expectedBasis key: seq/,
+    );
+    await assert.rejects(
+      () =>
+        client.readVault(H_VID, {
+          expectedBasis: { slot: -1 },
+        }),
+      /Invalid expectedBasis\.slot/,
+    );
+    await assert.rejects(
+      () =>
+        client.readVault(H_VID, {
+          expectedBasis: { sequence: "01" },
+        }),
+      /Invalid UQty/,
+    );
+    await assert.rejects(
+      () =>
+        client.readVault(H_VID, {
+          expectedBasis: { stateRef: "not-an-outref" },
+        }),
+      /Invalid expectedBasis\.stateRef/,
+    );
+
+    // 4. Rejects 200 OK if a broken proxy/server ignored expectedBasis
+    const brokenProxyClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            vaultId: H_VID,
+            basis: basis2, // sequence="6", does NOT satisfy pinned sequence="5"!
+            asOfPosixMs: 1_765_000_000_000,
+          }),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () =>
+        brokenProxyClient.readVault(H_VID, {
+          expectedBasis: { sequence: "5", stateRef: REF_1 },
+        }),
+      /Server ignored expectedBasis/,
+    );
+
+    // 5. Aborts immediately on zero-progress 409 retry (server currentBasis pinned keys == currentExpected)
+    let zeroProgressCalls = 0;
+    const zeroProgressClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async (_input, init) => {
+        zeroProgressCalls++;
+        const body = JSON.parse(String(init?.body)) as { expectedBasis?: unknown };
+        return new Response(
+          JSON.stringify({
+            error: "BASIS_MISMATCH",
+            expectedBasis: body.expectedBasis ?? {},
+            // Same pinned sequence="5" & stateRef=REF_1, only unpinned slot changed!
+            currentBasis: makeBasis({ slot: 999, stateRef: REF_1, sequence: "5" }),
+          }),
+          { status: 409 },
+        );
+      },
+    });
+    await assert.rejects(
+      () =>
+        zeroProgressClient.readVault(
+          H_VID,
+          { expectedBasis: { stateRef: REF_1, sequence: "5" } },
+          { retryOnBasisMismatch: true, maxBasisRetries: 5 },
+        ),
+      CvsBasisMismatchError,
+    );
+    assert.equal(zeroProgressCalls, 1, "zero-progress 409 must abort immediately without retrying");
+
+    // 6. Non-basis 409 Conflict is NOT retried even when retryOnBasisMismatch: true
     let conflictCalls = 0;
     const conflictClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
@@ -685,7 +914,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
   });
 
-  it("paginates open requests & unclaimed claims with status defaults, empty-cursor stop, cycle detection, and maxPages", async () => {
+  it("paginates open requests & unclaimed claims with filter forwarding, undefined/empty cursor stop, shape guards, cycle detection, and maxPages", async () => {
     const tip = { slot: 100, blockHash: H_BLOCK_1 };
     const seenUrls: string[] = [];
 
@@ -760,22 +989,120 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
 
     const client = new CvsClient({ baseUrl: "https://indexer.steer.finance", fetchFn: mockFetch });
 
+    // Filter forwarding on iterateOpenRequests
     const reqs = [];
-    for await (const r of client.iterateOpenRequests(H_VID, { pageLimit: 20 })) reqs.push(r);
+    for await (const r of client.iterateOpenRequests(H_VID, {
+      pageLimit: 20,
+      controller: "vk:" + "dd".repeat(28),
+      receiver: "addr_test1recv",
+      epochId: 7n,
+      kind: "deposit",
+      deliveryMode: "funded_claim",
+    })) {
+      reqs.push(r);
+    }
     assert.equal(reqs.length, 2);
     assert.equal(reqs[0]?.requestRef, REQ_REF_1);
     assert.equal(reqs[1]?.requestRef, REQ_REF_2);
+    for (const reqUrl of seenUrls.slice(0, 2).map((u) => new URL(u))) {
+      assert.equal(reqUrl.searchParams.get("status"), "open");
+      assert.equal(reqUrl.searchParams.get("controller"), "vk:" + "dd".repeat(28));
+      assert.equal(reqUrl.searchParams.get("receiver"), "addr_test1recv");
+      assert.equal(reqUrl.searchParams.get("epochId"), "7");
+      assert.equal(reqUrl.searchParams.get("kind"), "deposit");
+      assert.equal(reqUrl.searchParams.get("deliveryMode"), "funded_claim");
+    }
 
+    // Filter forwarding on iterateOpenClaims
     const claims = [];
-    for await (const c of client.iterateOpenClaims(H_VID, { pageLimit: 10 })) claims.push(c);
+    const beforeClaims = seenUrls.length;
+    for await (const c of client.iterateOpenClaims(H_VID, {
+      pageLimit: 10,
+      receiver: "addr_test1claim",
+      requestRef: REQ_REF_1,
+    })) {
+      claims.push(c);
+    }
     assert.equal(claims.length, 2);
     assert.equal(claims[0]?.claimRef, CLAIM_REF_1);
     assert.equal(claims[1]?.claimRef, CLAIM_REF_2);
+    for (const claimUrl of seenUrls.slice(beforeClaims).map((u) => new URL(u))) {
+      assert.equal(claimUrl.searchParams.get("status"), "unclaimed");
+      assert.equal(claimUrl.searchParams.get("receiver"), "addr_test1claim");
+      assert.equal(claimUrl.searchParams.get("requestRef"), REQ_REF_1);
+    }
 
     // maxPages cap stops after 1 page
     const capped = [];
     for await (const r of client.iterateOpenRequests(H_VID, { maxPages: 1 })) capped.push(r);
     assert.equal(capped.length, 1);
+
+    // nextCursor === undefined terminates cleanly after 1 fetch (no duplicate fetch!)
+    let undefinedCursorFetches = 0;
+    const undefinedCursorClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () => {
+        undefinedCursorFetches++;
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                claimRef: CLAIM_REF_1,
+                vaultId: H_VID,
+                requestRef: REQ_REF_1,
+                stateRef: REF_1,
+                status: "unclaimed",
+                assetPolicy: null,
+                assetName: null,
+                economicQuantity: "1000000",
+                receiver: "addr_test1...",
+                carriedLovelace: "2000000",
+                cip113EscrowUtxo: null,
+              },
+            ],
+            // nextCursor intentionally omitted (undefined)!
+            tip,
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    const singlePageClaims = [];
+    for await (const c of undefinedCursorClient.iterateOpenClaims(H_VID)) {
+      singlePageClaims.push(c);
+    }
+    assert.equal(singlePageClaims.length, 1);
+    assert.equal(
+      undefinedCursorFetches,
+      1,
+      "nextCursor === undefined must stop after 1 fetch without re-fetching page 1",
+    );
+
+    // Non-string nextCursor throws cleanly
+    const badCursorClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(JSON.stringify({ items: [], nextCursor: 123, tip }), { status: 200 }),
+    });
+    await assert.rejects(async () => {
+      for await (const _item of badCursorClient.iterateOpenRequests(H_VID)) {
+        // consume
+      }
+    }, /Invalid nextCursor/);
+
+    // Non-array items throws cleanly
+    const badItemsClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(JSON.stringify({ items: "not-an-array", nextCursor: null, tip }), {
+          status: 200,
+        }),
+    });
+    await assert.rejects(async () => {
+      for await (const _item of badItemsClient.iterateOpenClaims(H_VID)) {
+        // consume
+      }
+    }, /items must be an array/);
 
     // Cycle detection throws on repeated cursor
     const cycleClient = new CvsClient({
@@ -799,10 +1126,10 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     }, /cursor cycle detected/i);
   });
 
-  it("verifiedSyncQuote executes a single atomic /read across Deposit, Mint, Withdraw, and Redeem", async () => {
+  it("verifiedSyncQuote executes a single atomic /read across Deposit, Mint, Withdraw, and Redeem with narrowed SyncQuoteItem & assets check", async () => {
     const basis = makeBasis();
-    const snapshot = makeDirectSnapshot();
-    const nav = makeDirectNav(basis, snapshot.idleAssets);
+    const snapshot = makeDirectSnapshot({ basis });
+    const nav = makeDirectNav(basis, snapshot.state.idleAssets);
     const urls: string[] = [];
 
     const mockFetch: typeof fetch = async (input, init) => {
@@ -814,7 +1141,15 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       assert.deepEqual(body.include, ["snapshot", "nav"]);
       assert.equal(body.quotes?.length, 1);
       const qReq = body.quotes![0]!;
-      const resp = buildHonestReadResponse(qReq.op, BigInt(qReq.amount), snapshot, nav, basis);
+      const resp = buildHonestReadResponse(
+        qReq.op,
+        BigInt(qReq.amount),
+        snapshot,
+        nav,
+        basis,
+        1_765_000_000_000,
+        { includeAssetsField: true },
+      );
       return new Response(JSON.stringify(resp), { status: 200 });
     };
 
@@ -832,11 +1167,42 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       const res = await client.verifiedSyncQuote(H_VID, op, amount);
       assert.equal(urls.length - before, 1, "verifiedSyncQuote must make exactly 1 HTTP request");
       assert.ok(urls[urls.length - 1]!.endsWith(`/v1/vaults/${H_VID}/read`));
-      assert.equal(BigInt(res.quote.gross!), res.local.gross);
-      assert.equal(BigInt(res.quote.fee!), res.local.fee);
-      assert.equal(BigInt(res.quote.net!), res.local.net);
-      assert.equal(BigInt(res.quote.shares!), res.local.shares);
+      // Narrowed SyncQuoteItem has required gross/fee/net/shares without `!`
+      const quote: SyncQuoteItem = res.quote;
+      assert.equal(BigInt(quote.gross), res.local.gross);
+      assert.equal(BigInt(quote.fee), res.local.fee);
+      assert.equal(BigInt(quote.net), res.local.net);
+      assert.equal(BigInt(quote.shares), res.local.shares);
+      const isEntry = op === "previewDeposit" || op === "previewMint";
+      assert.equal(BigInt(quote.assets!), isEntry ? res.local.gross : res.local.net);
     }
+
+    // Rejects mismatched serverQuote.assets
+    const badAssetsClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () => {
+        const resp = buildHonestReadResponse(
+          "previewDeposit",
+          10_000_000n,
+          snapshot,
+          nav,
+          basis,
+          1_765_000_000_000,
+          { includeAssetsField: true },
+        );
+        return new Response(
+          JSON.stringify({
+            ...resp,
+            quotes: [{ ...resp.quotes![0]!, assets: "9999999" }],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    await assert.rejects(
+      () => badAssetsClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n),
+      /assets/,
+    );
 
     // Rejects non-positive amount
     await assert.rejects(
@@ -845,31 +1211,33 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
   });
 
-  it("verifiedSyncQuote accrues management + HWM performance fees and rejects unaccrued/tampered server quotes", async () => {
+  it("verifiedSyncQuote accrues management + HWM performance fees and rejects unaccrued, asOfPosixMs-tampered, and null-fees-with-active-bps responses", async () => {
     const basis = makeBasis();
     const t0 = 1_765_000_000_000;
     const t1 = t0 + 86_400_000 * 30; // +30 days
-    // Vault grew from 100M/100M (HWM = 1.0) to 120M/100M (20% gain above HWM!)
     const snapshot = makeDirectSnapshot({
-      idleAssets: "120000000",
-      economicSupply: "100000000",
-      virtualAssets: "1",
-      virtualShares: "1",
-      entryBps: "50",
-      exitBps: "25",
-      managementBps: "200", // 2% annual
-      performanceBps: "1000", // 10% above HWM
-      fees: {
-        owedFees: "100000",
-        feeMgmtRem: "0",
-        lastFeeTimestamp: t0,
-        hwmNum: "100000001",
-        hwmDen: "100000001",
+      config: {
+        virtualAssets: "1",
+        virtualShares: "1",
+        entryBps: "50",
+        exitBps: "25",
+        managementBps: "200", // 2% annual
+        performanceBps: "1000", // 10% above HWM
+      },
+      state: {
+        idleAssets: "120000000",
+        economicSupply: "100000000",
+        fees: {
+          owedFees: "100000",
+          feeMgmtRem: "0",
+          lastFeeTimestamp: t0,
+          hwmNum: "100000001",
+          hwmDen: "100000001",
+        },
       },
     });
-    const nav = makeDirectNav(basis, snapshot.idleAssets);
+    const nav = makeDirectNav(basis, snapshot.state.idleAssets);
 
-    // Honest server that properly runs accrueFees at t1
     const honestClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
       fetchFn: async () =>
@@ -884,7 +1252,6 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     const verified = await honestClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, {
       asOfPosixMs: t1,
     });
-    // Confirm fees actually accrued (shares minted must exceed unaccrued calculation)
     const naiveQuote = quoteDeposit(
       120_000_000n - 100_000n,
       100_000_000n,
@@ -897,6 +1264,48 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       verified.local.shares > naiveQuote.shares,
       "accrued management + performance fees must lower holder equity and increase deposit shares",
     );
+
+    // Rejects server tampering with requested asOfPosixMs!
+    await assert.rejects(
+      () =>
+        honestClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, {
+          asOfPosixMs: t1 + 60_000,
+        }),
+      /asOfPosixMs mismatch/,
+    );
+
+    // Rejects state.fees === null when managementBps > 0 or performanceBps > 0!
+    for (const activeFeeCfg of [
+      { managementBps: "100", performanceBps: "0" },
+      { managementBps: "0", performanceBps: "500" },
+    ]) {
+      const nullFeesSnap = makeDirectSnapshot({
+        config: activeFeeCfg,
+        state: { fees: null },
+      });
+      const nullFeesNav = makeDirectNav(basis, nullFeesSnap.state.idleAssets);
+      const nullFeesClient = new CvsClient({
+        baseUrl: "https://indexer.steer.finance",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify(
+              buildHonestReadResponse(
+                "previewDeposit",
+                1_000_000n,
+                nullFeesSnap,
+                nullFeesNav,
+                basis,
+                t0,
+              ),
+            ),
+            { status: 200 },
+          ),
+      });
+      await assert.rejects(
+        () => nullFeesClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
+        /state\.fees cannot be null/,
+      );
+    }
 
     // Tampered server that omits accrual (uses naive quote) MUST be rejected!
     const naiveServerClient = new CvsClient({
@@ -935,10 +1344,10 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
 
     // 1. Solvent Closing(_, false): exit fee waived to 0 bps, entry blocked!
     const closingSnapshot = makeDirectSnapshot({
-      exitBps: "100", // 1% normal exit fee -> waived to 0!
-      health: { kind: "Closing", closeAfter: asOf + 100_000, insolvent: false },
+      config: { exitBps: "100" },
+      state: { health: { kind: "Closing", closeAfter: asOf + 100_000, insolvent: false } },
     });
-    const closingNav = makeDirectNav(basis, closingSnapshot.idleAssets);
+    const closingNav = makeDirectNav(basis, closingSnapshot.state.idleAssets);
 
     const closingClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
@@ -1010,7 +1419,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       { kind: "Insolvent" as const },
       { kind: "Closing" as const, closeAfter: asOf, insolvent: true },
     ]) {
-      const badSnap = makeDirectSnapshot({ health: badHealth });
+      const badSnap = makeDirectSnapshot({ state: { health: badHealth } });
       const badClient = new CvsClient({
         baseUrl: "https://indexer.steer.finance",
         fetchFn: async () =>
@@ -1020,7 +1429,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
               basis,
               asOfPosixMs: asOf,
               snapshot: badSnap,
-              nav: makeDirectNav(basis, badSnap.idleAssets),
+              nav: makeDirectNav(basis, badSnap.state.idleAssets),
               quotes: [
                 {
                   op: "previewRedeem",
@@ -1043,9 +1452,9 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
 
     // 3. Pause active vs auto-cleared at expiresAt
     const pausedSnap = makeDirectSnapshot({
-      pause: { flags: PAUSE_ENTRY | PAUSE_EXIT, expiresAt: asOf + 5_000 },
+      state: { pause: { flags: PAUSE_ENTRY | PAUSE_EXIT, expiresAt: asOf + 5_000 } },
     });
-    const pausedNav = makeDirectNav(basis, pausedSnap.idleAssets);
+    const pausedNav = makeDirectNav(basis, pausedSnap.state.idleAssets);
     const pauseActiveClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
       fetchFn: async () =>
@@ -1082,7 +1491,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     assert.ok(cleared.local.shares > 0n);
 
     // 4. Epoch != EpochOpen blocks sync quote
-    const epochSealedSnap = makeDirectSnapshot({ epoch: { phase: "EpochSealed" } });
+    const epochSealedSnap = makeDirectSnapshot({ state: { epoch: { phase: "EpochSealed" } } });
     const epochClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
       fetchFn: async () =>
@@ -1092,7 +1501,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
               "previewDeposit",
               1_000_000n,
               epochSealedSnap,
-              makeDirectNav(basis, epochSealedSnap.idleAssets),
+              makeDirectNav(basis, epochSealedSnap.state.idleAssets),
               basis,
               asOf,
             ),
@@ -1106,33 +1515,37 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
   });
 
-  it("verifiedSyncQuote verifies ManagedVault equity composition, staleness, nonce, liquidity, and circuit breaker", async () => {
+  it("verifiedSyncQuote verifies ManagedVault provenance (rejecting Mode 3 epoch_attested), staleness.ageMs <= maxValuationAgeMs, grossAssets, equity, liquidity, and circuit breaker", async () => {
     const basis = makeBasis({ strategyNonce: "7" });
     const asOf = 1_765_000_000_000;
-    // idle = 12M, deployed = 90M, liabilities = 2M => netEquity = 100M
-    // supply = 100M, anchor = 100M+1 / 100M+1 (1.0), maxNavDeviationBps = 500 (5%)
     const managedSnapshot = makeDirectSnapshot({
-      idleAssets: "12000000",
-      economicSupply: "100000000",
-      virtualAssets: "1",
-      virtualShares: "1",
-      accountingProfile: {
-        kind: "ManagedVault",
-        maxNavDeviationBps: "500",
+      vault: { accountingProfileKind: "managed_vault" },
+      config: {
+        virtualAssets: "1",
+        virtualShares: "1",
+        accountingProfile: {
+          kind: "ManagedVault",
+          maxValuationAgeMs: 300_000,
+          maxNavDeviationBps: "500",
+        },
       },
-      managed: {
-        strategyNonce: "7",
-        deployedValue: "90000000",
-        liabilities: "2000000",
-        navAnchorNum: "100000001",
-        navAnchorDen: "100000001",
-      },
-      fees: {
-        owedFees: "0",
-        feeMgmtRem: "0",
-        lastFeeTimestamp: asOf,
-        hwmNum: "100000001",
-        hwmDen: "100000001",
+      state: {
+        idleAssets: "12000000",
+        economicSupply: "100000000",
+        managed: {
+          strategyNonce: "7",
+          deployedValue: "90000000",
+          liabilities: "2000000",
+          navAnchorNum: "100000001",
+          navAnchorDen: "100000001",
+        },
+        fees: {
+          owedFees: "0",
+          feeMgmtRem: "0",
+          lastFeeTimestamp: asOf,
+          hwmNum: "100000001",
+          hwmDen: "100000001",
+        },
       },
     });
     const managedNav: VaultNavReportDto = {
@@ -1146,50 +1559,86 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
         idleAssets: "12000000",
         deployedValue: "90000000",
         liabilities: "2000000",
+        grossAssets: "102000000",
         netEquity: "100000000",
       },
       positions: [],
     };
 
-    // 1. Valid ManagedVault sync deposit passes
-    const honestManagedClient = new CvsClient({
-      baseUrl: "https://indexer.steer.finance",
-      fetchFn: async (_input, init) => {
-        const body = JSON.parse(String(init?.body)) as {
-          quotes: Array<{ op: SyncPreviewOp; amount: string }>;
-        };
-        const qReq = body.quotes[0]!;
-        return new Response(
-          JSON.stringify(
-            buildHonestReadResponse(
-              qReq.op,
-              BigInt(qReq.amount),
-              managedSnapshot,
-              managedNav,
-              basis,
-              asOf,
+    // 1. Valid ManagedVault sync deposit passes for both pull_oracle and onchain_valuation
+    for (const validProv of ["pull_oracle", "onchain_valuation"] as const) {
+      const navWithProv: VaultNavReportDto = { ...managedNav, provenance: validProv };
+      const honestManagedClient = new CvsClient({
+        baseUrl: "https://indexer.steer.finance",
+        fetchFn: async (_input, init) => {
+          const body = JSON.parse(String(init?.body)) as {
+            quotes: Array<{ op: SyncPreviewOp; amount: string }>;
+          };
+          const qReq = body.quotes[0]!;
+          return new Response(
+            JSON.stringify(
+              buildHonestReadResponse(
+                qReq.op,
+                BigInt(qReq.amount),
+                managedSnapshot,
+                navWithProv,
+                basis,
+                asOf,
+              ),
             ),
-          ),
-          { status: 200 },
+            { status: 200 },
+          );
+        },
+      });
+      const okDep = await honestManagedClient.verifiedSyncQuote(H_VID, "previewDeposit", 5_000_000n);
+      assert.ok(okDep.local.shares > 0n);
+
+      // Withdraw exceeding idleAssets (12M) fails post-op liquidity check even though netEquity is 100M!
+      if (validProv === "pull_oracle") {
+        await assert.rejects(
+          () => honestManagedClient.verifiedSyncQuote(H_VID, "previewWithdraw", 15_000_000n),
+          /insufficient liquidity/i,
         );
-      },
-    });
-    const okDep = await honestManagedClient.verifiedSyncQuote(H_VID, "previewDeposit", 5_000_000n);
-    assert.ok(okDep.local.shares > 0n);
+      }
+    }
 
-    // 2. Withdraw exceeding idleAssets (12M) fails post-op liquidity check even though netEquity is 100M!
-    await assert.rejects(
-      () => honestManagedClient.verifiedSyncQuote(H_VID, "previewWithdraw", 15_000_000n),
-      /insufficient liquidity/i,
-    );
+    // 2. Mode 3 "epoch_attested" and "direct" / unknown provenance MUST be rejected for ManagedVault sync quotes!
+    for (const rejectedProv of ["epoch_attested", "direct", "onchain"] as const) {
+      const badProvNav = {
+        ...managedNav,
+        provenance: rejectedProv as VaultNavReportDto["provenance"],
+      };
+      const badProvClient = new CvsClient({
+        baseUrl: "https://indexer.steer.finance",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify(
+              buildHonestReadResponse(
+                "previewDeposit",
+                1_000_000n,
+                managedSnapshot,
+                badProvNav,
+                basis,
+                asOf,
+              ),
+            ),
+            { status: 200 },
+          ),
+      });
+      await assert.rejects(
+        () => badProvClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
+        /requires "onchain_valuation" or "pull_oracle" provenance/,
+      );
+    }
 
-    // 3. Circuit breaker breach (deployed jumps to 120M => netEquity 130M, +30% > 5% maxNavDeviationBps)
+    // 3. Circuit breaker breach
     const breachedNav: VaultNavReportDto = {
       ...managedNav,
       totals: {
         idleAssets: "12000000",
         deployedValue: "120000000",
         liabilities: "2000000",
+        grossAssets: "132000000",
         netEquity: "130000000",
       },
     };
@@ -1215,7 +1664,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       /circuit breaker/i,
     );
 
-    // 4. Stale NAV rejected
+    // 4. Stale NAV rejected (both isStale: true AND isStale: false with ageMs > maxValuationAgeMs!)
     const staleNav: VaultNavReportDto = {
       ...managedNav,
       staleness: { ageMs: 400_000, maxValuationAgeMs: 300_000, isStale: true },
@@ -1242,7 +1691,66 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       /NAV is stale/i,
     );
 
-    // 5. Inconsistent netEquity != idleAssets + deployedValue - liabilities rejected
+    const lyingAgeNav: VaultNavReportDto = {
+      ...managedNav,
+      staleness: { ageMs: 300_001, maxValuationAgeMs: 300_000, isStale: false },
+    };
+    const lyingAgeClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify(
+            buildHonestReadResponse(
+              "previewDeposit",
+              1_000_000n,
+              managedSnapshot,
+              lyingAgeNav,
+              basis,
+              asOf,
+            ),
+          ),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => lyingAgeClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
+      /ageMs .* exceeds maxValuationAgeMs/i,
+    );
+
+    // 5. Inconsistent grossAssets != idleAssets + deployedValue rejected
+    const badGrossNav: VaultNavReportDto = {
+      ...managedNav,
+      totals: {
+        idleAssets: "12000000",
+        deployedValue: "90000000",
+        liabilities: "2000000",
+        grossAssets: "102000001",
+        netEquity: "100000000",
+      },
+    };
+    const badGrossClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify(
+            buildHonestReadResponse(
+              "previewDeposit",
+              1_000_000n,
+              managedSnapshot,
+              badGrossNav,
+              basis,
+              asOf,
+            ),
+          ),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => badGrossClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
+      /grossAssets .* inconsistent/i,
+    );
+
+    // 6. Inconsistent netEquity != idleAssets + deployedValue - liabilities rejected
     const badMathNav: VaultNavReportDto = {
       ...managedNav,
       totals: {
@@ -1275,13 +1783,16 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
   });
 
-  it("verifiedSyncQuote enforces Impaired, closed status, executionModes, maxBacking, nav.basis match, and retry exhaustion", async () => {
+  it("verifiedSyncQuote enforces Impaired, closed status, executionModes 3..15, maxBacking, snapshot/config/nav basis consistency, and retry exhaustion", async () => {
     const basis = makeBasis();
     const asOf = 1_765_000_000_000;
 
     // 1. Impaired: exit allowed with normal exitBps, entry blocked
-    const impairedSnap = makeDirectSnapshot({ health: { kind: "Impaired" }, exitBps: "50" });
-    const impairedNav = makeDirectNav(basis, impairedSnap.idleAssets);
+    const impairedSnap = makeDirectSnapshot({
+      config: { exitBps: "50" },
+      state: { health: { kind: "Impaired" } },
+    });
+    const impairedNav = makeDirectNav(basis, impairedSnap.state.idleAssets);
     const impairedClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
       headers: new Headers({ Authorization: "Bearer tok" }),
@@ -1306,7 +1817,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
 
     // 2. Closed vault rejected
-    const closedSnap = makeDirectSnapshot({ status: "closed" });
+    const closedSnap = makeDirectSnapshot({ vault: { status: "closed" } });
     const closedBasis = makeBasis({ stateRef: null });
     const closedClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
@@ -1317,7 +1828,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
               "previewRedeem",
               1_000_000n,
               closedSnap,
-              makeDirectNav(closedBasis, closedSnap.idleAssets),
+              makeDirectNav(closedBasis, closedSnap.state.idleAssets),
               closedBasis,
               asOf,
             ),
@@ -1331,8 +1842,8 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
 
     // 3. maxBacking cap exceeded on entry
-    const cappedSnap = makeDirectSnapshot({ maxBacking: "55000000" });
-    const cappedNav = makeDirectNav(basis, cappedSnap.idleAssets);
+    const cappedSnap = makeDirectSnapshot({ config: { maxBacking: "55000000" } });
+    const cappedNav = makeDirectNav(basis, cappedSnap.state.idleAssets);
     const cappedClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
       fetchFn: async () =>
@@ -1355,8 +1866,8 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       /exceeds maxBacking/,
     );
 
-    // 4. Disabled sync execution mode bit rejected
-    const asyncOnlySnap = makeDirectSnapshot({ executionModes: 4 | 8 });
+    // 4. Disabled sync execution mode bit & out-of-range executionModes (< 3 or > 15) rejected
+    const asyncOnlySnap = makeDirectSnapshot({ config: { executionModes: 4 | 8 } });
     const asyncOnlyClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
       fetchFn: async () =>
@@ -1366,7 +1877,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
               "previewDeposit",
               1_000_000n,
               asyncOnlySnap,
-              makeDirectNav(basis, asyncOnlySnap.idleAssets),
+              makeDirectNav(basis, asyncOnlySnap.state.idleAssets),
               basis,
               asOf,
             ),
@@ -1379,10 +1890,35 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       /Sync entry mode disabled/,
     );
 
-    // 5. Torn nav.basis rejected
+    for (const badModes of [0, 1, 2, 16]) {
+      const badModeSnap = makeDirectSnapshot({ config: { executionModes: badModes } });
+      const badModeClient = new CvsClient({
+        baseUrl: "https://indexer.steer.finance",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify(
+              buildHonestReadResponse(
+                "previewDeposit",
+                1_000_000n,
+                badModeSnap,
+                makeDirectNav(basis, badModeSnap.state.idleAssets),
+                basis,
+                asOf,
+              ),
+            ),
+            { status: 200 },
+          ),
+      });
+      await assert.rejects(
+        () => badModeClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
+        /Invalid snapshot config\.executionModes/,
+      );
+    }
+
+    // 5. Torn nav.basis, snapshot.basis, and config.configVersion rejected
     const otherBasis = makeBasis({ sequence: "43" });
     const snap = makeDirectSnapshot();
-    const tornClient = new CvsClient({
+    const tornNavClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
       fetchFn: async () =>
         new Response(
@@ -1391,7 +1927,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
               "previewDeposit",
               1_000_000n,
               snap,
-              makeDirectNav(otherBasis, snap.idleAssets),
+              makeDirectNav(otherBasis, snap.state.idleAssets),
               basis,
               asOf,
             ),
@@ -1400,11 +1936,78 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
         ),
     });
     await assert.rejects(
-      () => tornClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
+      () => tornNavClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
       /NAV report basis does not match/,
     );
 
-    // 6. Exhausting maxBasisRetries rethrows CvsBasisMismatchError
+    const tornSnapBasis = makeDirectSnapshot({ basis: otherBasis });
+    const tornSnapBasisClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify(
+            buildHonestReadResponse(
+              "previewDeposit",
+              1_000_000n,
+              tornSnapBasis,
+              makeDirectNav(basis, tornSnapBasis.state.idleAssets),
+              basis,
+              asOf,
+            ),
+          ),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => tornSnapBasisClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
+      /Snapshot basis does not match/,
+    );
+
+    const mismatchedCfgVerSnap = makeDirectSnapshot({ config: { configVersion: 2 } });
+    const mismatchedCfgVerClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify(
+            buildHonestReadResponse(
+              "previewDeposit",
+              1_000_000n,
+              mismatchedCfgVerSnap,
+              makeDirectNav(basis, mismatchedCfgVerSnap.state.idleAssets),
+              basis,
+              asOf,
+            ),
+          ),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => mismatchedCfgVerClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
+      /config\.configVersion .* does not match basis\.configVersion/,
+    );
+
+    // 6. Malformed nested snapshot safely rejected (no TypeError crash)
+    const malformedSnapClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            vaultId: H_VID,
+            basis,
+            asOfPosixMs: asOf,
+            snapshot: { vault: null, config: null, state: null },
+            nav: makeDirectNav(basis, "50000000"),
+            quotes: [{ op: "previewDeposit", amount: "1000000" }],
+          }),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => malformedSnapClient.verifiedSyncQuote(H_VID, "previewDeposit", 1_000_000n),
+      /missing required nested vault, config, or state/,
+    );
+
+    // 7. Exhausting maxBasisRetries rethrows CvsBasisMismatchError
     let attempts = 0;
     const alwaysStaleClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",

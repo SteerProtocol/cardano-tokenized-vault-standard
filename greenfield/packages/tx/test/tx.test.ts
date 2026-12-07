@@ -5,12 +5,14 @@ import {
   CIP67_FT_PREFIX_HEX,
   CVS_MAGIC_HEX,
   CVS_WIRE_VERSION,
+  UQTY_MAX,
   PAUSE_ENTRY,
   PAUSE_EXIT,
   TOKEN_CONFIG_HEX,
   TOKEN_REGISTRY_HEX,
   TOKEN_STATE_HEX,
   bytesToHex,
+  encodePlutusDataHex,
   pdConstr,
   pdInt,
   utf8ToBytes,
@@ -40,6 +42,7 @@ import {
 import {
   CARDANO_SLOT_CONFIGS,
   InMemoryMockTxAdapter,
+  applyRoleAuthWitness,
   assetKey,
   buildCancelUpdateTx,
   buildCollectFeesTx,
@@ -61,11 +64,13 @@ import {
   buildTopUpReserveTx,
   buildUpdateMetadataTx,
   buildUpdateRegistryTx,
+  claimEscrowAddress,
   companionCustodyAddress,
   createMockEd25519Keypair,
   cvsPresets,
   expectedStateAddress,
   mkValue,
+  plGlobalTransferRedeemer,
   posixMsToSlot,
   refNftNameOf,
   requestEscrowAddress,
@@ -76,7 +81,13 @@ import {
   validatePresetConfig,
   verifySignedWitnessBinding,
   verifyWalletEffects,
+  type CollectFeesParams,
+  type DeliverClaimsParams,
+  type FinalizeCloseParams,
+  type InsolventWipeoutRedeemParams,
+  type ProposeUpdateParams,
   type RoleAuthWitness,
+  type SetHealthParams,
   type Utxo,
 } from "@cvs/tx";
 
@@ -1641,5 +1652,887 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
         }),
       /Policy collision: underlying\.policy must differ from factoryPolicy/,
     );
+  });
+
+  it("[H1] shared-plBase CIP-113 Deposit & Wipeout(0) do NOT leak cross-asset proofs, transferValidator, or refs", () => {
+    const H_U_XFER = "e1".repeat(28);
+    const H_S_XFER = "e2".repeat(28);
+    const REF_U_REG = { transactionId: "a1".repeat(32), outputIndex: 0 };
+    const REF_U_TV = { transactionId: "a2".repeat(32), outputIndex: 0 };
+    const REF_S_REG = { transactionId: "b1".repeat(32), outputIndex: 0 };
+    const REF_S_TV = { transactionId: "b2".repeat(32), outputIndex: 0 };
+    const REF_PLB = { transactionId: "c0".repeat(32), outputIndex: 0 };
+    const REF_PLG = { transactionId: "c1".repeat(32), outputIndex: 0 };
+    const REF_PP = { transactionId: "c2".repeat(32), outputIndex: 0 };
+
+    const preset = cvsPresets.syncVault({
+      networkDomain: H_DOMAIN,
+      underlying: { kind: "NativeAsset", policy: H_USDM, name: USDM_NAME_HEX },
+      underlyingCip113: CIP113_REF,
+      shareLabel: "svUSDM",
+      cip113Shares: {
+        sharePolicy: H_SHARE_POL,
+        protocol: CIP113_REF, // SAME global plBase as underlying!
+        issuanceLogic: H_ISSUE,
+        transferValidator: H_S_XFER,
+      },
+      modules: MODS,
+      admin: { kind: "Key", vkh: VKH_ADMIN },
+      feeRecipient: PLB_FEE_ADDR,
+    });
+    const cfg: ConfigDatum = {
+      magic: CVS_MAGIC_HEX,
+      wireVersion: CVS_WIRE_VERSION,
+      vaultId: H_VID,
+      factoryPolicy: null,
+      seed: { transactionId: "01".repeat(32), outputIndex: 0 },
+      configVersion: 1n,
+      terms: preset.terms,
+      modules: preset.modules,
+      governance: preset.governance,
+      pendingUpdate: null,
+      storageLovelace: 2_000_000n,
+    };
+    const stateAddr = expectedStateAddress(cfg);
+    const st0: StateDatum = {
+      magic: CVS_MAGIC_HEX,
+      wireVersion: CVS_WIRE_VERSION,
+      vaultId: H_VID,
+      configVersion: 1n,
+      sequence: 0n,
+      idleAssets: 0n,
+      economicSupply: 0n,
+      storageLovelace: 2_000_000n,
+      health: { kind: "Healthy" },
+      pause: null,
+      fees: null,
+      managed: null,
+      epoch: null,
+    };
+    const stateUtxo = mkUtxo(
+      "02",
+      0,
+      stateAddr,
+      mkValue(2_000_000n, { [assetKey(H_VID, TOKEN_STATE_HEX)]: 1n }),
+      encodeStateDatum(st0),
+    );
+    const custUtxo = mkUtxo("03", 0, companionCustodyAddress(H_PLB, H_VID), mkValue(2_000_000n));
+    const userUsdmIn = mkUtxo("04", 0, PLB_USER_ADDR, mkValue(5_000_000n, { [USDM_KEY]: 1_000_000n }));
+
+    const bothCtx = {
+      underlying: {
+        transferValidator: H_U_XFER,
+        tokenProofs: [{ kind: "TokenExists" as const, nodeIdx: 1 }],
+        plBaseRef: REF_PLB,
+        plGlobalRef: REF_PLG,
+        protocolParamsRef: REF_PP,
+        registryNodeRef: REF_U_REG,
+        transferValidatorRef: REF_U_TV,
+      },
+      share: {
+        transferValidator: H_S_XFER,
+        tokenProofs: [{ kind: "TokenExists" as const, nodeIdx: 9 }],
+        plGlobalRedeemer: pdConstr(0, [pdInt(999)]), // Must NOT leak on Deposit!
+        plBaseRef: REF_PLB,
+        plGlobalRef: REF_PLG,
+        protocolParamsRef: REF_PP,
+        registryNodeRef: REF_S_REG,
+        transferValidatorRef: REF_S_TV,
+      },
+    };
+
+    // 1. Deposit spends ONLY USDM PLB inputs (shares are minted, never spent)
+    const depPlan = buildSyncTx({
+      config: cfg,
+      configRef: { transactionId: "05".repeat(32), outputIndex: 0 },
+      stateUtxo,
+      state: st0,
+      op: { kind: "Deposit", grossAssets: 1_000_000n, minShares: 1n },
+      receiver: PLB_USER_ADDR,
+      userInputs: [userUsdmIn],
+      companionCustodyInputs: [custUtxo],
+      cip113: bothCtx,
+    });
+    assert.ok(depPlan.withdrawals.some((w) => w.credential.hash === H_U_XFER));
+    assert.ok(!depPlan.withdrawals.some((w) => w.credential.hash === H_S_XFER));
+    const depPlg = depPlan.withdrawals.find((w) => w.credential.hash === H_PLG);
+    assert.ok(depPlg && depPlg.redeemer !== null);
+    // Exact underlying proof only — share proof (nodeIdx 9) and share custom plGlobalRedeemer did NOT leak!
+    assert.equal(
+      encodePlutusDataHex(depPlg.redeemer),
+      encodePlutusDataHex(plGlobalTransferRedeemer([{ kind: "TokenExists", nodeIdx: 1 }])),
+    );
+    assert.ok(depPlan.referenceInputs.some((r) => r.transactionId === REF_U_REG.transactionId));
+    assert.ok(depPlan.referenceInputs.some((r) => r.transactionId === REF_U_TV.transactionId));
+    assert.ok(!depPlan.referenceInputs.some((r) => r.transactionId === REF_S_TV.transactionId));
+
+    // 2. Wipeout(0) spends ONLY share PLB inputs (assetsOut === 0n, NO underlying spent!)
+    const stInsolvZero: StateDatum = {
+      ...st0,
+      idleAssets: 0n,
+      economicSupply: 1_000n,
+      health: { kind: "Insolvent" },
+    };
+    const userSharesIn = mkUtxo(
+      "08",
+      0,
+      PLB_USER_ADDR,
+      mkValue(2_000_000n, { [SV_USDM_SHARE_KEY]: 1_000n }),
+    );
+    const wipeZeroPlan = buildInsolventWipeoutRedeemTx({
+      config: cfg,
+      configRef: { transactionId: "05".repeat(32), outputIndex: 0 },
+      stateUtxo: mkUtxo(
+        "02",
+        0,
+        stateAddr,
+        mkValue(2_000_000n, { [assetKey(H_VID, TOKEN_STATE_HEX)]: 1n }),
+        encodeStateDatum(stInsolvZero),
+      ),
+      state: stInsolvZero,
+      exactShares: 1_000n,
+      userInputs: [userSharesIn],
+      cip113: {
+        underlying: {
+          ...bothCtx.underlying,
+          plGlobalRedeemer: pdConstr(0, [pdInt(777)]), // Must NOT leak on Wipeout(0)!
+        },
+        share: {
+          transferValidator: H_S_XFER,
+          tokenProofs: [{ kind: "TokenExists" as const, nodeIdx: 9 }],
+          plBaseRef: REF_PLB,
+          plGlobalRef: REF_PLG,
+          protocolParamsRef: REF_PP,
+          registryNodeRef: REF_S_REG,
+          transferValidatorRef: REF_S_TV,
+        },
+      },
+    });
+    assert.ok(wipeZeroPlan.withdrawals.some((w) => w.credential.hash === H_S_XFER));
+    assert.ok(!wipeZeroPlan.withdrawals.some((w) => w.credential.hash === H_U_XFER));
+    assert.ok(!wipeZeroPlan.withdrawals.some((w) => w.credential.hash === H_VID));
+    const wipePlg = wipeZeroPlan.withdrawals.find((w) => w.credential.hash === H_PLG);
+    assert.ok(wipePlg && wipePlg.redeemer !== null);
+    assert.equal(
+      encodePlutusDataHex(wipePlg.redeemer),
+      encodePlutusDataHex(plGlobalTransferRedeemer([{ kind: "TokenExists", nodeIdx: 9 }])),
+    );
+    assert.ok(!wipeZeroPlan.referenceInputs.some((r) => r.transactionId === REF_U_REG.transactionId));
+    assert.ok(!wipeZeroPlan.referenceInputs.some((r) => r.transactionId === REF_U_TV.transactionId));
+    assert.ok(wipeZeroPlan.referenceInputs.some((r) => r.transactionId === REF_S_REG.transactionId));
+    assert.ok(wipeZeroPlan.referenceInputs.some((r) => r.transactionId === REF_S_TV.transactionId));
+  });
+
+  it("[H2] fails closed when cip113Protocol is missing on escrow spends & forwards cip113Asset / cip113 context cleanly", () => {
+    const H_TV = "e3".repeat(28);
+    const REF_TV = { transactionId: "f1".repeat(32), outputIndex: 0 };
+    const reqUtxo = mkUtxo(
+      "10",
+      0,
+      { paymentCredential: { type: "Script", hash: MODS.requestGuard }, stakeCredential: null },
+      mkValue(3_000_000n),
+    );
+    const reqEscUtxo = mkUtxo(
+      "10",
+      1,
+      requestEscrowAddress(H_PLB, MODS.requestGuard),
+      mkValue(2_000_000n, { [USDM_KEY]: 5_000_000n }),
+    );
+    const claimUtxo = mkUtxo(
+      "30",
+      1,
+      { paymentCredential: { type: "Script", hash: MODS.claimScript! }, stakeCredential: null },
+      mkValue(2_000_000n),
+    );
+    const claimEscUtxo = mkUtxo(
+      "30",
+      2,
+      claimEscrowAddress(H_PLB, MODS.claimScript!),
+      mkValue(2_000_000n, { [SV_USDM_SHARE_KEY]: 500n }),
+    );
+
+    // 1. RecoverRequest fails closed when pairedEscrowUtxo lacks cip113Protocol
+    assert.throws(
+      () =>
+        buildRecoverRequestTx({
+          requestGuardHash: MODS.requestGuard,
+          requestUtxo: reqUtxo,
+          pairedEscrowUtxo: reqEscUtxo,
+          refundAddress: PLB_USER_ADDR,
+          mode: "Cancel",
+          controllerSigner: VKH_USER,
+        }),
+      /requires cip113Protocol/,
+    );
+    // Also fails closed if cip113Protocol.programmableLogicBase does NOT match pairedEscrowUtxo!
+    assert.throws(
+      () =>
+        buildRecoverRequestTx({
+          requestGuardHash: MODS.requestGuard,
+          requestUtxo: reqUtxo,
+          pairedEscrowUtxo: reqEscUtxo,
+          refundAddress: PLB_USER_ADDR,
+          mode: "Cancel",
+          controllerSigner: VKH_USER,
+          cip113Protocol: { ...CIP113_REF, programmableLogicBase: "99".repeat(28) },
+        }),
+      /Missing Cip113ProtocolRef/,
+    );
+
+    // 2. RecoverRequestEscrow fails closed when cip113Protocol is missing
+    assert.throws(
+      () =>
+        buildRecoverRequestEscrowTx({
+          requestGuardHash: MODS.requestGuard,
+          items: [{ escrowUtxo: reqEscUtxo, refundAddress: PLB_USER_ADDR }],
+          controllerSigners: [VKH_USER],
+        }),
+      /Missing Cip113ProtocolRef/,
+    );
+
+    // RecoverRequestEscrow forwards cip113Asset AND cip113.underlying cleanly when cip113Protocol supplied
+    const recAssetPlan = buildRecoverRequestEscrowTx({
+      requestGuardHash: MODS.requestGuard,
+      items: [{ escrowUtxo: reqEscUtxo, refundAddress: PLB_USER_ADDR }],
+      controllerSigners: [VKH_USER],
+      cip113Protocol: CIP113_REF,
+      cip113Asset: {
+        transferValidator: H_TV,
+        tokenProofs: [{ kind: "TokenExists", nodeIdx: 4 }],
+        transferValidatorRef: REF_TV,
+      },
+    });
+    assert.ok(recAssetPlan.withdrawals.some((w) => w.credential.hash === H_TV));
+    assert.ok(recAssetPlan.referenceInputs.some((r) => r.transactionId === REF_TV.transactionId));
+    const recPlg = recAssetPlan.withdrawals.find((w) => w.credential.hash === H_PLG);
+    assert.equal(
+      encodePlutusDataHex(recPlg!.redeemer!),
+      encodePlutusDataHex(plGlobalTransferRedeemer([{ kind: "TokenExists", nodeIdx: 4 }])),
+    );
+
+    const recTxCtxPlan = buildRecoverRequestEscrowTx({
+      requestGuardHash: MODS.requestGuard,
+      items: [{ escrowUtxo: reqEscUtxo, refundAddress: PLB_USER_ADDR }],
+      controllerSigners: [VKH_USER],
+      cip113Protocol: CIP113_REF,
+      cip113: {
+        underlying: {
+          transferValidator: H_TV,
+          tokenProofs: [{ kind: "TokenExists", nodeIdx: 7 }],
+          transferValidatorRef: REF_TV,
+        },
+      },
+    });
+    assert.ok(recTxCtxPlan.withdrawals.some((w) => w.credential.hash === H_TV));
+    assert.equal(
+      encodePlutusDataHex(recTxCtxPlan.withdrawals.find((w) => w.credential.hash === H_PLG)!.redeemer!),
+      encodePlutusDataHex(plGlobalTransferRedeemer([{ kind: "TokenExists", nodeIdx: 7 }])),
+    );
+
+    // 3. DeliverClaims fails closed when pairedEscrowUtxo lacks cip113Protocol & forwards cip113 context cleanly
+    assert.throws(
+      () =>
+        buildDeliverClaimsTx({
+          claimScriptHash: MODS.claimScript!,
+          items: [{ claimUtxo, pairedEscrowUtxo: claimEscUtxo, receiver: PLB_USER_ADDR }],
+        }),
+      /requires cip113Protocol/,
+    );
+    const delivParams: DeliverClaimsParams = {
+      claimScriptHash: MODS.claimScript!,
+      items: [{ claimUtxo, pairedEscrowUtxo: claimEscUtxo, receiver: PLB_USER_ADDR }],
+      cip113Protocol: CIP113_REF,
+      cip113: {
+        share: {
+          transferValidator: H_TV,
+          tokenProofs: [{ kind: "TokenExists", nodeIdx: 5 }],
+          transferValidatorRef: REF_TV,
+        },
+      },
+    };
+    const delivPlan = buildDeliverClaimsTx(delivParams);
+    assert.ok(delivPlan.withdrawals.some((w) => w.credential.hash === H_TV));
+    assert.ok(delivPlan.referenceInputs.some((r) => r.transactionId === REF_TV.transactionId));
+    assert.equal(
+      encodePlutusDataHex(delivPlan.withdrawals.find((w) => w.credential.hash === H_PLG)!.redeemer!),
+      encodePlutusDataHex(plGlobalTransferRedeemer([{ kind: "TokenExists", nodeIdx: 5 }])),
+    );
+  });
+
+  it("[H3] rejects duplicate escrowUtxo, deduplicates identical CapabilityNft, rejects colliding/mismatched CapabilityNft", () => {
+    const reqEscUtxo = mkUtxo(
+      "10",
+      1,
+      requestEscrowAddress(H_PLB, MODS.requestGuard),
+      mkValue(2_000_000n, { [USDM_KEY]: 5_000_000n }),
+    );
+    // 1. Duplicate escrowUtxo in RecoverRequestEscrow
+    assert.throws(
+      () =>
+        buildRecoverRequestEscrowTx({
+          requestGuardHash: MODS.requestGuard,
+          items: [
+            { escrowUtxo: reqEscUtxo, refundAddress: PLB_USER_ADDR, cip113Protocol: CIP113_REF },
+            { escrowUtxo: reqEscUtxo, refundAddress: PLB_USER_ADDR, cip113Protocol: CIP113_REF },
+          ],
+          controllerSigners: [VKH_USER],
+        }),
+      /Duplicate escrowUtxo/,
+    );
+
+    const capNftKey = assetKey(H_CAP_NFT_POL, H_CAP_NFT_NAME);
+    const vkNftUtxo = mkUtxo("88", 0, VK_ADMIN_ADDR, mkValue(2_000_000n, { [capNftKey]: 1n }));
+    const scriptNftUtxo = mkUtxo(
+      "89",
+      0,
+      { paymentCredential: { type: "Script", hash: H_ROLE_SCRIPT }, stakeCredential: null },
+      mkValue(2_000_000n, { [capNftKey]: 1n }),
+    );
+    const plbNftUtxo = mkUtxo("8a", 0, PLB_ADMIN_ADDR, mkValue(2_000_000n, { [capNftKey]: 1n }));
+
+    // 2. Identical CapabilityNft repeated -> single input + single return output (no duplicate!)
+    const target1 = {
+      inputs: [] as Utxo[],
+      outputs: [] as any[],
+      withdrawals: [] as any[],
+      spendRedeemers: [] as any[],
+      requiredSigners: [] as string[],
+      refInputs: [] as any[],
+    };
+    const capW: RoleAuthWitness = { kind: "CapabilityNft", nftUtxo: vkNftUtxo, returnAddress: VK_ADMIN_ADDR };
+    applyRoleAuthWitness(target1, [capW, capW]);
+    assert.equal(target1.inputs.length, 1);
+    assert.equal(target1.outputs.length, 1);
+
+    // 3. Conflicting duplicate CapabilityNft witness (different returnAddress) -> throws!
+    const targetConflict = {
+      inputs: [] as Utxo[],
+      outputs: [] as any[],
+      withdrawals: [] as any[],
+      spendRedeemers: [] as any[],
+      requiredSigners: [] as string[],
+      refInputs: [] as any[],
+    };
+    assert.throws(
+      () =>
+        applyRoleAuthWitness(targetConflict, [
+          { kind: "CapabilityNft", nftUtxo: vkNftUtxo, returnAddress: VK_ADMIN_ADDR },
+          { kind: "CapabilityNft", nftUtxo: vkNftUtxo, returnAddress: VK_USER_ADDR },
+        ]),
+      /Conflicting duplicate CapabilityNft/,
+    );
+
+    // 4. CapabilityNft colliding with existing non-auth input -> throws!
+    const targetCollision = {
+      inputs: [vkNftUtxo],
+      outputs: [] as any[],
+      withdrawals: [] as any[],
+      spendRedeemers: [] as any[],
+      requiredSigners: [] as string[],
+      refInputs: [] as any[],
+    };
+    assert.throws(() => applyRoleAuthWitness(targetCollision, capW), /collides with an existing non-auth/);
+
+    // 5. VerificationKey-locked CapabilityNft with spendRedeemer -> throws!
+    assert.throws(
+      () =>
+        applyRoleAuthWitness(
+          { inputs: [], outputs: [], withdrawals: [], spendRedeemers: [], requiredSigners: [], refInputs: [] },
+          { kind: "CapabilityNft", nftUtxo: vkNftUtxo, spendRedeemer: pdConstr(0, []) },
+        ),
+      /VerificationKey payment credential and must not specify spendRedeemer/,
+    );
+
+    // 6. Script-locked CapabilityNft without spendRedeemer (and not PLB) -> throws!
+    assert.throws(
+      () =>
+        applyRoleAuthWitness(
+          { inputs: [], outputs: [], withdrawals: [], spendRedeemers: [], requiredSigners: [], refInputs: [] },
+          { kind: "CapabilityNft", nftUtxo: scriptNftUtxo },
+        ),
+      /Script-locked CapabilityNft.*requires spendRedeemer/,
+    );
+
+    // 7. PLB-locked CapabilityNft without spendRedeemer permitted ONLY when plbScriptHashes explicitly covers it
+    const targetPlb = {
+      inputs: [] as Utxo[],
+      outputs: [] as any[],
+      withdrawals: [] as any[],
+      spendRedeemers: [] as any[],
+      requiredSigners: [] as string[],
+      refInputs: [] as any[],
+      plbScriptHashes: [H_PLB],
+    };
+    applyRoleAuthWitness(targetPlb, { kind: "CapabilityNft", nftUtxo: plbNftUtxo });
+    assert.equal(targetPlb.inputs.length, 1);
+    assert.equal(targetPlb.outputs.length, 1);
+  });
+
+  it("[H4/H5] rejects registerIssuanceLogic+atomicRegistryInsert, supports metadataLovelace & addedLovelace, validates init metadata", () => {
+    const cip113Preset = cvsPresets.syncVault({
+      networkDomain: H_DOMAIN,
+      underlying: { kind: "NativeAsset", policy: H_USDM, name: USDM_NAME_HEX },
+      underlyingCip113: CIP113_REF,
+      shareLabel: "svUSDM",
+      cip113Shares: {
+        sharePolicy: H_SHARE_POL,
+        protocol: CIP113_REF,
+        issuanceLogic: H_ISSUE,
+        transferValidator: H_XFER,
+      },
+      modules: MODS,
+      admin: { kind: "Key", vkh: VKH_ADMIN },
+      feeRecipient: PLB_FEE_ADDR,
+    });
+    const seedUtxo = mkUtxo("01", 0, VK_ADMIN_ADDR, mkValue(15_000_000n));
+
+    // H4: registerIssuanceLogic + atomicRegistryInsert in the same tx MUST throw
+    assert.throws(
+      () =>
+        buildInitializeVaultTx({
+          vaultId: H_VID,
+          seedUtxo,
+          terms: cip113Preset.terms,
+          modules: cip113Preset.modules,
+          governance: cip113Preset.governance,
+          registerIssuanceLogic: true,
+          atomicRegistryInsert: true,
+        }),
+      /StakeKeyNotRegistered/,
+    );
+
+    // Independently, each succeeds cleanly
+    const regOnly = buildInitializeVaultTx({
+      vaultId: H_VID,
+      seedUtxo,
+      terms: cip113Preset.terms,
+      modules: cip113Preset.modules,
+      governance: cip113Preset.governance,
+      registerIssuanceLogic: true,
+    });
+    assert.ok(regOnly.certificates.some((c) => c.credential.hash === H_ISSUE));
+    const atomicOnly = buildInitializeVaultTx({
+      vaultId: H_VID,
+      seedUtxo,
+      terms: cip113Preset.terms,
+      modules: cip113Preset.modules,
+      governance: cip113Preset.governance,
+      atomicRegistryInsert: true,
+    });
+    assert.ok(atomicOnly.withdrawals.some((w) => w.credential.hash === H_ISSUE));
+
+    // H5 + M2: InitializeVault metadataLovelace & metadata identity checks
+    const adaPreset = cvsPresets.syncVault({
+      networkDomain: H_DOMAIN,
+      underlying: { kind: "Ada" },
+      shareLabel: "svADA",
+      modules: MODS,
+      admin: { kind: "Key", vkh: VKH_ADMIN },
+      feeRecipient: VK_FEE_ADDR,
+    });
+    const validMeta = {
+      name: "Steer ADA Vault",
+      description: "Desc",
+      ticker: "svADA",
+      decimals: 6,
+      logo: "ipfs://QmLogo",
+      vaultId: H_VID,
+      underlying: { kind: "Ada" as const },
+      factoryPolicy: null,
+    };
+    const initWithMetaAda = buildInitializeVaultTx({
+      vaultId: H_VID,
+      seedUtxo,
+      terms: adaPreset.terms,
+      modules: adaPreset.modules,
+      governance: adaPreset.governance,
+      metadata: validMeta,
+      metadataLovelace: 3_500_000n,
+    });
+    assert.equal(initWithMetaAda.outputs[2]!.value.lovelace, 3_500_000n);
+
+    assert.throws(
+      () =>
+        buildInitializeVaultTx({
+          vaultId: H_VID,
+          seedUtxo,
+          terms: adaPreset.terms,
+          modules: adaPreset.modules,
+          governance: adaPreset.governance,
+          metadata: { ...validMeta, vaultId: "bb".repeat(28) },
+        }),
+      /metadata\.vaultId must match vaultId/,
+    );
+    assert.throws(
+      () =>
+        buildInitializeVaultTx({
+          vaultId: H_VID,
+          seedUtxo,
+          terms: adaPreset.terms,
+          modules: adaPreset.modules,
+          governance: adaPreset.governance,
+          metadata: { ...validMeta, underlying: { kind: "NativeAsset", policy: H_USDM, name: USDM_NAME_HEX } },
+        }),
+      /metadata\.underlying must match terms\.underlying/,
+    );
+    assert.throws(
+      () =>
+        buildInitializeVaultTx({
+          vaultId: H_VID,
+          seedUtxo,
+          terms: adaPreset.terms,
+          modules: adaPreset.modules,
+          governance: adaPreset.governance,
+          metadata: { ...validMeta, factoryPolicy: H_FAC },
+        }),
+      /metadata\.factoryPolicy must match/,
+    );
+
+    // H5: UpdateMetadata addedLovelace (positive adds, negative throws)
+    const { cfg } = makeAdaSyncConfig();
+    const refName = refNftNameOf(cfg.terms.shareProfile);
+    const metaUtxo = mkUtxo(
+      "0a",
+      0,
+      { paymentCredential: { type: "Script", hash: MODS.metadataGuard }, stakeCredential: null },
+      mkValue(2_000_000n, { [assetKey(H_VID, refName)]: 1n }),
+      encodeCip68MetadataDatum(validMeta),
+    );
+    const updMetaPlus = buildUpdateMetadataTx({
+      config: cfg,
+      configRef: { transactionId: "05".repeat(32), outputIndex: 0 },
+      metadataUtxo: metaUtxo,
+      newMetadata: { ...validMeta, description: "Much longer CIP-68 description!" },
+      addedLovelace: 1_500_000n,
+      metadataSigners: [VKH_ADMIN],
+    });
+    assert.equal(updMetaPlus.outputs[0]!.value.lovelace, 3_500_000n);
+    assert.throws(
+      () =>
+        buildUpdateMetadataTx({
+          config: cfg,
+          configRef: { transactionId: "05".repeat(32), outputIndex: 0 },
+          metadataUtxo: metaUtxo,
+          newMetadata: validMeta,
+          addedLovelace: -1n,
+          metadataSigners: [VKH_ADMIN],
+        }),
+      /addedLovelace must be >= 0/,
+    );
+
+    // H5 + InitRegistry unused ref removal: UpdateRegistry addedLovelace
+    const facSeedUtxo = mkUtxo("0c", 0, VK_ADMIN_ADDR, mkValue(5_000_000n));
+    const initReg = buildInitRegistryTx({
+      factoryPolicy: H_FAC,
+      factorySeedUtxo: facSeedUtxo,
+      registryGuardHash: H_REG_GUARD,
+      admin: { kind: "Key", vkh: VKH_ADMIN },
+      deployer: null,
+      approvedTemplates: [{ templateVersion: 1n, modules: MODS, active: true }],
+      metadataUri: "ipfs://QmV1",
+      globalRefs: { registryGuard: { transactionId: "ee".repeat(32), outputIndex: 0 } },
+    });
+    // InitRegistry must NOT include unused globalRefs.registryGuard in referenceInputs!
+    assert.equal(initReg.referenceInputs.length, 0);
+
+    const decodedReg = decodeRegistryDatum(initReg.outputs[0]!.datum!);
+    const regUtxo = mkUtxo("0d", 0, initReg.outputs[0]!.address, initReg.outputs[0]!.value, initReg.outputs[0]!.datum);
+    const updRegPlus = buildUpdateRegistryTx({
+      registryUtxo: regUtxo,
+      registry: decodedReg,
+      action: { kind: "RotateDeployer", newDeployer: { kind: "Key", vkh: VKH_SETTLER } },
+      addedLovelace: 2_500_000n,
+      adminSigners: [VKH_ADMIN],
+    });
+    assert.equal(updRegPlus.outputs[0]!.value.lovelace, 4_500_000n);
+    assert.throws(
+      () =>
+        buildUpdateRegistryTx({
+          registryUtxo: regUtxo,
+          registry: decodedReg,
+          action: { kind: "RotateDeployer", newDeployer: null },
+          addedLovelace: -10n,
+          adminSigners: [VKH_ADMIN],
+        }),
+      /addedLovelace must be >= 0/,
+    );
+  });
+
+  it("[M2/M3/L1/L4] companionCustody address check, addWithdrawalDedup conflict, admin_logic configVersion/sequence, null metadata datum, admin checks & validPlbAddress runtime guard", () => {
+    const { cfg, st0, stateAddr } = makeAdaSyncConfig();
+    const configRef = { transactionId: "05".repeat(32), outputIndex: 0 };
+    const stateUtxo = mkUtxo(
+      "02",
+      0,
+      stateAddr,
+      mkValue(1_002_000_000n, { [assetKey(H_VID, TOKEN_STATE_HEX)]: 1n }),
+      encodeStateDatum(st0),
+    );
+    const configUtxo = mkUtxo(
+      "05",
+      0,
+      { paymentCredential: { type: "Script", hash: MODS.configGuard }, stakeCredential: null },
+      mkValue(2_000_000n, { [assetKey(H_VID, TOKEN_CONFIG_HEX)]: 1n }),
+      encodeConfigDatum(cfg),
+    );
+
+    // 1. companionCustodyAddress mismatch rejected in Sync & FinalizeClose
+    const cip113Preset = cvsPresets.syncVault({
+      networkDomain: H_DOMAIN,
+      underlying: { kind: "NativeAsset", policy: H_USDM, name: USDM_NAME_HEX },
+      underlyingCip113: CIP113_REF,
+      shareLabel: "svUSDM",
+      cip113Shares: {
+        sharePolicy: H_SHARE_POL,
+        protocol: CIP113_REF,
+        issuanceLogic: H_ISSUE,
+        transferValidator: H_XFER,
+      },
+      modules: MODS,
+      admin: { kind: "Key", vkh: VKH_ADMIN },
+      feeRecipient: PLB_FEE_ADDR,
+    });
+    const cip113Cfg: ConfigDatum = { ...cfg, terms: cip113Preset.terms, modules: cip113Preset.modules };
+    const wrongCustUtxo = mkUtxo("03", 0, PLB_USER_ADDR, mkValue(2_000_000n)); // NOT companionCustodyAddress!
+    assert.throws(
+      () =>
+        buildSyncTx({
+          config: cip113Cfg,
+          configRef,
+          stateUtxo: mkUtxo("02", 0, expectedStateAddress(cip113Cfg), mkValue(2_000_000n, { [assetKey(H_VID, TOKEN_STATE_HEX)]: 1n })),
+          state: { ...st0, idleAssets: 0n, economicSupply: 0n, fees: null },
+          op: { kind: "Deposit", grossAssets: 1_000_000n, minShares: 1n },
+          receiver: PLB_USER_ADDR,
+          userInputs: [mkUtxo("04", 0, PLB_USER_ADDR, mkValue(5_000_000n, { [USDM_KEY]: 1_000_000n }))],
+          companionCustodyInputs: [wrongCustUtxo],
+        }),
+      /does not match companionCustodyAddress/,
+    );
+    const closeBadCustParams: FinalizeCloseParams = {
+      config: cip113Cfg,
+      configUtxo,
+      stateUtxo: mkUtxo("02", 0, expectedStateAddress(cip113Cfg), mkValue(2_000_000n, { [assetKey(H_VID, TOKEN_STATE_HEX)]: 1n })),
+      companionCustodyInputs: [wrongCustUtxo],
+      sweepAddress: PLB_ADMIN_ADDR,
+      adminSigners: [VKH_ADMIN],
+      txLower: 200_000n,
+      txUpper: 201_000n,
+    };
+    assert.throws(() => buildFinalizeCloseTx(closeBadCustParams), /does not match companionCustodyAddress/);
+
+    // 2. addWithdrawalDedup rejects conflicting redeemers (via WithdrawScript colliding with adminLogic)
+    const conflictFeeParams: CollectFeesParams = {
+      config: cfg,
+      configRef,
+      stateUtxo,
+      state: st0,
+      mode: "ClaimUnderlying",
+      amount: 1_000_000n,
+      auth: {
+        kind: "WithdrawScript",
+        scriptHash: MODS.adminLogic,
+        redeemer: pdConstr(9, [pdInt(123)]), // Conflicts with AdminLogicRedeemer!
+      },
+    };
+    assert.throws(() => buildCollectFeesTx(conflictFeeParams), /Conflicting withdrawal redeemer/);
+
+    // 3. All 6 admin_logic builders reject configVersion mismatch & sequence overflow
+    const badVerState: StateDatum = { ...st0, configVersion: 99n };
+    const maxSeqState: StateDatum = { ...st0, sequence: UQTY_MAX };
+    assert.throws(
+      () =>
+        buildCollectFeesTx({
+          config: cfg,
+          configRef,
+          stateUtxo,
+          state: badVerState,
+          mode: "ClaimUnderlying",
+          amount: 1_000_000n,
+        }),
+      /configVersion/,
+    );
+    assert.throws(
+      () =>
+        buildTopUpReserveTx({
+          config: cfg,
+          configRef,
+          stateUtxo,
+          state: badVerState,
+          addedLovelace: 3_000_000n,
+        }),
+      /configVersion/,
+    );
+    assert.throws(
+      () =>
+        buildTopUpReserveTx({
+          config: cfg,
+          configRef,
+          stateUtxo,
+          state: maxSeqState,
+          addedLovelace: 3_000_000n,
+        }),
+      /sequence \+ 1 overflowed UQty/,
+    );
+    assert.throws(
+      () =>
+        buildSetPauseTx({
+          config: cfg,
+          configRef,
+          stateUtxo,
+          state: badVerState,
+          newFlags: PAUSE_ENTRY,
+          expiresAt: 1_700_001_000_000n,
+          txLower: 1_700_000_000_000n,
+          txUpper: 1_700_000_010_000n,
+        }),
+      /configVersion/,
+    );
+    const badVerWipeParams: InsolventWipeoutRedeemParams = {
+      config: cfg,
+      configRef,
+      stateUtxo,
+      state: { ...badVerState, health: { kind: "Insolvent" } },
+      exactShares: 100n,
+      receiver: VK_USER_ADDR,
+      userInputs: [],
+    };
+    assert.throws(() => buildInsolventWipeoutRedeemTx(badVerWipeParams), /configVersion/);
+    assert.throws(
+      () =>
+        buildRecapitalizeTx({
+          config: cfg,
+          configRef,
+          stateUtxo,
+          state: { ...badVerState, health: { kind: "Impaired" } },
+          amount: 1_000_000n,
+        }),
+      /configVersion/,
+    );
+    const badVerHealthParams: SetHealthParams = {
+      config: cfg,
+      configRef,
+      stateUtxo,
+      state: badVerState,
+      newHealth: { kind: "Impaired" },
+    };
+    assert.throws(() => buildSetHealthTx(badVerHealthParams), /configVersion/);
+
+    // 4. SetHealth & FinalizeClose check governance.admin !== null (and admin || manager for Impaired)
+    const noAdminCfg: ConfigDatum = {
+      ...cfg,
+      governance: { ...cfg.governance, admin: null, manager: null },
+    };
+    const managerOnlyCfg: ConfigDatum = {
+      ...cfg,
+      governance: { ...cfg.governance, admin: null, manager: { kind: "Key", vkh: VKH_ADMIN } },
+    };
+    assert.throws(
+      () =>
+        buildSetHealthTx({
+          config: noAdminCfg,
+          configRef,
+          stateUtxo,
+          state: st0,
+          newHealth: { kind: "Impaired" },
+        }),
+      /governance\.admin != null or governance\.manager != null/,
+    );
+    // Manager-only vault CAN set Impaired, but CANNOT set Closing!
+    const mgrImpaired = buildSetHealthTx({
+      config: managerOnlyCfg,
+      configRef,
+      stateUtxo,
+      state: st0,
+      newHealth: { kind: "Impaired" },
+      signers: [VKH_ADMIN],
+    });
+    assert.equal(decodeStateDatum(mgrImpaired.outputs[0]!.datum!).health.kind, "Impaired");
+    assert.throws(
+      () =>
+        buildSetHealthTx({
+          config: managerOnlyCfg,
+          configRef,
+          stateUtxo,
+          state: st0,
+          newHealth: { kind: "Closing", closeAfter: 1_800_000_000_000n, insolvent: false },
+          txLower: 1_700_000_000_000n,
+          txUpper: 1_700_000_010_000n,
+        }),
+      /SetHealth\(Closing\) requires governance\.admin != null/,
+    );
+    assert.throws(
+      () =>
+        buildFinalizeCloseTx({
+          config: noAdminCfg,
+          configUtxo,
+          stateUtxo,
+          metadataUtxo: mkUtxo(
+            "0a",
+            0,
+            { paymentCredential: { type: "Script", hash: MODS.metadataGuard }, stakeCredential: null },
+            mkValue(2_000_000n, { [assetKey(H_VID, refNftNameOf(cfg.terms.shareProfile))]: 1n }),
+          ),
+          sweepAddress: VK_ADMIN_ADDR,
+          txLower: 200_000n,
+          txUpper: 201_000n,
+        }),
+      /FinalizeClose requires governance\.admin != null/,
+    );
+
+    // 5. UpdateMetadata rejects metadataUtxo.datum === null
+    const refName = refNftNameOf(cfg.terms.shareProfile);
+    const nullDatumMetaUtxo = mkUtxo(
+      "0a",
+      0,
+      { paymentCredential: { type: "Script", hash: MODS.metadataGuard }, stakeCredential: null },
+      mkValue(2_000_000n, { [assetKey(H_VID, refName)]: 1n }),
+      null,
+    );
+    assert.throws(
+      () =>
+        buildUpdateMetadataTx({
+          config: cfg,
+          configRef,
+          metadataUtxo: nullDatumMetaUtxo,
+          newMetadata: {
+            name: "Steer ADA Vault",
+            description: "Desc",
+            ticker: "svADA",
+            decimals: 6,
+            logo: "ipfs://QmLogo",
+            vaultId: H_VID,
+            underlying: { kind: "Ada" },
+            factoryPolicy: null,
+          },
+          metadataSigners: [VKH_ADMIN],
+        }),
+      /metadataUtxo\.datum != null/,
+    );
+
+    // 6. ProposeUpdateParams exported type smoke check
+    const proposeCheck: ProposeUpdateParams = {
+      configUtxo,
+      config: cfg,
+      update: {
+        executableAfter: 1_700_000_000_000n + cfg.governance.timelockDelayMs + 10_000n,
+        proposedTerms: cfg.terms,
+        proposedModules: cfg.modules,
+        proposedGovernance: cfg.governance,
+      },
+      adminSigners: [VKH_ADMIN],
+      txLower: 1_700_000_000_000n,
+      txUpper: 1_700_000_005_000n,
+    };
+    assert.equal(buildProposeUpdateTx(proposeCheck).intent, "Config.ProposeUpdate");
+
+    // 7. cip113.ts::validPlbAddress runtime guard rejects non-Inline stakeCredential (e.g. Pointer)
+    const pointerPlbAddr = {
+      paymentCredential: { type: "Script" as const, hash: H_PLB },
+      stakeCredential: {
+        type: "Pointer" as unknown as "Inline",
+        credential: { type: "VerificationKey" as const, hash: VKH_USER },
+      },
+    };
+    assert.equal(validPlbAddress(pointerPlbAddr, H_PLB, H_VID), false);
   });
 });

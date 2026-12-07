@@ -424,5 +424,50 @@ describe("@cvs/core iterative bounded PlutusData CBOR engine", () => {
       mkReq(vid, pdConstr(2, [pdBytes("0c".repeat(28)), pdBytes("01".repeat(32))]), POSIX_MS_MAX),
     );
     assert.equal(okCap.recovery.controller.kind, "CapabilityNft");
+
+    // allowUnboundedRecoveryHeader: true relaxes vaultId length & deadlinePosixMs bounds
+    // so emergency CancelRequest tooling can project any UTxO that request_guard.ak allows cancelling,
+    // while still enforcing structural types, RoleAuth, and Address validity!
+    const shortVidReq = mkReq("ab".repeat(12), pdConstr(0, [pdBytes(vkh)]), -999n);
+    const hugeDeadlineReq = mkReq("", pdConstr(0, [pdBytes(vkh)]), POSIX_MS_MAX + 123_456n);
+    const projShort = projectRequestRecovery(shortVidReq, { allowUnboundedRecoveryHeader: true });
+    assert.equal(projShort.recovery.vaultId, "ab".repeat(12));
+    assert.equal(projShort.recovery.deadlinePosixMs, -999n);
+    assert.deepEqual(projShort.recovery.controller, { kind: "Key", vkh });
+
+    const projHuge = projectRequestRecovery(hugeDeadlineReq, {
+      allowUnboundedRecoveryHeader: true,
+    });
+    assert.equal(projHuge.recovery.vaultId, "");
+    assert.equal(projHuge.recovery.deadlinePosixMs, POSIX_MS_MAX + 123_456n);
+
+    // Even with allowUnboundedRecoveryHeader: true, malformed RoleAuth / Address / field types still throw!
+    assert.throws(
+      () =>
+        projectRequestRecovery(mkReq("ab".repeat(12), pdConstr(0, [pdBytes("0b".repeat(27))]), -1n), {
+          allowUnboundedRecoveryHeader: true,
+        }),
+      /vkh length/,
+    );
+    assert.throws(
+      () =>
+        projectRequestRecovery(
+          encodePlutusData(
+            pdConstr(DATUM_TAGS.RequestDatum, [
+              pdBytes(cvsMagicBytes()),
+              pdInt(CVS_WIRE_VERSION),
+              pdConstr(0, [
+                pdInt(1n), // wrong type for vaultId (int instead of bytes)
+                pdConstr(0, [pdBytes(vkh)]),
+                pdConstr(0, [pdConstr(0, [pdBytes(vkh)]), pdConstr(1, [])]),
+                pdInt(1000n),
+              ]),
+              pdInt(0n),
+            ]),
+          ),
+          { allowUnboundedRecoveryHeader: true },
+        ),
+      /Invalid RecoveryHeader field types/,
+    );
   });
 });

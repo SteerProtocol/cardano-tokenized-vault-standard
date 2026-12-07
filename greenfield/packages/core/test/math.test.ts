@@ -4,6 +4,9 @@ import { describe, it } from "node:test";
 import {
   CVS_MAGIC_HEX,
   CVS_WIRE_VERSION,
+  MAX_ENTRY_EXIT_BPS,
+  MAX_MGMT_BPS,
+  MAX_PERF_BPS,
   UQTY_MAX,
   accrueFees,
   calcClaimFeeShares,
@@ -775,6 +778,71 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     assert.throws(() =>
       accrueFees(100n, 10n, 1n, 1n, { kind: "Healthy" }, mkSchedule(0n, 0n, 0n, -1n), okFees, 10n),
     );
+    // Upper-bound BPS checks in accrueFees (including when feesIn === null)
+    assert.throws(() =>
+      accrueFees(
+        100n,
+        10n,
+        1n,
+        1n,
+        { kind: "Healthy" },
+        mkSchedule(0n, 0n, MAX_MGMT_BPS + 1n, 0n),
+        okFees,
+        10n,
+      ),
+    );
+    assert.throws(() =>
+      accrueFees(
+        100n,
+        10n,
+        1n,
+        1n,
+        { kind: "Healthy" },
+        mkSchedule(0n, 0n, 0n, MAX_PERF_BPS + 1n),
+        okFees,
+        10n,
+      ),
+    );
+    assert.throws(() =>
+      accrueFees(
+        100n,
+        10n,
+        1n,
+        1n,
+        { kind: "Healthy" },
+        mkSchedule(0n, 0n, MAX_MGMT_BPS + 1n, 0n),
+        null,
+        10n,
+      ),
+    );
+    // Exact upper bounds (MAX_MGMT_BPS, MAX_PERF_BPS) are allowed
+    assert.doesNotThrow(() =>
+      accrueFees(
+        100n,
+        10n,
+        1n,
+        1n,
+        { kind: "Healthy" },
+        mkSchedule(0n, 0n, MAX_MGMT_BPS, MAX_PERF_BPS),
+        okFees,
+        10n,
+      ),
+    );
+
+    // Upper-bound BPS checks in prepareSyncLimitContext -> all sync limits return 0n
+    const stBps = mkState();
+    for (const badSched of [
+      mkSchedule(MAX_ENTRY_EXIT_BPS + 1n, 0n, 0n, 0n),
+      mkSchedule(0n, MAX_ENTRY_EXIT_BPS + 1n, 0n, 0n),
+      mkSchedule(0n, 0n, MAX_MGMT_BPS + 1n, 0n),
+      mkSchedule(0n, 0n, 0n, MAX_PERF_BPS + 1n),
+    ]) {
+      const badTerms = mkTerms({ fees: badSched });
+      assert.equal(maxDeposit(badTerms, stBps, stBps.idleAssets, 10_000n), 0n);
+      assert.equal(maxMint(badTerms, stBps, stBps.idleAssets, 10_000n), 0n);
+      assert.equal(maxWithdraw(badTerms, stBps, stBps.idleAssets, 10_000n, stBps.economicSupply), 0n);
+      assert.equal(maxRedeem(badTerms, stBps, stBps.idleAssets, 10_000n, stBps.economicSupply), 0n);
+    }
     assert.throws(() =>
       accrueFees(100n, 10n, 1n, 1n, { kind: "Healthy" }, okSched, { ...okFees, owedFees: -1n }, 10n),
     );

@@ -19,26 +19,20 @@ import {
 } from "@cvs/core";
 import {
   CARDANO_SLOT_CONFIGS,
-  encodeRewardAccountHex,
+  attachVkeyWitnessesToConwayTx,
+  compareLedgerRewardAccount,
+  decodeConwayTransaction,
+  encodeConwayTransaction,
   posixMsToSlot,
   snapValidityRangeToSlots,
   type CardanoNetworkId,
-  type SlotConfig,
-} from "./blaze.ts";
-import {
-  attachVkeyWitnessesToConwayTx,
-  decodeConwayTransaction,
-  encodeConwayTransaction,
   type ConwayRedeemerEncodeInput,
   type DecodedVkeyWitness,
+  type SlotConfig,
+  type Value,
 } from "./conway-cbor.ts";
 
-export type AssetMap = ReadonlyMap<string, bigint>; // key: "lovelace" or `${policy}.${assetNameHex}`
-
-export interface Value {
-  readonly lovelace: bigint;
-  readonly assets: Readonly<Record<string, bigint>>; // `${policy}.${nameHex}` -> positive qty
-}
+export type { Value };
 
 export interface Utxo {
   readonly ref: OutputReference;
@@ -46,6 +40,7 @@ export interface Utxo {
   readonly value: Value;
   readonly datum: PlutusData | null;
   readonly referenceScriptHash: Hash28 | null;
+  readonly referenceScriptCbor?: HexString;
 }
 
 export interface PlannedOutput {
@@ -451,13 +446,15 @@ export class InMemoryMockTxAdapter implements TxAdapter {
       }
     });
 
-    // Withdrawal redeemers indexed by sorted reward account bytes
+    // Withdrawal redeemers indexed by exact Cardano Ledger `Ord RewardAccount`
+    // (networkId ASC -> Script=0 before VerificationKey=1 -> hash bytes ASC)
     const sortedWithdrawals = plan.withdrawals
       .map((w) => ({
         w,
-        rewardBytes: hexToBytes(encodeRewardAccountHex(this.networkId, w.credential)),
+        networkId: this.networkId,
+        credential: w.credential,
       }))
-      .sort((a, b) => compareBytes(a.rewardBytes, b.rewardBytes));
+      .sort(compareLedgerRewardAccount);
     sortedWithdrawals.forEach((entry, idx) => {
       if (entry.w.redeemer !== null) {
         redeemers.push({
@@ -583,7 +580,8 @@ export class InMemoryMockTxAdapter implements TxAdapter {
       if (
         (cert.kind === "UnregisterCredential" ||
           cert.kind === "DelegatePool" ||
-          cert.kind === "DelegateVote") &&
+          cert.kind === "DelegateVote" ||
+          (cert.kind === "RegisterCredential" && cert.rawTag === 7)) &&
         cert.credential.type === "VerificationKey"
       ) {
         requiredVkhs.add(cert.credential.hash.toLowerCase());

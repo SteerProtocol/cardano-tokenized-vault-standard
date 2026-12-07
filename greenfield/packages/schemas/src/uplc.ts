@@ -169,15 +169,16 @@ class FlatBitReader {
     }
   }
 
-  readVlqNat(): bigint {
+  readVlqNat(maxBytes = 16): bigint {
     let acc = 0n;
     let shift = 0n;
-    while (true) {
+    for (let i = 0; i < maxBytes; i++) {
       const byte = this.readBits(8);
       acc |= BigInt(byte & 0x7f) << shift;
       if ((byte & 0x80) === 0) return acc;
       shift += 7n;
     }
+    throw new Error(`FLAT VLQ natural exceeded maxBytes=${maxBytes}`);
   }
 
   readFlatByteString(): Uint8Array {
@@ -468,15 +469,19 @@ export function applyUplcParams(
   const reader = new FlatBitReader(flatBytes);
   const writer = new FlatBitWriter();
 
-  // Verify exact Plutus V3 UPLC version 1.1.0 (3 canonical single-byte VLQ components)
-  const major = reader.readVlqNat();
-  const minor = reader.readVlqNat();
-  const patch = reader.readVlqNat();
-  if (major !== 1n || minor !== 1n || patch !== 0n || reader.bitPos !== 24) {
+  // Verify exact canonical Plutus V3 UPLC version 1.1.0 directly on the first 3 bytes
+  // (avoids unbounded VLQ parsing DoS on hostile 0x81... headers).
+  if (
+    flatBytes.length < 3 ||
+    flatBytes[0] !== 0x01 ||
+    flatBytes[1] !== 0x01 ||
+    flatBytes[2] !== 0x00
+  ) {
     throw new Error(
-      `Unsupported UPLC version ${major.toString()}.${minor.toString()}.${patch.toString()} (expected canonical Plutus V3 1.1.0)`,
+      "Unsupported UPLC version (expected canonical Plutus V3 1.1.0 header bytes 0x01 0x01 0x00)",
     );
   }
+  reader.bitPos = 24;
   writer.writeBits(0x01, 8);
   writer.writeBits(0x01, 8);
   writer.writeBits(0x00, 8);

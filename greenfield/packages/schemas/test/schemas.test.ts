@@ -29,6 +29,7 @@ import {
   type ValuationEnvelope,
 } from "@cvs/core";
 import {
+  applyUplcParams,
   assertBlueprintUnderCardanoLimit,
   decodeAdminLogicRedeemer,
   decodeBatchLogicRedeemer,
@@ -85,8 +86,10 @@ import {
   encodeVaultMintRedeemer,
   encodeVaultPublishRedeemer,
   encodeVaultWithdrawRedeemer,
+  hashPlutusV3Script,
   loadCvsBlueprint,
   moduleSetFromBlueprint,
+  wrapCborByteString,
   type Cip57Blueprint,
 } from "@cvs/schemas";
 
@@ -304,6 +307,52 @@ describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint
           ],
         }),
       /Mismatched parameter count/,
+    );
+
+    // Non-array `parameters` field rejected eagerly
+    assert.throws(
+      () =>
+        loadCvsBlueprint({
+          preamble: raw.preamble,
+          validators: [
+            { ...first, title: "foo.bar.spend", parameters: "bad" as unknown as [] },
+          ],
+        }),
+      /expected array/,
+    );
+
+    // Malformed non-CBOR compiledCode rejected at load time EVEN WHEN its hash matches!
+    const nonCborHex = "00deadbeef";
+    assert.throws(
+      () =>
+        loadCvsBlueprint({
+          preamble: raw.preamble,
+          validators: [
+            {
+              title: "foo.bar.spend",
+              compiledCode: nonCborHex,
+              hash: hashPlutusV3Script(nonCborHex),
+            },
+          ],
+        }),
+      /Expected CBOR byte string/,
+    );
+  });
+
+  it("rejects hostile 0x81... VLQ UPLC version headers in O(1) without DoS", () => {
+    // 64 KiB of 0x81 continuation bytes would cause O(n^2) BigInt shift DoS if parsed via unbounded readVlqNat()
+    const hostileFlat = new Uint8Array(65_536);
+    hostileFlat.fill(0x81);
+    hostileFlat[hostileFlat.length - 1] = 0x00;
+    const wrappedHostile = wrapCborByteString(hostileFlat);
+    const t0 = performance.now();
+    assert.throws(() => applyUplcParams(wrappedHostile, []), /Unsupported UPLC version/);
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 200, `Expected O(1) rejection, took ${elapsedMs}ms`);
+    // Also reject < 3 byte FLAT streams cleanly
+    assert.throws(
+      () => applyUplcParams(wrapCborByteString(new Uint8Array([0x01, 0x01])), []),
+      /Unsupported UPLC version/,
     );
   });
 
@@ -1006,6 +1055,64 @@ describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint
     assert.equal("image" in decMinimal, false);
     assert.equal("url" in decMinimal, false);
     assert.equal("extraEntries" in decMinimal, false);
+    assert.equal("extraRawEntries" in decMinimal, false);
+
+    // Lossless round-trip of non-UTF-8 binary extension keys via extraRawEntries (cip68.ak:83-102)
+    const rawKey1 = new Uint8Array([0xff, 0xfe, 0x00, 0x80]);
+    const rawKey2 = new Uint8Array([0xc0, 0xaf]); // overlong invalid UTF-8
+    const metaWithRaw = {
+      ...minimalMeta,
+      extraEntries: [["curator", pdBytes(utf8ToBytes("Steer"))]] as const,
+      extraRawEntries: [
+        [rawKey1, pdInt(42n)],
+        [rawKey2, pdBytes(new Uint8Array([0xde, 0xad, 0xbe, 0xef]))],
+      ] as const,
+    };
+    const decWithRaw = decodeCip68MetadataDatum(
+      decodePlutusData(encodePlutusData(encodeCip68MetadataDatum(metaWithRaw))),
+    );
+    assert.deepEqual(decWithRaw, metaWithRaw);
+
+    // extraRawEntries collisions with reserved keys, extraEntries, and internal duplicates rejected
+    assert.throws(
+      () =>
+        encodeCip68MetadataDatum({
+          ...minimalMeta,
+          extraRawEntries: [[utf8ToBytes("vault_id"), pdBytes(utf8ToBytes(H_VID))]],
+        }),
+      /extraRawEntries cannot collide with reserved key/,
+    );
+    assert.throws(
+      () =>
+        encodeCip68MetadataDatum({
+          ...minimalMeta,
+          extraEntries: [["custom", pdInt(1)]],
+          extraRawEntries: [[utf8ToBytes("custom"), pdInt(2)]],
+        }),
+      /Duplicate or colliding key in CIP-68 extraRawEntries/,
+    );
+    assert.throws(
+      () =>
+        encodeCip68MetadataDatum({
+          ...minimalMeta,
+          extraRawEntries: [
+            [rawKey1, pdInt(1)],
+            [new Uint8Array([0xff, 0xfe, 0x00, 0x80]), pdInt(2)],
+          ],
+        }),
+      /Duplicate or colliding key in CIP-68 extraRawEntries/,
+    );
+
+    // Duplicate binary non-UTF-8 key rejected on decode
+    const dupRaw = pdConstr(0, [
+      pdMap([
+        [pdBytes(rawKey1), pdInt(1)],
+        [pdBytes(rawKey1), pdInt(2)],
+      ]),
+      pdInt(1),
+      pdConstr(0, []),
+    ]);
+    assert.throws(() => decodeCip68MetadataDatum(dupRaw), /Duplicate CIP-68 metadata key/);
 
     // Strict lowercase hex enforced on encode
     assert.throws(

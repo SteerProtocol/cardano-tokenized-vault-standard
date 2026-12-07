@@ -7,8 +7,9 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node --test 'packages/*/test/*.test.ts'",
+    "test": "node --conditions=development --test 'packages/*/test/*.test.ts'",
     "typecheck": "../reference/node_modules/.bin/tsc -p tsconfig.json --noEmit",
-    "build": "../reference/node_modules/.bin/tsc -p tsconfig.build.json"
+    "build": "../reference/node_modules/.bin/tsc -b tsconfig.build.json",
+    "build:clean": "../reference/node_modules/.bin/tsc -b --clean tsconfig.build.json"
   }
 }

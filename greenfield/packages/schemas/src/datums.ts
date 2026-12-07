@@ -87,7 +87,7 @@ const MAX_PRICE_ASSERTIONS = 16;
 const LOWER_HEX_28_RE = /^[0-9a-f]{56}$/;
 const LOWER_HEX_EVEN_ASSET_NAME_RE = /^(?:[0-9a-f]{2}){0,32}$/;
 
-const CIP68_KNOWN_KEYS = new Set<string>([
+const CIP68_KNOWN_KEY_NAMES = [
   "name",
   "ticker",
   "decimals",
@@ -100,7 +100,12 @@ const CIP68_KNOWN_KEYS = new Set<string>([
   "underlying_policy",
   "underlying_name",
   "factory_policy",
-]);
+] as const;
+
+const CIP68_KNOWN_KEYS = new Set<string>(CIP68_KNOWN_KEY_NAMES);
+const CIP68_KNOWN_KEY_HEX_TO_NAME = new Map<string, string>(
+  CIP68_KNOWN_KEY_NAMES.map((k) => [bytesToHex(utf8ToBytes(k)), k]),
+);
 
 // ----------------------------------------------------------------------------
 // Primitive PlutusData & Wire-Bound Helpers
@@ -1500,6 +1505,8 @@ export interface Cip68VaultMetadata {
   readonly factoryPolicy: Hash28 | null;
   readonly extra?: PlutusData;
   readonly extraEntries?: readonly (readonly [string, PlutusData])[];
+  /** Lossless non-UTF-8 binary extension keys (permitted by `cip68.ak:83-102`). */
+  readonly extraRawEntries?: readonly (readonly [Uint8Array, PlutusData])[];
 }
 
 export function encodeCip68MetadataDatum(meta: Cip68VaultMetadata): PlutusData {
@@ -1545,17 +1552,33 @@ export function encodeCip68MetadataDatum(meta: Cip68VaultMetadata): PlutusData {
     [pdBytes(utf8ToBytes("underlying_name")), pdBytes(utf8ToBytes(uNameHex))],
     [pdBytes(utf8ToBytes("factory_policy")), pdBytes(utf8ToBytes(facHex))],
   );
+  const seenExtraHex = new Set<string>();
   if (meta.extraEntries !== undefined) {
-    const seenExtra = new Set<string>();
     for (const [k, v] of meta.extraEntries) {
       if (CIP68_KNOWN_KEYS.has(k)) {
         throw new Error(`CIP-68 extraEntries cannot collide with reserved key: ${k}`);
       }
-      if (seenExtra.has(k)) {
+      const keyBytes = utf8ToBytes(k);
+      const keyHex = bytesToHex(keyBytes);
+      if (seenExtraHex.has(keyHex)) {
         throw new Error(`Duplicate key in CIP-68 extraEntries: ${k}`);
       }
-      seenExtra.add(k);
-      entries.push([pdBytes(utf8ToBytes(k)), v]);
+      seenExtraHex.add(keyHex);
+      entries.push([pdBytes(keyBytes), v]);
+    }
+  }
+  if (meta.extraRawEntries !== undefined) {
+    for (const [kBytes, v] of meta.extraRawEntries) {
+      const keyHex = bytesToHex(kBytes);
+      const reserved = CIP68_KNOWN_KEY_HEX_TO_NAME.get(keyHex);
+      if (reserved !== undefined) {
+        throw new Error(`CIP-68 extraRawEntries cannot collide with reserved key: ${reserved}`);
+      }
+      if (seenExtraHex.has(keyHex)) {
+        throw new Error(`Duplicate or colliding key in CIP-68 extraRawEntries: 0x${keyHex}`);
+      }
+      seenExtraHex.add(keyHex);
+      entries.push([pdBytes(kBytes.slice()), v]);
     }
   }
   return pdConstr(0, [pdMap(entries), pdInt(1), meta.extra ?? pdConstr(0, [])]);
@@ -1567,16 +1590,31 @@ export function decodeCip68MetadataDatum(pd: PlutusData): Cip68VaultMetadata {
   if (expectInt(fields[1]!) !== 1n) throw new Error("CIP-68 version must equal 1");
 
   const map = new Map<string, PlutusData>();
+  const seenRawHex = new Set<string>();
   const extraEntries: [string, PlutusData][] = [];
+  const extraRawEntries: [Uint8Array, PlutusData][] = [];
   for (const [k, v] of fields[0]!.entries) {
     if (k.kind !== "bytes") throw new Error("CIP-68 map keys must be ByteArray");
-    const keyStr = bytesToUtf8(k.value);
-    if (map.has(keyStr)) {
-      throw new Error(`Duplicate CIP-68 metadata key: ${keyStr}`);
+    const keyHex = bytesToHex(k.value);
+    if (seenRawHex.has(keyHex)) {
+      throw new Error(`Duplicate CIP-68 metadata key: 0x${keyHex}`);
     }
-    map.set(keyStr, v);
-    if (!CIP68_KNOWN_KEYS.has(keyStr)) {
-      extraEntries.push([keyStr, v]);
+    seenRawHex.add(keyHex);
+    const knownName = CIP68_KNOWN_KEY_HEX_TO_NAME.get(keyHex);
+    if (knownName !== undefined) {
+      map.set(knownName, v);
+    } else {
+      let decodedUtf8: string | null = null;
+      try {
+        decodedUtf8 = bytesToUtf8(k.value);
+      } catch {
+        decodedUtf8 = null;
+      }
+      if (decodedUtf8 !== null) {
+        extraEntries.push([decodedUtf8, v]);
+      } else {
+        extraRawEntries.push([k.value.slice(), v]);
+      }
     }
   }
 
@@ -1638,6 +1676,7 @@ export function decodeCip68MetadataDatum(pd: PlutusData): Cip68VaultMetadata {
     factoryPolicy: Hash28 | null;
     extra: PlutusData;
     extraEntries?: readonly (readonly [string, PlutusData])[];
+    extraRawEntries?: readonly (readonly [Uint8Array, PlutusData])[];
   } = {
     name: reqStr("name"),
     ticker: reqStr("ticker"),
@@ -1652,6 +1691,7 @@ export function decodeCip68MetadataDatum(pd: PlutusData): Cip68VaultMetadata {
   if (image !== undefined) result.image = image;
   if (url !== undefined) result.url = url;
   if (extraEntries.length > 0) result.extraEntries = extraEntries;
+  if (extraRawEntries.length > 0) result.extraRawEntries = extraRawEntries;
   return result;
 }
 
