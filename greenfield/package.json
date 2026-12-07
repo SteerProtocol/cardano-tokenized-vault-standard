@@ -1,0 +1,14 @@
+{
+  "name": "@cvs/greenfield",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "node --test 'packages/*/test/*.test.ts'",
+    "typecheck": "../reference/node_modules/.bin/tsc -p tsconfig.json --noEmit",
+    "build": "../reference/node_modules/.bin/tsc -p tsconfig.build.json"
+  }
+}

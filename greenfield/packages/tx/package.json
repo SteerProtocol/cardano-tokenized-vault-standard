@@ -1,0 +1,17 @@
+{
+  "name": "@cvs/tx",
+  "version": "0.1.0",
+  "description": "CVS-WIRE-3 provider-agnostic TxAdapter port, Blaze-ready builders, CIP-113 companion custody/escrow routing, ergonomic presets, and Conway Pre-Signing Verifier.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@cvs/core": "0.1.0",
+    "@cvs/schemas": "0.1.0"
+  },
+  "sideEffects": false
+}
