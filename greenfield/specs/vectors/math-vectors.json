@@ -1,0 +1,406 @@
+{
+  "standard": "CVS-WIRE-3",
+  "specRevision": "3.4-unified-owed-fees",
+  "constants": {
+    "BPS": "10000",
+    "MS_PER_YEAR": "31557600000",
+    "MGMT_FEE_DENOM": "315576000000000",
+    "UQTY_MAX": "340282366920938463463374607431768211455"
+  },
+  "coreConversionsAndFees": [
+    {
+      "name": "bootstrap_deposit_virtual_shares_1000",
+      "input": {
+        "E": "0",
+        "S": "0",
+        "Va": "1",
+        "Vs": "1000",
+        "entryBps": "0",
+        "gross": "1000000"
+      },
+      "expected": {
+        "gross": "1000000",
+        "fee": "0",
+        "net": "1000000",
+        "shares": "1000000000"
+      }
+    },
+    {
+      "name": "deposit_with_50bps_entry_fee",
+      "input": {
+        "E": "50000000",
+        "S": "48000000",
+        "Va": "1",
+        "Vs": "1000",
+        "entryBps": "50",
+        "gross": "10000000"
+      },
+      "expected": {
+        "gross": "10000000",
+        "fee": "49752",
+        "net": "9950248",
+        "shares": "9552436"
+      }
+    },
+    {
+      "name": "mint_with_50bps_entry_fee",
+      "input": {
+        "E": "50000000",
+        "S": "48000000",
+        "Va": "1",
+        "Vs": "1000",
+        "entryBps": "50",
+        "shares": "1000000"
+      },
+      "expected": {
+        "shares": "1000000",
+        "net": "1041645",
+        "fee": "5209",
+        "gross": "1046854"
+      }
+    },
+    {
+      "name": "withdraw_with_25bps_exit_fee",
+      "input": {
+        "E": "50000000",
+        "S": "48000000",
+        "Va": "1",
+        "Vs": "1000",
+        "exitBps": "25",
+        "net": "5000000"
+      },
+      "expected": {
+        "net": "5000000",
+        "fee": "12500",
+        "gross": "5012500",
+        "shares": "4812101"
+      }
+    },
+    {
+      "name": "redeem_with_25bps_exit_fee",
+      "input": {
+        "E": "50000000",
+        "S": "48000000",
+        "Va": "1",
+        "Vs": "1000",
+        "exitBps": "25",
+        "shares": "5000000"
+      },
+      "expected": {
+        "shares": "5000000",
+        "gross": "5208224",
+        "fee": "12989",
+        "net": "5195235"
+      }
+    },
+    {
+      "name": "18_decimal_128bit_deposit_and_redeem_no_profit",
+      "input": {
+        "E": "100000000000000000000000",
+        "S": "95000000000000000000000",
+        "Va": "1",
+        "Vs": "1000000",
+        "entryBps": "100",
+        "exitBps": "100",
+        "gross": "12345000000000000000000"
+      },
+      "expected": {
+        "deposit": {
+          "gross": "12345000000000000000000",
+          "fee": "122227722772277227723",
+          "net": "12222772277227722772277",
+          "shares": "11611633663366336755890"
+        },
+        "immediateRedeem": {
+          "shares": "11611633663366336755890",
+          "gross": "12222772277227722772276",
+          "fee": "121017547299284383884",
+          "net": "12101754729928438388392"
+        },
+        "noProfitHolds": true
+      }
+    },
+    {
+      "name": "dust_deposit_zero_shares_rejected_on_execution",
+      "input": {
+        "E": "10000000",
+        "S": "1000",
+        "Va": "1",
+        "Vs": "1",
+        "entryBps": "0",
+        "gross": "1"
+      },
+      "expected": {
+        "gross": "1",
+        "fee": "0",
+        "net": "1",
+        "shares": "0",
+        "executionAllowed": false
+      }
+    }
+  ],
+  "unifiedFeeAccrualAndClaim": [
+    {
+      "name": "quarter_year_accrual_and_bulk_claim_fee_shares",
+      "input": {
+        "E0": "1200000000",
+        "S0": "1000000000",
+        "Va": "1",
+        "Vs": "1000",
+        "mgmtBps": "200",
+        "perfBps": "2000",
+        "elapsedMs": "7889400000",
+        "hwmNum": "1",
+        "hwmDen": "1"
+      },
+      "expectedAccrual": {
+        "fMgmt": "6000000",
+        "fPerf": "38799800",
+        "fTotal": "44799800",
+        "owedFeesNext": "44799800",
+        "feeMgmtRemNext": "0",
+        "EPre": "1155200200",
+        "SPre": "1000000000",
+        "hwmNumNext": "1155200201",
+        "hwmDenNext": "1000001000"
+      },
+      "expectedBulkShareClaim": {
+        "feeShares": "38781022",
+        "fSettled": "44799800",
+        "owedFeesNext": "0",
+        "SNext": "1038781022",
+        "EHoldNext": "1200000000",
+        "hwmNumNext": "1200000001",
+        "hwmDenNext": "1038782022"
+      }
+    },
+    {
+      "name": "high_share_count_bulk_claim_ceil_settled_anti_loop",
+      "input": {
+        "E0": "1200000",
+        "S0": "1000000000",
+        "Va": "1",
+        "Vs": "1000",
+        "mgmtBps": "200",
+        "perfBps": "2000",
+        "elapsedMs": "7889400000",
+        "hwmNum": "1",
+        "hwmDen": "1000"
+      },
+      "expectedAccrual": {
+        "fMgmt": "6000",
+        "fPerf": "38800",
+        "fTotal": "44800",
+        "owedFeesNext": "44800",
+        "feeMgmtRemNext": "0",
+        "EPre": "1155200",
+        "SPre": "1000000000",
+        "hwmNumNext": "1155201",
+        "hwmDenNext": "1000001000"
+      },
+      "expectedBulkShareClaim": {
+        "feeShares": "38781168",
+        "fSettled": "44800",
+        "owedFeesNext": "0",
+        "SNext": "1038781168",
+        "EHoldNext": "1200000",
+        "hwmNumNext": "1200001",
+        "hwmDenNext": "1038782168"
+      }
+    },
+    {
+      "name": "genesis_mint1_virtual_hwm_anti_poisoning",
+      "input": {
+        "E0": "1",
+        "S0": "1",
+        "Va": "1",
+        "Vs": "1000",
+        "hwmNum": "1",
+        "hwmDen": "1000",
+        "perfBps": "2000"
+      },
+      "expected": {
+        "fMgmt": "0",
+        "fPerf": "0",
+        "fTotal": "0",
+        "owedFeesNext": "0",
+        "feeMgmtRemNext": "0",
+        "EPre": "1",
+        "SPre": "1",
+        "hwmNumNext": "2",
+        "hwmDenNext": "1001"
+      }
+    },
+    {
+      "name": "zero_griefing_fee_mgmt_rem_600_one_sec_txs_vs_single_10min_tx",
+      "input": {
+        "E0": "10000000",
+        "mgmtBps": "100",
+        "steps": 600,
+        "stepMs": "1000"
+      },
+      "expected": {
+        "totalMgmtFee": "1",
+        "finalRem": "284424000000000",
+        "matchesSingleTx": true
+      }
+    },
+    {
+      "name": "ten_year_idle_hyperbolic_cap_and_bulk_claim",
+      "input": {
+        "E0": "1000000000",
+        "S0": "1000000000",
+        "Va": "1",
+        "Vs": "1000",
+        "mgmtBps": "2000",
+        "elapsedMs": "315576000000"
+      },
+      "expectedAccrual": {
+        "fMgmt": "666666666",
+        "fPerf": "0",
+        "fTotal": "666666666",
+        "owedFeesNext": "666666666",
+        "feeMgmtRemNext": "0",
+        "EPre": "333333334",
+        "SPre": "1000000000",
+        "hwmNumNext": "1",
+        "hwmDenNext": "1"
+      },
+      "expectedBulkShareClaim": {
+        "feeShares": "2000001987",
+        "fSettled": "666666666",
+        "owedFeesNext": "0",
+        "SNext": "3000001987",
+        "EHoldNext": "1000000000"
+      }
+    },
+    {
+      "name": "perf_fee_excess_capped_to_real_holder_equity_E1",
+      "input": {
+        "E0": "100",
+        "S0": "100",
+        "Va": "1000",
+        "Vs": "1000",
+        "hwmNum": "1100",
+        "hwmDen": "11000",
+        "perfBps": "2000"
+      },
+      "expected": {
+        "fMgmt": "0",
+        "fPerf": "20",
+        "fTotal": "20",
+        "owedFeesNext": "20",
+        "feeMgmtRemNext": "0",
+        "EPre": "80",
+        "SPre": "100",
+        "hwmNumNext": "1080",
+        "hwmDenNext": "1100"
+      }
+    }
+  ],
+  "managedPullOracleNav": [
+    {
+      "Va": "1",
+      "Vs": "1000",
+      "entryBps": "30",
+      "idleAssets": "250000000",
+      "claimGrossExternalAssets": "800000000",
+      "claimTotalLiabilities": "50000000",
+      "claimNetEquity": "750000000",
+      "strategyNonce": "7",
+      "economicSupply": "900000000",
+      "effectiveNetEquity": "1000000000",
+      "depositQuote": {
+        "gross": "100000000",
+        "fee": "299103",
+        "net": "99700897",
+        "shares": "89730906"
+      },
+      "maxLiquidWithdrawNetWithZeroExitFee": "250000000"
+    },
+    {
+      "idleAssets": "40000000",
+      "claimGrossExternalAssets": "10000000",
+      "claimTotalLiabilities": "70000000",
+      "claimNetEquity": "-60000000",
+      "economicSupply": "500000000",
+      "effectiveNetEquity": "-20000000",
+      "expectedHealth": "Insolvent"
+    }
+  ],
+  "insolvencyWipeout": [
+    {
+      "idleAssets": "40000000",
+      "economicSupply": "500000000",
+      "sharesIn": "125000000",
+      "assetsOut": "10000000",
+      "exitFee": "0",
+      "receiverOutputRequired": true
+    },
+    {
+      "idleAssets": "0",
+      "economicSupply": "500000000",
+      "sharesIn": "125000000",
+      "assetsOut": "0",
+      "exitFee": "0",
+      "receiverOutputRequired": false,
+      "allowedByZeroOutputCarveOut": true
+    }
+  ],
+  "asyncSingleSnapshotBatch": {
+    "name": "mixed_batch_zero_net_mint_safety",
+    "input": {
+      "E": "100000000",
+      "S": "100000000",
+      "Va": "1",
+      "Vs": "1",
+      "depositGross": "10000000",
+      "redeemShares": "10000000"
+    },
+    "expected": {
+      "deposit": {
+        "gross": "10000000",
+        "fee": "0",
+        "net": "10000000",
+        "shares": "10000000"
+      },
+      "redeem": {
+        "shares": "10000000",
+        "gross": "10000000",
+        "fee": "0",
+        "net": "10000000"
+      },
+      "netShareDelta": "0",
+      "mintRedeemerRequired": false,
+      "stateSequenceDelta": "1"
+    }
+  },
+  "proRataEpochRealization": {
+    "partialFillAndComplementarySlippage": {
+      "input": {
+        "offered": "10000000",
+        "minimumOutput": "9500000",
+        "fillNum": "3",
+        "fillDen": "10"
+      },
+      "expected": {
+        "filledShares": "3000000",
+        "remainderShares": "7000000",
+        "settledMinimumOutput": "2850000",
+        "remainderMinimumOutput": "6650000",
+        "complementarySumMatches": true
+      }
+    },
+    "sybilResistantFloorDownCap": {
+      "offered": "150000",
+      "fillNum": "50",
+      "fillDen": "100",
+      "rawFilled": "75000",
+      "rawRemainder": "75000",
+      "minPartialRemainder": "100000",
+      "cappedFilled": "50000",
+      "cappedRemainder": "100000",
+      "sybilSafe": true
+    }
+  }
+}

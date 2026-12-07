@@ -1,0 +1,11 @@
+# Aiken build artifacts (plutus.json blueprint IS tracked!)
+contracts/build/
+
+# TypeScript / Node workspace artifacts
+node_modules/
+**/node_modules/
+**/dist/
+**/*.tsbuildinfo
+.turbo/
+coverage/
+.DS_Store
