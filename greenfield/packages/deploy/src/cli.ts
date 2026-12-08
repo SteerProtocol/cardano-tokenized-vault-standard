@@ -225,6 +225,10 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       // Ensure loadLiveDeployEnv validates HOLDER_ADDRESS_BECH32 against the effective CLI --network
       scopedEnv["CVS_NETWORK"] = values.network;
     }
+    if (typeof values.holder === "string") {
+      // CLI --holder overrides ambient/.env HOLDER_ADDRESS_BECH32 so a different-network env value does not fail validation
+      Reflect.deleteProperty(scopedEnv, "HOLDER_ADDRESS_BECH32");
+    }
     const envCfg = loadLiveDeployEnv(scopedEnv);
     const network: DeploymentNetwork =
       typeof values.network === "string"
@@ -503,6 +507,11 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         };
       }
 
+      const explicitHolderAddress =
+        typeof values.holder === "string"
+          ? resolveAddressFromBech32OrHex(values.holder, networkId, network)
+          : undefined;
+
       const { blueprint, blueprintHash, compilerVersion } = readBlueprintWithMeta(blueprintPath);
       const live = await createLiveBlazeTxAdapter(effectiveEnv);
       try {
@@ -520,7 +529,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           slotConfig,
           payerAddress: live.payerAddress,
           payerKeyHash: live.payerKeyHash,
-          holderAddress: live.holderAddress,
+          holderAddress: explicitHolderAddress ?? live.holderAddress,
           manifestPath,
           ...(existingManifest ? { manifest: existingManifest } : {}),
           awaitConfirmation: (txHash) => live.awaitConfirmation(txHash, 180_000),

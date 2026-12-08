@@ -476,7 +476,12 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
           const policy = idHex.slice(0, 56);
           const nameHex = idHex.slice(56);
           const normKey = `${policy}.${nameHex}`;
-          assets[normKey] = (assets[normKey] ?? 0n) + qty;
+          const next = (assets[normKey] ?? 0n) + qty;
+          if (next === 0n) {
+            delete assets[normKey];
+          } else {
+            assets[normKey] = next;
+          }
         }
       }
       const inlineCbor = out.datum?.()?.asInlineData?.()?.toCbor();

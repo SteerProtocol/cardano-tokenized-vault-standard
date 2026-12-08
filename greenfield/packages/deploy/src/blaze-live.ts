@@ -94,6 +94,10 @@ export function normalizeBlockfrostUrl(url: string): string {
   return `${url.trim().replace(/\/+$/, "")}/`;
 }
 
+export function normalizeKupoUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
 export function validateHolderAddressForNetwork(
   holderAddressBech32: string,
   expectedNetworkId: CardanoNetworkId,
@@ -120,7 +124,8 @@ export function loadLiveDeployEnv(env: NodeJS.ProcessEnv = process.env): LiveDep
   const rawBlockfrostUrl = readOptionalEnv(env, "BLOCKFROST_URL");
   const blockfrostUrl = rawBlockfrostUrl ? normalizeBlockfrostUrl(rawBlockfrostUrl) : undefined;
   const ogmiosUrl = readOptionalEnv(env, "OGMIOS_URL");
-  const kupoUrl = readOptionalEnv(env, "KUPO_URL");
+  const rawKupoUrl = readOptionalEnv(env, "KUPO_URL");
+  const kupoUrl = rawKupoUrl ? normalizeKupoUrl(rawKupoUrl) : undefined;
   const deployerSeedPhrase = readOptionalEnv(env, "DEPLOYER_SEED_PHRASE");
   const deployerPrivateKeyHex = readOptionalEnv(env, "DEPLOYER_PRIVATE_KEY_HEX");
   const holderAddressBech32 = readOptionalEnv(env, "HOLDER_ADDRESS_BECH32");
@@ -186,7 +191,7 @@ function parseOgmiosUrlToConnection(ogmiosUrl: string): Connection {
   const authority = parsed.host;
   return createConnectionObject({
     address: {
-      http: `${httpProto}//${authority}${pathSuffix}${search}`,
+      http: `${httpProto}//${authority}${pathSuffix}`,
       webSocket: `${wsProto}//${authority}${pathSuffix}${search}`,
     },
   });
@@ -382,6 +387,62 @@ export interface ReadOnlyLiveBlazeAdapterHandle {
   cleanup(): Promise<void>;
 }
 
+async function closeBlazeOgmiosClient(ogmiosClient: { connect(): unknown }): Promise<void> {
+  try {
+    const ws = ogmiosClient.connect() as
+      | {
+          readonly readyState?: number;
+          readonly OPEN?: number;
+          readonly CONNECTING?: number;
+          close?: () => void;
+          addEventListener?: (
+            type: string,
+            listener: () => void,
+            opts?: { once?: boolean },
+          ) => void;
+          once?: (type: string, listener: () => void) => void;
+          onclose?: ((event?: unknown) => void) | null;
+        }
+      | null
+      | undefined;
+    if (!ws) return;
+    const openState = ws.OPEN ?? 1;
+    const connectingState = ws.CONNECTING ?? 0;
+    if (ws.readyState !== openState && ws.readyState !== connectingState) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, 1_500);
+      timer.unref?.();
+      if (typeof ws.addEventListener === "function") {
+        ws.addEventListener("close", done, { once: true });
+      } else if (typeof ws.once === "function") {
+        ws.once("close", done);
+      } else {
+        const prevOnClose = ws.onclose;
+        ws.onclose = (ev) => {
+          prevOnClose?.(ev);
+          done();
+        };
+      }
+      try {
+        ws.close?.();
+      } catch {
+        done();
+      }
+    });
+  } catch {
+    // ignore WebSocket close error
+  }
+}
+
 async function createConfiguredProvider(
   config: LiveDeployEnvConfig,
   cleanups: (() => Promise<void>)[],
@@ -389,11 +450,11 @@ async function createConfiguredProvider(
   if (config.kupoUrl && config.ogmiosUrl) {
     const { Unwrapped } = await import("@blaze-cardano/ogmios");
     const ogmiosClient = await Unwrapped.Ogmios.new(config.ogmiosUrl);
-    cleanups.push(async () => {
-      await ogmiosClient.kill();
-    });
+    // `@blaze-cardano/ogmios@0.0.7`'s `kill()` never calls `resolve()` when `ws` is open;
+    // close the underlying WebSocket directly with a bounded safety timer instead.
+    cleanups.push(() => closeBlazeOgmiosClient(ogmiosClient));
     const provider = new Kupmios(
-      config.kupoUrl,
+      normalizeKupoUrl(config.kupoUrl),
       ogmiosClient as unknown as ConstructorParameters<typeof Kupmios>[1],
     );
     // Explicitly align Kupmios provider network metadata with config so HotWallet / HotSingleWallet

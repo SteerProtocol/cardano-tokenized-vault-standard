@@ -28,6 +28,7 @@ import {
   bech32Encode,
   buildPublishReferenceScriptTx,
   computeReferenceScriptMinLovelace,
+  createMockEd25519Keypair,
   decodeConwayTransaction,
   encodeCardanoAddressHex,
   encodeRewardAccountHex,
@@ -56,6 +57,7 @@ import {
   loadLiveDeployEnv,
   loadManifest,
   normalizeBlockfrostUrl,
+  normalizeKupoUrl,
   parseManifest,
   runCli,
   runCvsE2eScenario,
@@ -918,7 +920,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     await h1.close();
 
     const h2 = createOgmiosLiveHelper("wss://[::1]:1443/ogmios/?apiKey=test123");
-    assert.equal(h2.connection.address.http, "https://[::1]:1443/ogmios?apiKey=test123");
+    assert.equal(h2.connection.address.http, "https://[::1]:1443/ogmios");
     assert.equal(h2.connection.address.webSocket, "wss://[::1]:1443/ogmios?apiKey=test123");
     await h2.close();
   });
@@ -1080,7 +1082,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
         payerKeyHash: payerVkh,
         holderAddress: holderAddr,
       });
-      await assert.rejects(() => deployer.publishGlobalRefScripts(), /below floor/i);
+      await assert.rejects(() => deployer.publishGlobalRefScripts(), /expected exact payer net/i);
       assert.equal(getSignCalls(), 0, "Phase 1 MUST NOT call signTx when attacker drains ADA");
     }
 
@@ -1168,5 +1170,439 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.equal(regRes.registered.length, 0);
     assert.equal(regRes.skipped.length, 7);
     assert.equal(regRes.manifest.registeredWithdrawScripts.length, 7);
+  });
+
+  it("[HIGH-1] auto-computes Conway min-UTxO for CIP-68 & CIP-113 vaults >= Blaze calculateMinAda and rejects underfunded overrides", async () => {
+    const kp = await createMockEd25519Keypair();
+    const payerVkh: Hash28 = kp.vkh;
+    const payerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: payerVkh },
+      stakeCredential: null,
+    };
+    const fundingUtxos: Utxo[] = [
+      {
+        ref: { transactionId: "c1".repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(150_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+      {
+        ref: { transactionId: "c2".repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(150_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+      {
+        ref: { transactionId: "c3".repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(10_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+    ];
+
+    const capturedEvaluated: EvaluatedTx[] = [];
+    let signCalls = 0;
+    const inner = new InMemoryMockTxAdapter({
+      utxos: fundingUtxos,
+      keypairs: [kp],
+      networkId: 0,
+      slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+    });
+    const spyAdapter: TxAdapter = {
+      name: "spy-mock",
+      getProtocolParameters: () => inner.getProtocolParameters(),
+      getUtxosAt: (addr) => inner.getUtxosAt(addr),
+      async buildAndEvaluate(plan) {
+        const ev = await inner.buildAndEvaluate(plan);
+        capturedEvaluated.push(ev);
+        return ev;
+      },
+      async signTx(ev) {
+        signCalls += 1;
+        return inner.signTx(ev);
+      },
+      submitTx: (signed) => inner.submitTx(signed),
+    };
+
+    const manifest = buildCompleteValidManifest(payerAddr);
+    const deployer = new CvsDeployer({
+      adapter: spyAdapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: payerVkh,
+      holderAddress: payerAddr,
+      manifest,
+    });
+
+    // Reject explicit underfunded storageLovelace / metadataLovelace / registryLovelace BEFORE signTx
+    await assert.rejects(
+      () =>
+        deployer.deployVault({
+          shareMode: "Cip68Default",
+          storageLovelace: 1_000_000n,
+        }),
+      /below Conway minimum UTxO/i,
+    );
+    await assert.rejects(
+      () =>
+        deployer.deployVault({
+          shareMode: "Cip68Default",
+          metadataLovelace: 500_000n,
+        }),
+      /below Conway minimum UTxO/i,
+    );
+    await assert.rejects(
+      () =>
+        deployer.bootstrapFactory({
+          registryLovelace: 1_000_000n,
+        }),
+      /below Conway minimum UTxO/i,
+    );
+    assert.equal(signCalls, 0, "Underfunded explicit lovelace must fail fast before signTx");
+
+    // Default CIP-68 vault auto-computes storageLovelace & metadataLovelace >= real Blaze calculateMinAda
+    const cip68Res = await deployer.deployVault({
+      shareMode: "Cip68Default",
+      vaultKind: "hybrid",
+      shareLabel: "svADA",
+    });
+    assert.ok(cip68Res.config.storageLovelace > 2_000_000n, "CONFIG datum requires > 2 ADA under Conway");
+    const cip68Eval = capturedEvaluated.at(-1)!;
+    const cip68CoreTx = Core.Transaction.fromCbor(Core.HexBlob(cip68Eval.txHex));
+    for (const coreOut of cip68CoreTx.body().outputs()) {
+      const minAda = calculateMinAda(coreOut, 4310);
+      assert.ok(
+        coreOut.amount().coin() >= minAda,
+        `CIP-68 output coin ${coreOut.amount().coin()} < Blaze calculateMinAda ${minAda}`,
+      );
+    }
+
+    // Default CIP-113 vault (+ companion custody) auto-computes storageLovelace & companionLovelace >= Blaze calculateMinAda
+    const cip113Protocol = {
+      programmableLogicBase: "71".repeat(28),
+      programmableLogicGlobal: "72".repeat(28),
+      protocolParamsPolicy: "73".repeat(28),
+      registryPolicy: "74".repeat(28),
+    };
+    const cip113Res = await deployer.deployVault({
+      shareMode: "Cip113Programmable",
+      vaultKind: "hybrid",
+      underlying: { kind: "NativeAsset", policy: "75".repeat(28), name: bytesToHex(utf8ToBytes("USDM")) },
+      underlyingCip113: cip113Protocol,
+      shareLabel: "svUSDM",
+      cip113Shares: {
+        sharePolicy: "76".repeat(28),
+        protocol: cip113Protocol,
+        transferValidator: "77".repeat(28),
+      },
+      registerIssuanceLogic: true,
+    });
+    assert.ok(cip113Res.config.storageLovelace > 2_000_000n, "CIP-113 CONFIG datum requires > 2 ADA under Conway");
+    const cip113Eval = capturedEvaluated.at(-1)!;
+    const cip113CoreTx = Core.Transaction.fromCbor(Core.HexBlob(cip113Eval.txHex));
+    for (const coreOut of cip113CoreTx.body().outputs()) {
+      const minAda = calculateMinAda(coreOut, 4310);
+      assert.ok(
+        coreOut.amount().coin() >= minAda,
+        `CIP-113 output coin ${coreOut.amount().coin()} < Blaze calculateMinAda ${minAda}`,
+      );
+    }
+  });
+
+  it("[HIGH-3] Base payer (P, S) + Enterprise holder (P, null) rejects refOutput-sized diversion to attacker BEFORE signTx", async () => {
+    const payerVkh: Hash28 = "33".repeat(28);
+    const payerStakeVkh: Hash28 = "66".repeat(28);
+    const attackerVkh: Hash28 = "ee".repeat(28);
+
+    const basePayerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: payerVkh },
+      stakeCredential: {
+        type: "Inline",
+        credential: { type: "VerificationKey", hash: payerStakeVkh },
+      },
+    };
+    const enterpriseHolderAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: payerVkh },
+      stakeCredential: null,
+    };
+    const attackerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: attackerVkh },
+      stakeCredential: null,
+    };
+
+    const fundingUtxo: Utxo = {
+      ref: { transactionId: "d1".repeat(32), outputIndex: 0 },
+      address: basePayerAddr,
+      value: mkValue(200_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const inner = new InMemoryMockTxAdapter({
+      utxos: [fundingUtxo],
+      networkId: 0,
+      slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+    });
+    let signCalls = 0;
+
+    const divertingAdapter: TxAdapter = {
+      name: "diverting-mock",
+      getProtocolParameters: () => inner.getProtocolParameters(),
+      getUtxosAt: (addr) => inner.getUtxosAt(addr),
+      async buildAndEvaluate(plan: TxPlan): Promise<EvaluatedTx> {
+        const refOut = plan.outputs.find((o) => o.referenceScriptHash !== null);
+        assert.ok(refOut, "Expected a reference-script output in Phase 1 plan");
+        const stolenLovelace = refOut.value.lovelace;
+        const tamperedOutputs: PlannedOutput[] = plan.outputs.map((o) => {
+          if (o.referenceScriptHash === null && o.value.lovelace > stolenLovelace + 2_000_000n) {
+            return {
+              ...o,
+              value: mkValue(o.value.lovelace - stolenLovelace, o.value.assets),
+            };
+          }
+          return o;
+        });
+        tamperedOutputs.push({
+          address: attackerAddr,
+          value: mkValue(stolenLovelace),
+          datum: null,
+          referenceScriptHash: null,
+        });
+        return inner.buildAndEvaluate({ ...plan, outputs: tamperedOutputs });
+      },
+      async signTx(ev) {
+        signCalls += 1;
+        return inner.signTx(ev);
+      },
+      submitTx: (signed) => inner.submitTx(signed),
+    };
+
+    const deployer = new CvsDeployer({
+      adapter: divertingAdapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: basePayerAddr,
+      payerKeyHash: payerVkh,
+      holderAddress: enterpriseHolderAddr,
+    });
+
+    await assert.rejects(() => deployer.publishGlobalRefScripts(), /expected exact payer net/i);
+    assert.equal(signCalls, 0, "MUST reject Base-payer/Enterprise-holder diversion BEFORE signTx");
+  });
+
+  it("[MEDIUM-2] passes pure-ADA collateralInputs >= 5 ADA on blaze-cardano in Phases 3 & 4 (never multi-asset)", async () => {
+    const kp = await createMockEd25519Keypair();
+    const payerVkh: Hash28 = kp.vkh;
+    const payerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: payerVkh },
+      stakeCredential: null,
+    };
+    const multiAssetUtxo: Utxo = {
+      ref: { transactionId: "e0".repeat(32), outputIndex: 0 },
+      address: payerAddr,
+      value: mkValue(50_000_000n, { [assetKey("cc".repeat(28), "deadbeef")]: 1n }),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const pureSeedUtxo: Utxo = {
+      ref: { transactionId: "e1".repeat(32), outputIndex: 0 },
+      address: payerAddr,
+      value: mkValue(80_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const pureCollateralUtxo: Utxo = {
+      ref: { transactionId: "e2".repeat(32), outputIndex: 0 },
+      address: payerAddr,
+      value: mkValue(6_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const observedCollateralPlans: Utxo[][] = [];
+    const inner = new InMemoryMockTxAdapter({
+      utxos: [multiAssetUtxo, pureSeedUtxo, pureCollateralUtxo],
+      keypairs: [kp],
+      networkId: 0,
+      slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+    });
+    const fakeBlazeAdapter: TxAdapter = {
+      name: "blaze-cardano",
+      getProtocolParameters: () => inner.getProtocolParameters(),
+      getUtxosAt: (addr) => inner.getUtxosAt(addr),
+      async buildAndEvaluate(plan: TxPlan): Promise<EvaluatedTx> {
+        observedCollateralPlans.push([...plan.collateralInputs]);
+        // Simulate Blaze `.complete()` adding change + collateral return
+        const totalOut = plan.outputs.reduce((a, o) => a + o.value.lovelace, 0n);
+        const totalIn = plan.inputs.reduce((a, u) => a + u.value.lovelace, 0n);
+        const fee = 400_000n;
+        const change = totalIn - totalOut - fee;
+        const col = plan.collateralInputs[0];
+        return inner.buildAndEvaluate({
+          ...plan,
+          outputs: [
+            ...plan.outputs,
+            {
+              address: payerAddr,
+              value: mkValue(change),
+              datum: null,
+              referenceScriptHash: null,
+            },
+          ],
+          feeLovelace: fee,
+          ...(col
+            ? {
+                collateralReturn: {
+                  address: col.address,
+                  value: mkValue(col.value.lovelace - 1_500_000n),
+                  datum: null,
+                  referenceScriptHash: null,
+                },
+                totalCollateral: 1_500_000n,
+              }
+            : {}),
+        });
+      },
+      signTx: (ev) => inner.signTx(ev),
+      submitTx: (signed) => inner.submitTx(signed),
+    };
+
+    const deployer = new CvsDeployer({
+      adapter: fakeBlazeAdapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: payerVkh,
+      holderAddress: payerAddr,
+      manifest: buildCompleteValidManifest(payerAddr),
+    });
+
+    await deployer.bootstrapFactory();
+    await deployer.deployVault({ shareMode: "Cip68Default", vaultKind: "hybrid" });
+    assert.equal(observedCollateralPlans.length, 2);
+    for (const cols of observedCollateralPlans) {
+      assert.equal(cols.length, 1);
+      assert.equal(cols[0]!.ref.transactionId, pureCollateralUtxo.ref.transactionId);
+      assert.equal(Object.keys(cols[0]!.value.assets).length, 0);
+      assert.ok(cols[0]!.value.lovelace >= 5_000_000n);
+    }
+  });
+
+  it("[LOW-1 & LOW-2] resets stale Phase 2 backfill txHash on changed scriptHash, strips KUPO_URL trailing slash, and lets CLI --holder override .env HOLDER_ADDRESS_BECH32", async () => {
+    const payerVkh: Hash28 = "91".repeat(28);
+    const payerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: payerVkh },
+      stakeCredential: null,
+    };
+
+    // [LOW-1] Stale manifest record with different scriptHash & old txHash must backfill txHash = "0".repeat(64)
+    const staleManifest = createEmptyManifest({
+      network: "preprod",
+      networkId: 0,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      holderAddressHex: encodeCardanoAddressHex(0, payerAddr),
+    });
+    const staleWithOldHash = parseManifest({
+      ...staleManifest,
+      registeredWithdrawScripts: [
+        {
+          scriptName: GLOBAL_WITHDRAW_ZERO_KEYS[0]!,
+          scriptHash: "ff".repeat(28),
+          txHash: "ab".repeat(32),
+        },
+      ],
+    });
+    const mockAdapter = new InMemoryMockTxAdapter({
+      utxos: [],
+      networkId: 0,
+      slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+    });
+    const deployer = new CvsDeployer({
+      adapter: mockAdapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: payerVkh,
+      holderAddress: payerAddr,
+      manifest: staleWithOldHash,
+      checkStakeRegistered: async () => true,
+    });
+    const regRes = await deployer.registerGlobalWithdrawScripts();
+    assert.equal(regRes.registered.length, 0);
+    assert.equal(regRes.skipped.length, 7);
+    const updatedRec = regRes.manifest.registeredWithdrawScripts.find(
+      (r) => r.scriptName === GLOBAL_WITHDRAW_ZERO_KEYS[0],
+    );
+    assert.ok(updatedRec);
+    assert.notEqual(updatedRec.scriptHash, "ff".repeat(28));
+    assert.equal(
+      updatedRec.txHash,
+      "0".repeat(64),
+      "Backfilled record with changed scriptHash MUST record zero txHash (never copy stale txHash)",
+    );
+
+    // [LOW-2a] KUPO_URL trailing slash stripped
+    const envWithKupo = loadLiveDeployEnv({
+      KUPO_URL: "https://kupo.example.com/v1///",
+    });
+    assert.equal(envWithKupo.kupoUrl, "https://kupo.example.com/v1");
+    assert.equal(normalizeKupoUrl("http://127.0.0.1:1442/"), "http://127.0.0.1:1442");
+
+    // [LOW-2b] CLI --network mainnet --holder <mainnetAddr> succeeds even when --env-file has preview HOLDER_ADDRESS_BECH32
+    const previewHolderHex = encodeCardanoAddressHex(0, {
+      paymentCredential: { type: "VerificationKey", hash: "11".repeat(28) },
+      stakeCredential: null,
+    });
+    const previewHolderBech32 = bech32Encode("addr_test", hexToBytes(previewHolderHex));
+
+    const mainnetHolderHex = encodeCardanoAddressHex(1, {
+      paymentCredential: { type: "VerificationKey", hash: "22".repeat(28) },
+      stakeCredential: null,
+    });
+    const mainnetHolderBech32 = bech32Encode("addr", hexToBytes(mainnetHolderHex));
+
+    const envFilePath = join(SHARED_TMP_DIR, "preview-holder.env");
+    writeFileSync(
+      envFilePath,
+      `CVS_NETWORK=preview\nHOLDER_ADDRESS_BECH32=${previewHolderBech32}\n`,
+      "utf8",
+    );
+    const missingMainnetManifest = join(SHARED_TMP_DIR, "mainnet-override.manifest.json");
+    const cap = makeCliCapture();
+    const code = await runCli(
+      [
+        "plan",
+        "--env-file",
+        envFilePath,
+        "--network",
+        "mainnet",
+        "--holder",
+        mainnetHolderBech32,
+        "--manifest",
+        missingMainnetManifest,
+        "--json",
+      ],
+      cap.io,
+    );
+    assert.equal(code, 0, `Unexpected stderr: ${cap.stderrLines.join("\n")}`);
+    const parsed = JSON.parse(cap.stdoutLines.join("\n")) as {
+      readonly network: string;
+      readonly networkId: number;
+    };
+    assert.equal(parsed.network, "mainnet");
+    assert.equal(parsed.networkId, 1);
   });
 });
