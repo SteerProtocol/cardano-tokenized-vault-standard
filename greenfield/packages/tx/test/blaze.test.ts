@@ -6,9 +6,11 @@ import {
   CVS_MAGIC_HEX,
   TOKEN_CONFIG_HEX,
   TOKEN_STATE_HEX,
+  blake2b224Hex,
   bytesToHex,
   compareBytes,
   compareOutRef,
+  concatBytes,
   decodePlutusData,
   hexToBytes,
   utf8ToBytes,
@@ -30,13 +32,18 @@ import {
   BlazeTxAdapter,
   BoundedTtlCache,
   CARDANO_SLOT_CONFIGS,
+  InMemoryMockTxAdapter,
   assetKey,
   attachVkeyWitnessesToConwayTx,
   bech32Encode,
   buildInitializeVaultTx,
+  buildPublishReferenceScriptTx,
+  buildRegisterWithdrawScriptsTx,
   buildSyncTx,
   companionCustodyAddress,
   compareLedgerRewardAccount,
+  computeOutputMinLovelace,
+  computeReferenceScriptMinLovelace,
   createBlazeCoreBridge,
   createMockEd25519Keypair,
   cvsPresets,
@@ -45,8 +52,10 @@ import {
   decodeRewardAccountHex,
   encodeCardanoAddressHex,
   encodeConwayTransaction,
+  encodeConwayTxOutputsCbor,
   encodeRewardAccountHex,
   expectedStateAddress,
+  mergeValues,
   mkValue,
   posixMsToSlot,
   verifySignedWitnessBinding,
@@ -61,6 +70,7 @@ import {
   type DecodedVkeyWitness,
   type MockEd25519Keypair,
   type PlannedCertificate,
+  type PlannedOutput,
   type TxPlan,
   type Utxo,
   type Value,
@@ -1084,12 +1094,15 @@ describe("@cvs/tx BlazeTxAdapter (CIP-19 helpers + full CIP-113 Blaze flow)", ()
 
     // makeTxUnspentOutput attaches referenceScriptCbor via out.setScriptRef
     const scriptCbor = "4e4d01000033222220051200120011";
+    const scriptCborHash = blake2b224Hex(
+      concatBytes([new Uint8Array([0x03]), hexToBytes(scriptCbor)]),
+    );
     const refUtxoWithScript: Utxo = {
       ref: { transactionId: "a1".repeat(32), outputIndex: 0 },
       address: VK_USER_ADDR,
       value: mkValue(2_000_000n),
       datum: null,
-      referenceScriptHash: "cc".repeat(28),
+      referenceScriptHash: scriptCborHash,
       referenceScriptCbor: scriptCbor,
     };
     bridgeBech32Pool.makeTxUnspentOutput(refUtxoWithScript, 0);
@@ -1317,5 +1330,1404 @@ describe("@cvs/tx BlazeTxAdapter (CIP-19 helpers + full CIP-113 Blaze flow)", ()
     assert.equal(undefCache.size, 1);
     assert.equal(undefCache.get(undefined), undefined);
     assert.equal(undefCache.get("next"), 2);
+  });
+});
+
+describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Registration & Verifier", () => {
+  const realValidator = [...bp.validators.values()].find((v) => !v.parameterized)!;
+  assert.ok(realValidator, "Expected at least one non-parameterized validator in plutus.json");
+  const realScriptHex = realValidator.compiledCodeHex;
+  const realScriptHash = realValidator.hash;
+
+  const secondValidator = [...bp.validators.values()].find(
+    (v) => !v.parameterized && v.hash !== realScriptHash,
+  )!;
+  assert.ok(secondValidator, "Expected a second non-parameterized validator in plutus.json");
+  const secondScriptHex = secondValidator.compiledCodeHex;
+  const secondScriptHash = secondValidator.hash;
+
+  it("buildPublishReferenceScriptTx: valid publication, exact min-UTxO convergence, override, hash mismatch, oversize, and insufficient ADA", async () => {
+    const fundingUtxo: Utxo = {
+      ref: { transactionId: "12".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(200_000_000n, { [USDM_KEY]: 500n }),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    // Exact min-UTxO calculation matches 4310 * (160 + exactOutputCborLen)
+    const minAda = computeReferenceScriptMinLovelace({
+      address: VK_FEE_ADDR,
+      scriptCborHex: realScriptHex,
+      datum: null,
+      coinsPerUtxoByte: 4_310n,
+      networkId: 0,
+    });
+    const exactOutLen =
+      encodeConwayTxOutputsCbor(0, [
+        {
+          address: VK_FEE_ADDR,
+          value: mkValue(minAda),
+          datum: null,
+          referenceScript: { version: 3, bytes: hexToBytes(realScriptHex) },
+        },
+      ]).length - 1;
+    assert.equal(minAda, 4_310n * BigInt(160 + exactOutLen));
+
+    // Valid publication with change carrying native assets + auto-converged linear minFee
+    const plan = buildPublishReferenceScriptTx({
+      scriptHash: realScriptHash.toUpperCase(),
+      scriptCborHex: realScriptHex.toUpperCase(),
+      holderAddress: VK_FEE_ADDR,
+      fundingInputs: [fundingUtxo],
+      changeAddress: VK_ADMIN_ADDR,
+      networkId: 0,
+    });
+    assert.equal(plan.intent, "publish_reference_script");
+    assert.equal(plan.outputs.length, 2);
+    assert.equal(plan.outputs[0]!.value.lovelace, minAda);
+    assert.equal(plan.outputs[0]!.referenceScriptHash, realScriptHash);
+    assert.equal(plan.outputs[0]!.referenceScriptCbor, realScriptHex);
+    assert.ok(plan.feeLovelace > 750_000n);
+    assert.equal(plan.outputs[1]!.value.lovelace, 200_000_000n - minAda - plan.feeLovelace);
+    assert.equal(plan.outputs[1]!.value.assets[USDM_KEY], 500n);
+    assert.equal(plan.outputs[1]!.referenceScriptHash, null);
+
+    const mockAdapter = new InMemoryMockTxAdapter({
+      utxos: [fundingUtxo],
+      keypairs: ALL_KEYPAIRS,
+      networkId: 0,
+    });
+    const evaluated = await mockAdapter.buildAndEvaluate(plan);
+    const decoded = decodeConwayTransaction(hexToBytes(evaluated.txHex), { strictCanonical: true });
+    assert.equal(decoded.body.outputs[0]!.referenceScript?.version, 3);
+    assert.equal(decoded.body.outputs[0]!.referenceScriptHash, realScriptHash);
+    assert.equal(decoded.body.outputs[1]!.referenceScript, null);
+
+    const approval = verifyWalletEffects(evaluated, {
+      userCredentials: [VK_ADMIN_ADDR.paymentCredential],
+      expectedMint: {},
+      allowedSigners: [],
+      allowReferenceScriptsOnOutputs: true,
+      expectedReferenceScriptHashes: [realScriptHash],
+      networkId: 0,
+    });
+    assert.equal(approval.userNetDeltas.lovelace, -(minAda + plan.feeLovelace));
+    const signed = await mockAdapter.signTx(evaluated);
+    await verifySignedWitnessBinding(approval, signed);
+
+    // Valid with holderDatum + minLovelaceOverride >= minAda + exact zero change (no change output)
+    const holderDatum: PlutusData = { kind: "int", value: 42n };
+    const minAdaWithDatum = computeReferenceScriptMinLovelace({
+      address: VK_FEE_ADDR,
+      scriptCborHex: realScriptHex,
+      datum: holderDatum,
+      networkId: 0,
+    });
+    assert.ok(minAdaWithDatum > minAda);
+    const exactOverride = minAdaWithDatum + 100_000n;
+    const explicitLargeFee = 1_000_000n;
+    const exactFunding: Utxo = {
+      ref: { transactionId: "13".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(exactOverride + explicitLargeFee),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const exactPlan = buildPublishReferenceScriptTx({
+      scriptHash: realScriptHash,
+      scriptCborHex: realScriptHex,
+      holderAddress: VK_FEE_ADDR,
+      holderDatum,
+      fundingInputs: [exactFunding],
+      changeAddress: VK_ADMIN_ADDR,
+      minLovelaceOverride: exactOverride,
+      feeLovelace: explicitLargeFee,
+      networkId: 0,
+    });
+    assert.equal(exactPlan.outputs.length, 1);
+    assert.equal(exactPlan.outputs[0]!.value.lovelace, exactOverride);
+    assert.deepEqual(exactPlan.outputs[0]!.datum, holderDatum);
+
+    // Reject minLovelaceOverride below min-UTxO
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: realScriptHash,
+          scriptCborHex: realScriptHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [fundingUtxo],
+          changeAddress: VK_ADMIN_ADDR,
+          minLovelaceOverride: minAda - 1n,
+        }),
+      /below exact min-UTxO lovelace/,
+    );
+
+    // Reject hash mismatch
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: secondScriptHash,
+          scriptCborHex: realScriptHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [fundingUtxo],
+          changeAddress: VK_ADMIN_ADDR,
+        }),
+      /does not match expected scriptHash/,
+    );
+
+    // Reject oversize canonical CBOR script (> 16,384 B including tx overhead + witness allowance)
+    const hugePayloadLen = 16_300;
+    const hugeScriptBytes = new Uint8Array(3 + hugePayloadLen);
+    hugeScriptBytes[0] = 0x59;
+    hugeScriptBytes[1] = (hugePayloadLen >>> 8) & 0xff;
+    hugeScriptBytes[2] = hugePayloadLen & 0xff;
+    hugeScriptBytes.fill(0xab, 3);
+    const hugeScriptHex = bytesToHex(hugeScriptBytes);
+    const hugeScriptHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), hugeScriptBytes]));
+    const hugeFunding: Utxo = {
+      ref: { transactionId: "14".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(200_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: hugeScriptHash,
+          scriptCborHex: hugeScriptHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [hugeFunding],
+          changeAddress: VK_ADMIN_ADDR,
+        }),
+      /exceeds maxTxBytes/,
+    );
+
+    // Reject insufficient total ADA
+    const tinyFunding: Utxo = {
+      ref: { transactionId: "15".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(minAda), // misses fee!
+      datum: null,
+      referenceScriptHash: null,
+    };
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: realScriptHash,
+          scriptCborHex: realScriptHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [tinyFunding],
+          changeAddress: VK_ADMIN_ADDR,
+        }),
+      /insufficient funding lovelace/,
+    );
+
+    // Reject insufficient change min-ADA (computed dynamically via computeOutputMinLovelace)
+    const pureMinChange = computeOutputMinLovelace({
+      address: VK_ADMIN_ADDR,
+      networkId: 0,
+    });
+    const dustChangePureAda: Utxo = {
+      ref: { transactionId: "16".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(minAda + explicitLargeFee + pureMinChange - 1n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: realScriptHash,
+          scriptCborHex: realScriptHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [dustChangePureAda],
+          changeAddress: VK_ADMIN_ADDR,
+          feeLovelace: explicitLargeFee,
+        }),
+      /below change min-ADA/,
+    );
+
+    const usdmMinChange = computeOutputMinLovelace({
+      address: VK_ADMIN_ADDR,
+      assets: { [USDM_KEY]: 1n },
+      networkId: 0,
+    });
+    assert.ok(usdmMinChange > pureMinChange);
+    const dustChangeMultiAsset: Utxo = {
+      ref: { transactionId: "17".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(minAda + explicitLargeFee + usdmMinChange - 1n, { [USDM_KEY]: 1n }),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: realScriptHash,
+          scriptCborHex: realScriptHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [dustChangeMultiAsset],
+          changeAddress: VK_ADMIN_ADDR,
+          feeLovelace: explicitLargeFee,
+        }),
+      /below change min-ADA/,
+    );
+  });
+
+  it("buildRegisterWithdrawScriptsTx: deduplication, N * 2 ADA + fee math, empty rejection, insufficient ADA, and Conway verification", async () => {
+    const fundingUtxo: Utxo = {
+      ref: { transactionId: "21".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(15_000_000n, { [USDM_KEY]: 777n }),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const h1 = realScriptHash;
+    const h2 = secondScriptHash;
+    const h3 = "ee".repeat(28);
+
+    // Deduplicates preserving first-occurrence order (case-insensitive)
+    const plan = buildRegisterWithdrawScriptsTx({
+      scriptHashes: [h2.toUpperCase(), h1, h2, h3.toUpperCase(), h1.toUpperCase()],
+      fundingInputs: [fundingUtxo],
+      changeAddress: VK_ADMIN_ADDR,
+    });
+    assert.equal(plan.intent, "register_withdraw_scripts");
+    assert.equal(plan.certificates.length, 3);
+    assert.deepEqual(plan.certificates, [
+      { kind: "RegisterCredential", credential: { type: "Script", hash: h2 } },
+      { kind: "RegisterCredential", credential: { type: "Script", hash: h1 } },
+      { kind: "RegisterCredential", credential: { type: "Script", hash: h3 } },
+    ]);
+    // 3 * 2_000_000n + converged minFee -> exact change + 777 USDM
+    assert.ok(plan.feeLovelace > 155_381n && plan.feeLovelace < 200_000n);
+    assert.equal(plan.outputs.length, 1);
+    assert.equal(plan.outputs[0]!.value.lovelace, 15_000_000n - 6_000_000n - plan.feeLovelace);
+    assert.equal(plan.outputs[0]!.value.assets[USDM_KEY], 777n);
+
+    // Full InMemoryMockTxAdapter + verifyWalletEffects + Ed25519 witness binding
+    const mockAdapter = new InMemoryMockTxAdapter({
+      utxos: [fundingUtxo],
+      keypairs: ALL_KEYPAIRS,
+      networkId: 0,
+    });
+    const evaluated = await mockAdapter.buildAndEvaluate(plan);
+    const approval = verifyWalletEffects(evaluated, {
+      userCredentials: [VK_ADMIN_ADDR.paymentCredential],
+      expectedMint: {},
+      allowedSigners: [],
+      allowedCertificates: plan.certificates,
+      networkId: 0,
+    });
+    assert.equal(approval.userNetDeltas.lovelace, -(6_000_000n + plan.feeLovelace));
+    const signed = await mockAdapter.signTx(evaluated);
+    await verifySignedWitnessBinding(approval, signed);
+
+    // Reject empty scriptHashes
+    assert.throws(
+      () =>
+        buildRegisterWithdrawScriptsTx({
+          scriptHashes: [],
+          fundingInputs: [fundingUtxo],
+          changeAddress: VK_ADMIN_ADDR,
+        }),
+      /at least one script hash/,
+    );
+
+    // Reject insufficient ADA (need 2 * 2 ADA + 0.3 ADA = 4.3 ADA, have 4.0 ADA)
+    const lowFunding: Utxo = {
+      ref: { transactionId: "22".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(4_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    assert.throws(
+      () =>
+        buildRegisterWithdrawScriptsTx({
+          scriptHashes: [h1, h2],
+          fundingInputs: [lowFunding],
+          changeAddress: VK_ADMIN_ADDR,
+        }),
+      /insufficient funding lovelace/,
+    );
+  });
+
+  it("BlazeTxAdapter ref-script dispatch via addOutput(core.makeTxOutput), deployScript fallback, and fail-closed on missing/mismatched/inconsistent referenceScriptCbor", async () => {
+    interface CapturedOut {
+      readonly addrHex: string;
+      readonly value: { readonly c: bigint; readonly m?: Map<unknown, bigint> };
+      datum?: unknown;
+      scriptRef?: unknown;
+    }
+
+    const coreModule: BlazeCoreModuleLike = {
+      Address: { fromBytes: (hex) => ({ toBytes: () => hex }) },
+      RewardAccount: (bech32) => bech32,
+      PlutusData: { fromCbor: (hex) => ({ toCbor: () => hex }) },
+      PolicyId: (hex) => hex,
+      AssetName: (hex) => hex,
+      AssetId: (hex) => hex,
+      Ed25519KeyHashHex: (hex) => hex,
+      TransactionId: (hex) => hex,
+      Value: class {
+        readonly c: bigint;
+        readonly m?: Map<unknown, bigint>;
+        constructor(c: bigint, m?: Map<unknown, bigint>) {
+          this.c = c;
+          this.m = m;
+        }
+      },
+      TransactionInput: class {
+        readonly t: unknown;
+        readonly i: bigint;
+        constructor(t: unknown, i: bigint) {
+          this.t = t;
+          this.i = i;
+        }
+      },
+      TransactionOutput: class {
+        readonly addrHex: string;
+        readonly value: { readonly c: bigint; readonly m?: Map<unknown, bigint> };
+        datum?: unknown;
+        scriptRef?: unknown;
+        constructor(a: unknown, v: unknown) {
+          this.addrHex = (a as { toBytes(): string }).toBytes();
+          this.value = v as { readonly c: bigint; readonly m?: Map<unknown, bigint> };
+        }
+        setDatum(d: unknown) {
+          this.datum = d;
+        }
+        setScriptRef(s: unknown) {
+          this.scriptRef = s;
+        }
+      },
+      TransactionUnspentOutput: class {
+        readonly i: unknown;
+        readonly o: unknown;
+        constructor(i: unknown, o: unknown) {
+          this.i = i;
+          this.o = o;
+        }
+      },
+      Datum: { newInlineData: (d) => ({ kind: "InlineDatum", d }) },
+      PlutusV3Script: class {
+        readonly cborHex: string;
+        constructor(h: string) {
+          this.cborHex = h;
+        }
+      },
+      Script: { newPlutusV3Script: (s) => ({ kind: "PlutusV3Script", s }) },
+    };
+
+    const bridge = createBlazeCoreBridge(coreModule);
+    const fundingUtxo: Utxo = {
+      ref: { transactionId: "31".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(200_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const holderDatum: PlutusData = { kind: "int", value: 99n };
+    const planWithDatum = buildPublishReferenceScriptTx({
+      scriptHash: realScriptHash,
+      scriptCborHex: realScriptHex,
+      holderAddress: VK_FEE_ADDR,
+      holderDatum,
+      fundingInputs: [fundingUtxo],
+      changeAddress: VK_ADMIN_ADDR,
+      networkId: 0,
+    });
+    const planDatumless = buildPublishReferenceScriptTx({
+      scriptHash: realScriptHash,
+      scriptCborHex: realScriptHex,
+      holderAddress: VK_FEE_ADDR,
+      fundingInputs: [fundingUtxo],
+      changeAddress: VK_ADMIN_ADDR,
+      networkId: 0,
+    });
+
+    // 1. Dispatch via tx.addOutput(core.makeTxOutput(out, networkId))
+    const addOutputCalls: CapturedOut[] = [];
+    const deployScriptCalls: { readonly script: unknown; readonly address: unknown }[] = [];
+    let enableAddOutput = true;
+    let enableDeployScript = true;
+
+    const makeAdapter = (customBridge: BlazeCoreBridge = bridge) => {
+      const blaze: BlazeInstanceLike = {
+        provider: {
+          async getParameters() {
+            return {};
+          },
+        },
+        newTransaction(): BlazeTxBuilderLike {
+          const b: BlazeTxBuilderLike = {
+            addInput() {
+              return b;
+            },
+            addReferenceInput() {
+              return b;
+            },
+            payAssets() {
+              return b;
+            },
+            lockAssets() {
+              return b;
+            },
+            addMint() {
+              return b;
+            },
+            addWithdrawal() {
+              return b;
+            },
+            addRequiredSigner() {
+              return b;
+            },
+            ...(enableAddOutput
+              ? {
+                  addOutput(output: unknown) {
+                    addOutputCalls.push(output as CapturedOut);
+                    return b;
+                  },
+                }
+              : {}),
+            ...(enableDeployScript
+              ? {
+                  deployScript(script: unknown, address?: unknown) {
+                    deployScriptCalls.push({ script, address });
+                    return b;
+                  },
+                }
+              : {}),
+            async complete(): Promise<BlazeTransactionLike> {
+              const enc = encodeConwayTransaction({
+                body: {
+                  networkId: 0,
+                  includeNetworkId: true,
+                  inputs: [fundingUtxo.ref],
+                  outputs: [
+                    {
+                      address: VK_FEE_ADDR,
+                      value: mkValue(planDatumless.outputs[0]!.value.lovelace),
+                      datum: null,
+                      referenceScript: { version: 3, bytes: hexToBytes(realScriptHex) },
+                    },
+                    {
+                      address: VK_ADMIN_ADDR,
+                      value: planDatumless.outputs[1]!.value,
+                      datum: null,
+                    },
+                  ],
+                  feeLovelace: 350_000n,
+                },
+                isValid: true,
+              });
+              return { toCbor: () => enc.txHex, getId: () => enc.txBodyHash };
+            },
+          };
+          return b;
+        },
+        async signTransaction(tx) {
+          return tx;
+        },
+        async submitTransaction(tx) {
+          return tx.getId!();
+        },
+      };
+      return new BlazeTxAdapter({ blaze, core: customBridge, networkId: 0 });
+    };
+
+    // Case 1: addOutput + makeTxOutput (with inline datum + scriptRef)
+    const adapter1 = makeAdapter();
+    await adapter1.buildAndEvaluate(planWithDatum);
+    assert.equal(addOutputCalls.length, 1);
+    assert.equal(deployScriptCalls.length, 0);
+    assert.equal(addOutputCalls[0]!.addrHex, encodeCardanoAddressHex(0, VK_FEE_ADDR));
+    assert.equal(addOutputCalls[0]!.value.c, planWithDatum.outputs[0]!.value.lovelace);
+    assert.ok(addOutputCalls[0]!.datum);
+    const sRef = addOutputCalls[0]!.scriptRef as {
+      readonly kind: string;
+      readonly s: { readonly cborHex: string };
+    };
+    assert.equal(sRef.kind, "PlutusV3Script");
+    assert.equal(sRef.s.cborHex, realScriptHex);
+
+    // Case 2a: Fail closed when addOutput is unavailable and output has lovelace > 0n (deployScript ineligible!)
+    enableAddOutput = false;
+    enableDeployScript = true;
+    const adapter2 = makeAdapter();
+    await assert.rejects(
+      () => adapter2.buildAndEvaluate(planDatumless),
+      /neither tx\.addOutput\+core\.makeTxOutput nor eligible tx\.deployScript fallback/,
+    );
+    assert.equal(deployScriptCalls.length, 0);
+
+    // Case 2b: Fallback to deployScript when addOutput is unavailable AND output is pure-ADA, datumless, lovelace === 0n
+    const planDeployScriptEligible: TxPlan = {
+      ...planDatumless,
+      outputs: [
+        {
+          address: VK_FEE_ADDR,
+          value: mkValue(0n),
+          datum: null,
+          referenceScriptHash: realScriptHash,
+          referenceScriptCbor: realScriptHex,
+        },
+        planDatumless.outputs[1]!,
+      ],
+    };
+    await adapter2.buildAndEvaluate(planDeployScriptEligible);
+    assert.equal(deployScriptCalls.length, 1);
+    const deployedScript = deployScriptCalls[0]!.script as {
+      readonly kind: string;
+      readonly s: { readonly cborHex: string };
+    };
+    assert.equal(deployedScript.kind, "PlutusV3Script");
+    assert.equal(deployedScript.s.cborHex, realScriptHex);
+    assert.equal(
+      (deployScriptCalls[0]!.address as { toBytes(): string }).toBytes(),
+      encodeCardanoAddressHex(0, VK_FEE_ADDR),
+    );
+
+    // Case 3: Fail closed when addOutput unavailable and output has datum (deployScript ineligible!)
+    await assert.rejects(
+      () => adapter2.buildAndEvaluate(planWithDatum),
+      /neither tx\.addOutput\+core\.makeTxOutput nor eligible tx\.deployScript fallback/,
+    );
+
+    // Case 4: Fail closed when neither addOutput nor deployScript is available
+    enableDeployScript = false;
+    const adapter3 = makeAdapter();
+    await assert.rejects(
+      () => adapter3.buildAndEvaluate(planDatumless),
+      /neither tx\.addOutput\+core\.makeTxOutput nor eligible tx\.deployScript fallback/,
+    );
+
+    // Case 5: Fail closed on missing referenceScriptCbor, mismatched hash, and inconsistent null-hash + cbor
+    enableAddOutput = true;
+    const adapterFailClosed = makeAdapter();
+    const missingCborPlan: TxPlan = {
+      ...planDatumless,
+      outputs: [
+        {
+          address: VK_FEE_ADDR,
+          value: planDatumless.outputs[0]!.value,
+          datum: null,
+          referenceScriptHash: realScriptHash,
+          // referenceScriptCbor intentionally omitted
+        },
+      ],
+    };
+    await assert.rejects(
+      () => adapterFailClosed.buildAndEvaluate(missingCborPlan),
+      /missing referenceScriptCbor/,
+    );
+
+    const mismatchedCborPlan: TxPlan = {
+      ...planDatumless,
+      outputs: [
+        {
+          address: VK_FEE_ADDR,
+          value: planDatumless.outputs[0]!.value,
+          datum: null,
+          referenceScriptHash: secondScriptHash,
+          referenceScriptCbor: realScriptHex,
+        },
+      ],
+    };
+    await assert.rejects(
+      () => adapterFailClosed.buildAndEvaluate(mismatchedCborPlan),
+      /does not match referenceScriptHash/,
+    );
+
+    const inconsistentPlan: TxPlan = {
+      ...planDatumless,
+      outputs: [
+        {
+          address: VK_FEE_ADDR,
+          value: planDatumless.outputs[0]!.value,
+          datum: null,
+          referenceScriptHash: null,
+          referenceScriptCbor: realScriptHex,
+        },
+      ],
+    };
+    await assert.rejects(
+      () => adapterFailClosed.buildAndEvaluate(inconsistentPlan),
+      /referenceScriptCbor while referenceScriptHash is null/,
+    );
+
+    // Also verify createBlazeCoreBridge.makeTxOutput and InMemoryMockTxAdapter fail closed identically
+    assert.throws(
+      () => bridge.makeTxOutput!(missingCborPlan.outputs[0]!, 0),
+      /missing referenceScriptCbor/,
+    );
+    assert.throws(
+      () => bridge.makeTxOutput!(mismatchedCborPlan.outputs[0]!, 0),
+      /does not match referenceScriptHash/,
+    );
+    assert.throws(
+      () => bridge.makeTxOutput!(inconsistentPlan.outputs[0]!, 0),
+      /referenceScriptCbor while referenceScriptHash is null/,
+    );
+
+    const mockAdapter = new InMemoryMockTxAdapter({
+      utxos: [fundingUtxo],
+      keypairs: ALL_KEYPAIRS,
+      networkId: 0,
+    });
+    await assert.rejects(
+      () => mockAdapter.buildAndEvaluate(missingCborPlan),
+      /missing referenceScriptCbor/,
+    );
+    await assert.rejects(
+      () => mockAdapter.buildAndEvaluate(mismatchedCborPlan),
+      /does not match referenceScriptHash/,
+    );
+    await assert.rejects(
+      () => mockAdapter.buildAndEvaluate(inconsistentPlan),
+      /referenceScriptCbor while referenceScriptHash is null/,
+    );
+  });
+
+  it("verifyWalletEffects: allowReferenceScriptsOnOutputs + expectedReferenceScriptHashes exact multiset verification & fail-closed checks", async () => {
+    const fundingUtxo: Utxo = {
+      ref: { transactionId: "41".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(300_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const minAda1 = computeReferenceScriptMinLovelace({
+      address: VK_FEE_ADDR,
+      scriptCborHex: realScriptHex,
+      networkId: 0,
+    });
+    const minAda2 = computeReferenceScriptMinLovelace({
+      address: VK_FEE_ADDR,
+      scriptCborHex: secondScriptHex,
+      networkId: 0,
+    });
+
+    const multiRefOutputs: PlannedOutput[] = [
+      {
+        address: VK_FEE_ADDR,
+        value: mkValue(minAda1),
+        datum: null,
+        referenceScriptHash: realScriptHash,
+        referenceScriptCbor: realScriptHex,
+      },
+      {
+        address: VK_FEE_ADDR,
+        value: mkValue(minAda2),
+        datum: null,
+        referenceScriptHash: secondScriptHash,
+        referenceScriptCbor: secondScriptHex,
+      },
+      {
+        address: VK_ADMIN_ADDR,
+        value: mkValue(300_000_000n - minAda1 - minAda2 - 350_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+    ];
+
+    const multiRefPlan: TxPlan = {
+      intent: "publish_two_reference_scripts",
+      inputs: [fundingUtxo],
+      referenceInputs: [],
+      outputs: multiRefOutputs,
+      mints: [],
+      withdrawals: [],
+      spendRedeemers: [],
+      requiredSigners: [],
+      certificates: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      collateralInputs: [],
+      collateralReturn: null,
+      totalCollateral: null,
+      feeLovelace: 350_000n,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    };
+
+    const mockAdapter = new InMemoryMockTxAdapter({
+      utxos: [fundingUtxo],
+      keypairs: ALL_KEYPAIRS,
+      networkId: 0,
+    });
+    const evaluated = await mockAdapter.buildAndEvaluate(multiRefPlan);
+
+    // 1. Exact match (order-independent, case-insensitive) passes
+    const okApproval = verifyWalletEffects(evaluated, {
+      userCredentials: [VK_ADMIN_ADDR.paymentCredential],
+      expectedMint: {},
+      allowedSigners: [],
+      allowReferenceScriptsOnOutputs: true,
+      expectedReferenceScriptHashes: [secondScriptHash.toUpperCase(), realScriptHash],
+      networkId: 0,
+    });
+    assert.ok(okApproval.verifiedChecks.includes("no_output_reference_scripts"));
+
+    // 2. Tampered expected hash fails
+    assert.throws(
+      () =>
+        verifyWalletEffects(evaluated, {
+          userCredentials: [VK_ADMIN_ADDR.paymentCredential],
+          expectedMint: {},
+          allowedSigners: [],
+          allowReferenceScriptsOnOutputs: true,
+          expectedReferenceScriptHashes: [realScriptHash, "ff".repeat(28)],
+          networkId: 0,
+        }),
+      /output reference script hash mismatch/,
+    );
+
+    // 3. Missing expected hash (tx has extra output script) fails
+    assert.throws(
+      () =>
+        verifyWalletEffects(evaluated, {
+          userCredentials: [VK_ADMIN_ADDR.paymentCredential],
+          expectedMint: {},
+          allowedSigners: [],
+          allowReferenceScriptsOnOutputs: true,
+          expectedReferenceScriptHashes: [realScriptHash],
+          networkId: 0,
+        }),
+      /output reference script count mismatch/,
+    );
+
+    // 4. Extra expected hash (tx is missing an output script) fails
+    assert.throws(
+      () =>
+        verifyWalletEffects(evaluated, {
+          userCredentials: [VK_ADMIN_ADDR.paymentCredential],
+          expectedMint: {},
+          allowedSigners: [],
+          allowReferenceScriptsOnOutputs: true,
+          expectedReferenceScriptHashes: [realScriptHash, secondScriptHash, "aa".repeat(28)],
+          networkId: 0,
+        }),
+      /output reference script count mismatch/,
+    );
+
+    // 5. expectedReferenceScriptHashes without allowReferenceScriptsOnOutputs: true fails closed
+    assert.throws(
+      () =>
+        verifyWalletEffects(evaluated, {
+          userCredentials: [VK_ADMIN_ADDR.paymentCredential],
+          expectedMint: {},
+          allowedSigners: [],
+          expectedReferenceScriptHashes: [realScriptHash, secondScriptHash],
+          networkId: 0,
+        }),
+      /expectedReferenceScriptHashes requires allowReferenceScriptsOnOutputs: true/,
+    );
+    assert.throws(
+      () =>
+        verifyWalletEffects(evaluated, {
+          userCredentials: [VK_ADMIN_ADDR.paymentCredential],
+          expectedMint: {},
+          allowedSigners: [],
+          allowReferenceScriptsOnOutputs: false,
+          expectedReferenceScriptHashes: [realScriptHash, secondScriptHash],
+          networkId: 0,
+        }),
+      /expectedReferenceScriptHashes requires allowReferenceScriptsOnOutputs: true/,
+    );
+
+    // 6. Default (allowReferenceScriptsOnOutputs omitted/false) still blocks ref-script outputs
+    assert.throws(
+      () =>
+        verifyWalletEffects(evaluated, {
+          userCredentials: [VK_ADMIN_ADDR.paymentCredential],
+          expectedMint: {},
+          allowedSigners: [],
+          networkId: 0,
+        }),
+      /unauthorized reference script injected/,
+    );
+  });
+
+  it("Milestone 5 Adversarial Remediation [HIGH-1/LOW-2]: batch_logic (15,416 B) auto-computes linear minFee (~845k), rejects feeLovelace: 350_000n, and supports omitChangeOutput", () => {
+    const batchLogic = bp.validators.get("batch_logic.batch_logic");
+    assert.ok(batchLogic, "Expected batch_logic.batch_logic in blueprint");
+    assert.equal(batchLogic.compiledCodeHex.length / 2, 15_416);
+
+    const fundingUtxo: Utxo = {
+      ref: { transactionId: "51".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(200_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    // 1. Auto-computed linear minFee for batch_logic (~845k lovelace) matches exact 44 * bytes + 155_381
+    const batchPlan = buildPublishReferenceScriptTx({
+      scriptHash: batchLogic.hash,
+      scriptCborHex: batchLogic.compiledCodeHex,
+      holderAddress: VK_FEE_ADDR,
+      fundingInputs: [fundingUtxo],
+      changeAddress: VK_ADMIN_ADDR,
+      networkId: 0,
+    });
+    assert.ok(
+      batchPlan.feeLovelace >= 840_000n && batchPlan.feeLovelace <= 860_000n,
+      `Expected batch_logic linear minFee ~845k, got ${batchPlan.feeLovelace}`,
+    );
+    const encodedBatch = encodeConwayTransaction({
+      body: {
+        networkId: 0,
+        includeNetworkId: true,
+        inputs: batchPlan.inputs.map((u) => u.ref),
+        outputs: batchPlan.outputs.map((o) => ({
+          address: o.address,
+          value: o.value,
+          datum: o.datum,
+          referenceScript:
+            o.referenceScriptCbor !== undefined
+              ? { version: 3 as const, bytes: hexToBytes(o.referenceScriptCbor) }
+              : null,
+        })),
+        feeLovelace: batchPlan.feeLovelace,
+      },
+      isValid: true,
+    });
+    const expectedMinFee = 44n * BigInt(encodedBatch.txBytes.length + (10 + 102 * 1)) + 155_381n;
+    assert.equal(batchPlan.feeLovelace, expectedMinFee);
+
+    // 2. Reject explicit feeLovelace: 350_000n (below linear minFee)
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: batchLogic.hash,
+          scriptCborHex: batchLogic.compiledCodeHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [fundingUtxo],
+          changeAddress: VK_ADMIN_ADDR,
+          feeLovelace: 350_000n,
+          networkId: 0,
+        }),
+      /below required linear minFee/,
+    );
+
+    // 3. omitChangeOutput: true omits change output while enforcing minFee, funding, and maxTxBytes
+    const omittedPlan = buildPublishReferenceScriptTx({
+      scriptHash: batchLogic.hash,
+      scriptCborHex: batchLogic.compiledCodeHex,
+      holderAddress: VK_FEE_ADDR,
+      fundingInputs: [fundingUtxo],
+      changeAddress: VK_ADMIN_ADDR,
+      omitChangeOutput: true,
+      networkId: 0,
+    });
+    assert.equal(omittedPlan.outputs.length, 1);
+    assert.equal(omittedPlan.outputs[0]!.referenceScriptHash, batchLogic.hash);
+    assert.equal(omittedPlan.feeLovelace, batchPlan.feeLovelace);
+
+    // omitChangeOutput: true still rejects feeLovelace below linear minFee
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: batchLogic.hash,
+          scriptCborHex: batchLogic.compiledCodeHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [fundingUtxo],
+          changeAddress: VK_ADMIN_ADDR,
+          omitChangeOutput: true,
+          feeLovelace: 350_000n,
+          networkId: 0,
+        }),
+      /below required linear minFee/,
+    );
+
+    // omitChangeOutput: true still validates totalIn.lovelace >= refLovelace + minFee
+    const refMinAda = batchPlan.outputs[0]!.value.lovelace;
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: batchLogic.hash,
+          scriptCborHex: batchLogic.compiledCodeHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [
+            {
+              ref: { transactionId: "52".repeat(32), outputIndex: 0 },
+              address: VK_ADMIN_ADDR,
+              value: mkValue(refMinAda + omittedPlan.feeLovelace - 1n),
+              datum: null,
+              referenceScriptHash: null,
+            },
+          ],
+          changeAddress: VK_ADMIN_ADDR,
+          omitChangeOutput: true,
+          networkId: 0,
+        }),
+      /insufficient funding lovelace/,
+    );
+
+    // omitChangeOutput: true still enforces maxTxBytes (accounting for realistic change output size!)
+    const txWithoutChangeBytes =
+      encodeConwayTransaction({
+        body: {
+          networkId: 0,
+          includeNetworkId: true,
+          inputs: [fundingUtxo.ref],
+          outputs: [
+            {
+              address: VK_FEE_ADDR,
+              value: mkValue(refMinAda),
+              datum: null,
+              referenceScript: { version: 3, bytes: hexToBytes(batchLogic.compiledCodeHex) },
+            },
+          ],
+          feeLovelace: omittedPlan.feeLovelace,
+        },
+        isValid: true,
+      }).txBytes.length + 112;
+    // Set maxTxBytes just above txWithoutChangeBytes but below txWithChangeBytes!
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: batchLogic.hash,
+          scriptCborHex: batchLogic.compiledCodeHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [fundingUtxo],
+          changeAddress: VK_ADMIN_ADDR,
+          omitChangeOutput: true,
+          maxTxBytes: txWithoutChangeBytes + 5,
+          networkId: 0,
+        }),
+      /exceeds maxTxBytes/,
+    );
+
+    // 4. [LOW-2] buildRegisterWithdrawScriptsTx: linear minFee, maxTxBytes, and omitChangeOutput
+    const regOmitted = buildRegisterWithdrawScriptsTx({
+      scriptHashes: [realScriptHash, secondScriptHash],
+      fundingInputs: [fundingUtxo],
+      changeAddress: VK_ADMIN_ADDR,
+      omitChangeOutput: true,
+      networkId: 0,
+    });
+    assert.equal(regOmitted.outputs.length, 0);
+    assert.equal(regOmitted.certificates.length, 2);
+    assert.ok(regOmitted.feeLovelace > 155_381n);
+
+    // Reject too-low explicit feeLovelace on buildRegisterWithdrawScriptsTx
+    assert.throws(
+      () =>
+        buildRegisterWithdrawScriptsTx({
+          scriptHashes: [realScriptHash],
+          fundingInputs: [fundingUtxo],
+          changeAddress: VK_ADMIN_ADDR,
+          feeLovelace: 100_000n,
+        }),
+      /below required linear minFee/,
+    );
+
+    // Reject maxTxBytes overflow on buildRegisterWithdrawScriptsTx
+    assert.throws(
+      () =>
+        buildRegisterWithdrawScriptsTx({
+          scriptHashes: [realScriptHash],
+          fundingInputs: [fundingUtxo],
+          changeAddress: VK_ADMIN_ADDR,
+          maxTxBytes: 100,
+        }),
+      /exceeds maxTxBytes/,
+    );
+  });
+
+  it("Milestone 5 Adversarial Remediation [MEDIUM-1]: dynamic Conway min-UTxO for multi-asset change outputs with 4+ policies (> 1.5 ADA)", () => {
+    const multiPolicyAssets: Record<string, bigint> = {
+      [assetKey("a1".repeat(28), bytesToHex(utf8ToBytes("TOKEN_ONE_LONG_NAME")))]: 100n,
+      [assetKey("a2".repeat(28), bytesToHex(utf8ToBytes("TOKEN_TWO_LONG_NAME")))]: 200n,
+      [assetKey("a3".repeat(28), bytesToHex(utf8ToBytes("TOKEN_THREE_LONG")))]: 300n,
+      [assetKey("a4".repeat(28), bytesToHex(utf8ToBytes("TOKEN_FOUR_LONG")))]: 400n,
+      [assetKey("a5".repeat(28), bytesToHex(utf8ToBytes("TOKEN_FIVE_LONG")))]: 500n,
+    };
+
+    const exactMinChange = computeOutputMinLovelace({
+      address: VK_ADMIN_ADDR,
+      assets: multiPolicyAssets,
+      networkId: 0,
+    });
+    assert.ok(
+      exactMinChange > 1_500_000n,
+      `Expected 5-policy change output min-UTxO > 1_500_000n, got ${exactMinChange}`,
+    );
+
+    const stateGuard = bp.validators.get("state_guard.state_guard")!;
+    const refMinAda = computeReferenceScriptMinLovelace({
+      address: VK_FEE_ADDR,
+      scriptCborHex: stateGuard.compiledCodeHex,
+      networkId: 0,
+    });
+    const fee = 500_000n;
+
+    // 1.55 ADA (or exactMinChange - 1n) is rejected even though it exceeded the old hardcoded 1.5 ADA constant!
+    const underfundedMultiAssetUtxo: Utxo = {
+      ref: { transactionId: "61".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(refMinAda + fee + exactMinChange - 1n, multiPolicyAssets),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: stateGuard.hash,
+          scriptCborHex: stateGuard.compiledCodeHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [underfundedMultiAssetUtxo],
+          changeAddress: VK_ADMIN_ADDR,
+          feeLovelace: fee,
+          networkId: 0,
+        }),
+      /below change min-ADA/,
+    );
+
+    // Exact exactMinChange succeeds!
+    const exactMultiAssetUtxo: Utxo = {
+      ref: { transactionId: "62".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(refMinAda + fee + exactMinChange, multiPolicyAssets),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const okPlan = buildPublishReferenceScriptTx({
+      scriptHash: stateGuard.hash,
+      scriptCborHex: stateGuard.compiledCodeHex,
+      holderAddress: VK_FEE_ADDR,
+      fundingInputs: [exactMultiAssetUtxo],
+      changeAddress: VK_ADMIN_ADDR,
+      feeLovelace: fee,
+      networkId: 0,
+    });
+    assert.equal(okPlan.outputs.length, 2);
+    assert.equal(okPlan.outputs[1]!.value.lovelace, exactMinChange);
+
+    // Same dynamic min-UTxO enforcement in buildRegisterWithdrawScriptsTx
+    assert.throws(
+      () =>
+        buildRegisterWithdrawScriptsTx({
+          scriptHashes: [stateGuard.hash],
+          fundingInputs: [
+            {
+              ref: { transactionId: "63".repeat(32), outputIndex: 0 },
+              address: VK_ADMIN_ADDR,
+              value: mkValue(2_000_000n + fee + exactMinChange - 1n, multiPolicyAssets),
+              datum: null,
+              referenceScriptHash: null,
+            },
+          ],
+          changeAddress: VK_ADMIN_ADDR,
+          feeLovelace: fee,
+          networkId: 0,
+        }),
+      /below change min-ADA/,
+    );
+  });
+
+  it("Milestone 5 Adversarial Remediation [MEDIUM-2]: rejects script-locked fundingInputs and scales witness allowance by unique payment key count K (10 + 102 * K)", () => {
+    const stateGuard = bp.validators.get("state_guard.state_guard")!;
+
+    const scriptLockedFunding: Utxo = {
+      ref: { transactionId: "71".repeat(32), outputIndex: 0 },
+      address: PLB_USER_ADDR,
+      value: mkValue(100_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    assert.throws(
+      () =>
+        buildPublishReferenceScriptTx({
+          scriptHash: stateGuard.hash,
+          scriptCborHex: stateGuard.compiledCodeHex,
+          holderAddress: VK_FEE_ADDR,
+          fundingInputs: [scriptLockedFunding],
+          changeAddress: VK_ADMIN_ADDR,
+        }),
+      /must have VerificationKey payment credential/,
+    );
+
+    assert.throws(
+      () =>
+        buildRegisterWithdrawScriptsTx({
+          scriptHashes: [stateGuard.hash],
+          fundingInputs: [scriptLockedFunding],
+          changeAddress: VK_ADMIN_ADDR,
+        }),
+      /must have VerificationKey payment credential/,
+    );
+
+    // Multi-key fundingInputs: 2 inputs from SAME key (K=1) vs 2 inputs from 2 DISTINCT keys (K=2)
+    // K=2 adds exactly 102 witness bytes -> 102 * 44 = 4,488 lovelace higher linear minFee!
+    const sameKeyInputs: Utxo[] = [
+      {
+        ref: { transactionId: "72".repeat(32), outputIndex: 0 },
+        address: VK_ADMIN_ADDR,
+        value: mkValue(50_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+      {
+        ref: { transactionId: "73".repeat(32), outputIndex: 0 },
+        address: {
+          paymentCredential: { type: "VerificationKey", hash: VKH_ADMIN.toUpperCase() },
+          stakeCredential: null,
+        },
+        value: mkValue(50_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+    ];
+    const twoKeyInputs: Utxo[] = [
+      sameKeyInputs[0]!,
+      {
+        ref: { transactionId: "73".repeat(32), outputIndex: 0 },
+        address: VK_USER_ADDR,
+        value: mkValue(50_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+    ];
+
+    const planK1 = buildPublishReferenceScriptTx({
+      scriptHash: stateGuard.hash,
+      scriptCborHex: stateGuard.compiledCodeHex,
+      holderAddress: VK_FEE_ADDR,
+      fundingInputs: sameKeyInputs,
+      changeAddress: VK_ADMIN_ADDR,
+    });
+    const planK2 = buildPublishReferenceScriptTx({
+      scriptHash: stateGuard.hash,
+      scriptCborHex: stateGuard.compiledCodeHex,
+      holderAddress: VK_FEE_ADDR,
+      fundingInputs: twoKeyInputs,
+      changeAddress: VK_ADMIN_ADDR,
+    });
+    assert.equal(planK2.feeLovelace - planK1.feeLovelace, 102n * 44n);
+
+    const regK1 = buildRegisterWithdrawScriptsTx({
+      scriptHashes: [stateGuard.hash],
+      fundingInputs: sameKeyInputs,
+      changeAddress: VK_ADMIN_ADDR,
+    });
+    const regK2 = buildRegisterWithdrawScriptsTx({
+      scriptHashes: [stateGuard.hash],
+      fundingInputs: twoKeyInputs,
+      changeAddress: VK_ADMIN_ADDR,
+    });
+    assert.equal(regK2.feeLovelace - regK1.feeLovelace, 102n * 44n);
+  });
+
+  it("Milestone 5 Adversarial Remediation [LOW-1]: rejects raw FLAT and non-canonical CBOR byte-string framing on scriptCborHex", () => {
+    const fundingUtxo: Utxo = {
+      ref: { transactionId: "81".repeat(32), outputIndex: 0 },
+      address: VK_ADMIN_ADDR,
+      value: mkValue(50_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const badScripts: { readonly label: string; readonly hex: string }[] = [
+      // Raw FLAT bytes (major type 0, not major type 2)
+      { label: "raw FLAT", hex: "01010033222220051200120011" },
+      // Empty CBOR byte string (0x40 -> payloadLen === 0)
+      { label: "empty byte string", hex: "40" },
+      // Non-minimal ai=24 for length 2 (< 24)
+      { label: "non-minimal ai=24", hex: "5802aabb" },
+      // Non-minimal ai=25 for length 255 (< 256)
+      { label: "non-minimal ai=25", hex: `5900ff${"aa".repeat(255)}` },
+      // Indefinite-length byte string (0x5f ... 0xff)
+      { label: "indefinite byte string", hex: "5f42aabbff" },
+      // Trailing bytes after valid CBOR byte string
+      { label: "trailing bytes", hex: "42aabb00" },
+      // Truncated payload
+      { label: "truncated payload", hex: "44aabb" },
+    ];
+
+    for (const { label, hex } of badScripts) {
+      assert.throws(
+        () =>
+          computeReferenceScriptMinLovelace({
+            address: VK_FEE_ADDR,
+            scriptCborHex: hex,
+            networkId: 0,
+          }),
+        /CBOR byte string/,
+        `computeReferenceScriptMinLovelace should reject ${label}`,
+      );
+
+      const scriptHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), hexToBytes(hex)]));
+      assert.throws(
+        () =>
+          buildPublishReferenceScriptTx({
+            scriptHash,
+            scriptCborHex: hex,
+            holderAddress: VK_FEE_ADDR,
+            fundingInputs: [fundingUtxo],
+            changeAddress: VK_ADMIN_ADDR,
+          }),
+        /CBOR byte string/,
+        `buildPublishReferenceScriptTx should reject ${label}`,
+      );
+    }
+  });
+
+  it("Milestone 5 Adversarial Remediation [MEDIUM-4]: makeTxUnspentOutput fail-closed ref-script checks and case-normalized asset merging in makeValue & mergeValues", () => {
+    const validScriptCbor = "4e4d01000033222220051200120011";
+    const validScriptHash = blake2b224Hex(
+      concatBytes([new Uint8Array([0x03]), hexToBytes(validScriptCbor)]),
+    );
+
+    const makeMockCore = (withSetScriptRef: boolean): BlazeCoreModuleLike => ({
+      Address: { fromBytes: (hex) => ({ toBytes: () => hex }) },
+      RewardAccount: (bech32) => bech32,
+      PlutusData: { fromCbor: (hex) => ({ toCbor: () => hex }) },
+      PolicyId: (hex) => hex,
+      AssetName: (hex) => hex,
+      AssetId: (hex) => hex,
+      Ed25519KeyHashHex: (hex) => hex,
+      TransactionId: (hex) => hex,
+      Value: class {
+        readonly c: bigint;
+        readonly m?: Map<unknown, bigint>;
+        constructor(c: bigint, m?: Map<unknown, bigint>) {
+          this.c = c;
+          this.m = m;
+        }
+      },
+      TransactionInput: class {
+        readonly t: unknown;
+        readonly i: bigint;
+        constructor(t: unknown, i: bigint) {
+          this.t = t;
+          this.i = i;
+        }
+      },
+      TransactionOutput: withSetScriptRef
+        ? class {
+            scriptRef?: unknown;
+            setScriptRef(s: unknown) {
+              this.scriptRef = s;
+            }
+          }
+        : class {},
+      TransactionUnspentOutput: class {
+        readonly i: unknown;
+        readonly o: unknown;
+        constructor(i: unknown, o: unknown) {
+          this.i = i;
+          this.o = o;
+        }
+      },
+      PlutusV3Script: class {
+        readonly cborHex: string;
+        constructor(h: string) {
+          this.cborHex = h;
+        }
+      },
+      Script: { newPlutusV3Script: (s) => ({ kind: "PlutusV3Script", s }) },
+    });
+
+    const bridge = createBlazeCoreBridge(makeMockCore(true));
+    const bridgeNoSetScriptRef = createBlazeCoreBridge(makeMockCore(false));
+
+    // 1. Reject referenceScriptHash === null && referenceScriptCbor !== undefined
+    assert.throws(
+      () =>
+        bridge.makeTxUnspentOutput(
+          {
+            ref: { transactionId: "91".repeat(32), outputIndex: 0 },
+            address: VK_USER_ADDR,
+            value: mkValue(2_000_000n),
+            datum: null,
+            referenceScriptHash: null,
+            referenceScriptCbor: validScriptCbor,
+          },
+          0,
+        ),
+      /referenceScriptCbor while referenceScriptHash is null/,
+    );
+
+    // 2. Reject mismatched referenceScriptCbor hash
+    assert.throws(
+      () =>
+        bridge.makeTxUnspentOutput(
+          {
+            ref: { transactionId: "92".repeat(32), outputIndex: 0 },
+            address: VK_USER_ADDR,
+            value: mkValue(2_000_000n),
+            datum: null,
+            referenceScriptHash: "ff".repeat(28),
+            referenceScriptCbor: validScriptCbor,
+          },
+          0,
+        ),
+      /does not match referenceScriptHash/,
+    );
+
+    // 3. Reject when out.setScriptRef is unavailable (fail closed instead of silently dropping)
+    assert.throws(
+      () =>
+        bridgeNoSetScriptRef.makeTxUnspentOutput(
+          {
+            ref: { transactionId: "93".repeat(32), outputIndex: 0 },
+            address: VK_USER_ADDR,
+            value: mkValue(2_000_000n),
+            datum: null,
+            referenceScriptHash: validScriptHash.toUpperCase(),
+            referenceScriptCbor: validScriptCbor,
+          },
+          0,
+        ),
+      /setScriptRef is unavailable/,
+    );
+
+    // 4. Valid matching hash succeeds (case-insensitive)
+    const okUtxo = bridge.makeTxUnspentOutput(
+      {
+        ref: { transactionId: "94".repeat(32), outputIndex: 0 },
+        address: VK_USER_ADDR,
+        value: mkValue(2_000_000n),
+        datum: null,
+        referenceScriptHash: validScriptHash.toUpperCase(),
+        referenceScriptCbor: validScriptCbor,
+      },
+      0,
+    ) as { o: { scriptRef?: unknown } };
+    assert.ok(okUtxo.o.scriptRef);
+
+    // 5. makeValue sums mixed-case duplicate asset keys instead of overwriting
+    const upperKey = USDM_KEY.toUpperCase();
+    const lowerKey = USDM_KEY.toLowerCase();
+    const builtVal = bridge.makeValue({
+      lovelace: 5_000_000n,
+      assets: {
+        [upperKey]: 150n,
+        [lowerKey]: 250n,
+      },
+    }) as { c: bigint; m?: Map<string, bigint> };
+    assert.equal(builtVal.c, 5_000_000n);
+    assert.equal(builtVal.m?.size, 1);
+    assert.equal(builtVal.m?.get(`${H_USDM}${USDM_NAME_HEX}`.toLowerCase()), 400n);
+
+    // 6. mergeValues normalizes asset keys to lowercase and sums mixed-case duplicates
+    const merged = mergeValues(
+      { lovelace: 2_000_000n, assets: { [upperKey]: 100n, [lowerKey]: 50n } },
+      { lovelace: 3_000_000n, assets: { [upperKey]: 250n } },
+    );
+    assert.equal(merged.lovelace, 5_000_000n);
+    assert.deepEqual(Object.keys(merged.assets), [lowerKey]);
+    assert.equal(merged.assets[lowerKey], 400n);
   });
 });

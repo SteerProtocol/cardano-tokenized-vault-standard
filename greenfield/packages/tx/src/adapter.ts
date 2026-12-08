@@ -8,6 +8,7 @@ import {
   bytesToHex,
   compareBytes,
   compareOutRef,
+  concatBytes,
   hexToBytes,
   type Address,
   type Asset,
@@ -48,6 +49,7 @@ export interface PlannedOutput {
   readonly value: Value;
   readonly datum: PlutusData | null;
   readonly referenceScriptHash: Hash28 | null;
+  readonly referenceScriptCbor?: HexString;
 }
 
 export interface PlannedWithdrawal {
@@ -201,11 +203,18 @@ export function addAssetToValue(v: Value, asset: Asset, delta: bigint): Value {
 }
 
 export function mergeValues(a: Value, b: Value): Value {
-  const assets: Record<string, bigint> = { ...a.assets };
+  const map = new Map<string, bigint>();
+  for (const [k, q] of Object.entries(a.assets)) {
+    const lk = k.toLowerCase();
+    map.set(lk, (map.get(lk) ?? 0n) + q);
+  }
   for (const [k, q] of Object.entries(b.assets)) {
-    const next = (assets[k] ?? 0n) + q;
-    if (next === 0n) delete assets[k];
-    else assets[k] = next;
+    const lk = k.toLowerCase();
+    map.set(lk, (map.get(lk) ?? 0n) + q);
+  }
+  const assets: Record<string, bigint> = {};
+  for (const [k, q] of map.entries()) {
+    if (q !== 0n) assets[k] = q;
   }
   return { lovelace: a.lovelace + b.lovelace, assets };
 }
@@ -471,11 +480,38 @@ export class InMemoryMockTxAdapter implements TxAdapter {
         networkId: this.networkId,
         includeNetworkId: true,
         inputs: sortedInputs.map((u) => u.ref),
-        outputs: plan.outputs.map((o) => ({
-          address: o.address,
-          value: o.value,
-          datum: o.datum,
-        })),
+        outputs: plan.outputs.map((o, idx) => {
+          if (o.referenceScriptHash === null && o.referenceScriptCbor !== undefined) {
+            throw new Error(
+              `InMemoryMockTxAdapter.buildAndEvaluate: output[${idx}] specifies referenceScriptCbor while referenceScriptHash is null`,
+            );
+          }
+          if (o.referenceScriptHash !== null) {
+            if (o.referenceScriptCbor === undefined || o.referenceScriptCbor.length === 0) {
+              throw new Error(
+                `InMemoryMockTxAdapter.buildAndEvaluate: output[${idx}] has referenceScriptHash ${o.referenceScriptHash} but is missing referenceScriptCbor`,
+              );
+            }
+            const scriptBytes = hexToBytes(o.referenceScriptCbor);
+            const computedHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), scriptBytes]));
+            if (computedHash !== o.referenceScriptHash.toLowerCase()) {
+              throw new Error(
+                `InMemoryMockTxAdapter.buildAndEvaluate: output[${idx}] referenceScriptCbor hash (${computedHash}) does not match referenceScriptHash (${o.referenceScriptHash.toLowerCase()})`,
+              );
+            }
+            return {
+              address: o.address,
+              value: o.value,
+              datum: o.datum,
+              referenceScript: { version: 3 as const, bytes: scriptBytes },
+            };
+          }
+          return {
+            address: o.address,
+            value: o.value,
+            datum: o.datum,
+          };
+        }),
         feeLovelace,
         ttl: validToSlot,
         certificates: plan.certificates,

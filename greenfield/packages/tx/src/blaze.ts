@@ -5,6 +5,8 @@
 // STRICT: Zero Node globals, zero WASM.
 
 import {
+  blake2b224Hex,
+  concatBytes,
   decodePlutusData,
   encodePlutusDataHex,
   hexToBytes,
@@ -20,6 +22,7 @@ import {
   type EvaluatedTx,
   type ExUnits,
   type PlannedCertificate,
+  type PlannedOutput,
   type ProtocolParameters,
   type SignedTx,
   type TxAdapter,
@@ -102,6 +105,8 @@ export interface BlazeTxBuilderLike {
   addReferenceInput(utxo: unknown): BlazeTxBuilderLike;
   payAssets(address: unknown, value: unknown): BlazeTxBuilderLike;
   lockAssets(address: unknown, value: unknown, datum: unknown): BlazeTxBuilderLike;
+  addOutput?(output: unknown): BlazeTxBuilderLike;
+  deployScript?(script: unknown, address?: unknown): BlazeTxBuilderLike;
   addMint(policy: unknown, assets: ReadonlyMap<unknown, bigint>, redeemer?: unknown): BlazeTxBuilderLike;
   addWithdrawal(rewardAccount: unknown, amount: bigint, redeemer?: unknown): BlazeTxBuilderLike;
   addRequiredSigner(vkh: unknown): BlazeTxBuilderLike;
@@ -156,6 +161,7 @@ export interface BlazeCoreBridge {
   keyHashFromHex(vkhHex: Hash28): unknown;
   makeValue(value: Value): unknown;
   makeTxInput(ref: OutputReference): unknown;
+  makeTxOutput?(out: PlannedOutput, networkId: CardanoNetworkId): unknown;
   makeTxUnspentOutput(utxo: Utxo, networkId: CardanoNetworkId): unknown;
   fromBlazeUnspentOutput?(blazeUtxo: unknown): Utxo;
   slotFromBigInt?(slot: bigint): unknown;
@@ -281,17 +287,31 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
   };
 
   const makeValue = (value: Value): unknown => {
-    const entries = Object.entries(value.assets).filter(([, q]) => q !== 0n);
-    if (entries.length === 0) {
-      return new Core.Value(value.lovelace);
-    }
-    const multiasset = new Map<unknown, bigint>();
-    for (const [k, qty] of entries) {
+    const summed = new Map<
+      string,
+      { readonly policy: Hash28; readonly nameHex: HexString; qty: bigint }
+    >();
+    for (const [k, qty] of Object.entries(value.assets)) {
+      if (qty === 0n) continue;
       const dot = k.indexOf(".");
       if (dot < 0) throw new Error(`Invalid asset key in Value: ${k}`);
-      const policy = k.slice(0, dot);
-      const nameHex = k.slice(dot + 1);
-      multiasset.set(toAssetId(policy, nameHex), qty);
+      const policy = k.slice(0, dot).toLowerCase();
+      const nameHex = k.slice(dot + 1).toLowerCase();
+      const normKey = `${policy}.${nameHex}`;
+      const existing = summed.get(normKey);
+      if (existing) {
+        existing.qty += qty;
+      } else {
+        summed.set(normKey, { policy, nameHex, qty });
+      }
+    }
+    const multiasset = new Map<unknown, bigint>();
+    for (const entry of summed.values()) {
+      if (entry.qty === 0n) continue;
+      multiasset.set(toAssetId(entry.policy, entry.nameHex), entry.qty);
+    }
+    if (multiasset.size === 0) {
+      return new Core.Value(value.lovelace);
     }
     return new Core.Value(value.lovelace, multiasset);
   };
@@ -305,6 +325,43 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
     }
     const scriptObj = new Core.PlutusV3Script(cborHex);
     return Core.Script ? Core.Script.newPlutusV3Script(scriptObj) : scriptObj;
+  };
+
+  const makeTxOutput = (out: PlannedOutput, networkId: CardanoNetworkId): unknown => {
+    if (out.referenceScriptHash === null && out.referenceScriptCbor !== undefined) {
+      throw new Error(
+        "Blaze Core makeTxOutput: PlannedOutput sets referenceScriptCbor while referenceScriptHash is null",
+      );
+    }
+    const addr = Core.Address.fromBytes(encodeCardanoAddressHex(networkId, out.address));
+    const txOut = new Core.TransactionOutput(addr, makeValue(out.value));
+    if (out.datum !== null) {
+      if (!Core.Datum || !txOut.setDatum) {
+        throw new Error("Blaze Core.Datum.newInlineData / TransactionOutput.setDatum unavailable");
+      }
+      txOut.setDatum(
+        Core.Datum.newInlineData(Core.PlutusData.fromCbor(encodePlutusDataHex(out.datum))),
+      );
+    }
+    if (out.referenceScriptHash !== null) {
+      if (out.referenceScriptCbor === undefined || out.referenceScriptCbor.length === 0) {
+        throw new Error(
+          `Blaze Core makeTxOutput: PlannedOutput with referenceScriptHash ${out.referenceScriptHash} is missing referenceScriptCbor`,
+        );
+      }
+      const scriptBytes = hexToBytes(out.referenceScriptCbor);
+      const computedHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), scriptBytes]));
+      if (computedHash !== out.referenceScriptHash.toLowerCase()) {
+        throw new Error(
+          `Blaze Core makeTxOutput: referenceScriptCbor hash (${computedHash}) does not match referenceScriptHash (${out.referenceScriptHash.toLowerCase()})`,
+        );
+      }
+      if (!txOut.setScriptRef) {
+        throw new Error("Blaze TransactionOutput.setScriptRef is unavailable in provided Core module");
+      }
+      txOut.setScriptRef(plutusV3ScriptFromHex(out.referenceScriptCbor));
+    }
+    return txOut;
   };
 
   return {
@@ -321,6 +378,7 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
     keyHashFromHex: (vkhHex) => Core.Ed25519KeyHashHex(vkhHex),
     makeValue,
     makeTxInput,
+    makeTxOutput,
     slotFromBigInt: (slot) => {
       if (slot < 0n || slot > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw new Error(`Cardano slot out of JS safe integer range: ${slot}`);
@@ -364,6 +422,11 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
     },
     plutusV3ScriptFromHex,
     makeTxUnspentOutput: (utxo, networkId) => {
+      if (utxo.referenceScriptHash === null && utxo.referenceScriptCbor !== undefined) {
+        throw new Error(
+          "Blaze Core makeTxUnspentOutput: Utxo sets referenceScriptCbor while referenceScriptHash is null",
+        );
+      }
       const addr = Core.Address.fromBytes(encodeCardanoAddressHex(networkId, utxo.address));
       const out = new Core.TransactionOutput(addr, makeValue(utxo.value));
       if (utxo.datum !== null) {
@@ -372,7 +435,24 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
         }
         out.setDatum(Core.Datum.newInlineData(Core.PlutusData.fromCbor(encodePlutusDataHex(utxo.datum))));
       }
-      if (utxo.referenceScriptCbor !== undefined && out.setScriptRef) {
+      if (utxo.referenceScriptCbor !== undefined) {
+        if (utxo.referenceScriptCbor.length === 0) {
+          throw new Error(
+            `Blaze Core makeTxUnspentOutput: Utxo with referenceScriptHash ${utxo.referenceScriptHash} has empty referenceScriptCbor`,
+          );
+        }
+        const scriptBytes = hexToBytes(utxo.referenceScriptCbor);
+        const computedHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), scriptBytes]));
+        if (computedHash !== utxo.referenceScriptHash!.toLowerCase()) {
+          throw new Error(
+            `Blaze Core makeTxUnspentOutput: referenceScriptCbor hash (${computedHash}) does not match referenceScriptHash (${utxo.referenceScriptHash!.toLowerCase()})`,
+          );
+        }
+        if (!out.setScriptRef) {
+          throw new Error(
+            "Blaze TransactionOutput.setScriptRef is unavailable in provided Core module",
+          );
+        }
         out.setScriptRef(plutusV3ScriptFromHex(utxo.referenceScriptCbor));
       }
       return new Core.TransactionUnspentOutput(makeTxInput(utxo.ref), out);
@@ -395,7 +475,8 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
           }
           const policy = idHex.slice(0, 56);
           const nameHex = idHex.slice(56);
-          assets[`${policy}.${nameHex}`] = qty;
+          const normKey = `${policy}.${nameHex}`;
+          assets[normKey] = (assets[normKey] ?? 0n) + qty;
         }
       }
       const inlineCbor = out.datum?.()?.asInlineData?.()?.toCbor();
@@ -759,8 +840,45 @@ export class BlazeTxAdapter implements TxAdapter {
       );
     }
 
-    // 5. Outputs (payAssets for datumless, lockAssets for inline datum)
+    // 5. Outputs (addOutput/deployScript for reference-script outputs; payAssets/lockAssets otherwise)
     for (const out of plan.outputs) {
+      if (out.referenceScriptHash === null && out.referenceScriptCbor !== undefined) {
+        throw new Error(
+          "BlazeTxAdapter: PlannedOutput specifies referenceScriptCbor while referenceScriptHash is null",
+        );
+      }
+      if (out.referenceScriptHash !== null) {
+        if (out.referenceScriptCbor === undefined || out.referenceScriptCbor.length === 0) {
+          throw new Error(
+            `BlazeTxAdapter: PlannedOutput with referenceScriptHash ${out.referenceScriptHash} is missing referenceScriptCbor`,
+          );
+        }
+        const scriptBytes = hexToBytes(out.referenceScriptCbor);
+        const computedHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), scriptBytes]));
+        if (computedHash !== out.referenceScriptHash.toLowerCase()) {
+          throw new Error(
+            `BlazeTxAdapter: referenceScriptCbor hash (${computedHash}) does not match referenceScriptHash (${out.referenceScriptHash.toLowerCase()})`,
+          );
+        }
+        if (tx.addOutput && this.core.makeTxOutput) {
+          tx.addOutput(this.core.makeTxOutput(out, this.networkId));
+        } else if (
+          out.datum === null &&
+          Object.values(out.value.assets).every((q) => q === 0n) &&
+          out.value.lovelace === 0n &&
+          tx.deployScript &&
+          this.core.plutusV3ScriptFromHex
+        ) {
+          const addrHex = encodeCardanoAddressHex(this.networkId, out.address);
+          const blazeAddr = this.core.addressFromHex(addrHex);
+          tx.deployScript(this.core.plutusV3ScriptFromHex(out.referenceScriptCbor), blazeAddr);
+        } else {
+          throw new Error(
+            `BlazeTxAdapter: PlannedOutput carries referenceScriptHash ${out.referenceScriptHash} but neither tx.addOutput+core.makeTxOutput nor eligible tx.deployScript fallback is available`,
+          );
+        }
+        continue;
+      }
       const addrHex = encodeCardanoAddressHex(this.networkId, out.address);
       const blazeAddr = this.core.addressFromHex(addrHex);
       const blazeVal = this.core.makeValue(out.value);

@@ -451,6 +451,8 @@ export interface UplcTxAdapterOptions {
   readonly enforceMainnetLimits?: boolean;
   /** When true, `submitTx` removes spent inputs and adds newly produced outputs to the UTxO store. */
   readonly trackLedgerState?: boolean;
+  /** Optional pre-registered stake credential hashes (28-byte hex) for idempotent registration checks. */
+  readonly registeredStakeCredentials?: readonly Hash28[];
 }
 
 /**
@@ -476,6 +478,7 @@ export class UplcTxAdapter implements TxAdapter {
   private readonly keypairs = new Map<Hash28, MockEd25519Keypair>();
   private readonly extraScripts = new Map<Hash28, HexString>();
   private readonly submittedTxBodyHashes = new Set<Hash32>();
+  private readonly registeredStakeCredentials = new Set<string>();
   private syncedRigRefCount = 0;
 
   constructor(options: UplcTxAdapterOptions) {
@@ -500,6 +503,9 @@ export class UplcTxAdapter implements TxAdapter {
     }
     for (const kp of options.keypairs ?? []) {
       this.keypairs.set(kp.vkh.toLowerCase(), kp);
+    }
+    for (const credHash of options.registeredStakeCredentials ?? []) {
+      this.registeredStakeCredentials.add(`Script:${credHash.toLowerCase()}`);
     }
   }
 
@@ -537,6 +543,11 @@ export class UplcTxAdapter implements TxAdapter {
 
   registerAppliedScript(script: AppliedScript): void {
     this.registerScript(script.hash, script.compiledCodeHex);
+  }
+
+  /** Returns true if the given 28-byte stake credential hash is currently registered in tracked ledger state. */
+  isStakeCredentialRegistered(scriptHash: Hash28): boolean {
+    return this.registeredStakeCredentials.has(`Script:${scriptHash.toLowerCase()}`);
   }
 
   /** Sync only newly published ref-script UTxOs from `this.rig` without resurrecting removed UTxOs. */
@@ -848,16 +859,31 @@ export class UplcTxAdapter implements TxAdapter {
     });
 
     const encodedOutputs = plan.outputs.map((o) => {
+      if (o.referenceScriptHash === null && o.referenceScriptCbor !== undefined) {
+        throw new Error(
+          `UplcTxAdapter.buildAndEvaluate [${plan.intent}]: output specifies referenceScriptCbor without referenceScriptHash`,
+        );
+      }
       let referenceScript: { readonly version: 3; readonly bytes: Uint8Array } | null = null;
       if (o.referenceScriptHash !== null) {
-        const refScriptHex = this.lookupScriptHex(o.referenceScriptHash);
+        const expectedRefHash = o.referenceScriptHash.toLowerCase();
+        const explicitRefCbor = o.referenceScriptCbor?.toLowerCase();
+        const refScriptHex = explicitRefCbor ?? this.lookupScriptHex(expectedRefHash);
         if (!refScriptHex) {
           throw new Error(
             `UplcTxAdapter.buildAndEvaluate [${plan.intent}]: output declares referenceScriptHash ` +
               `${o.referenceScriptHash} without registered script CBOR`,
           );
         }
-        referenceScript = { version: 3, bytes: hexToBytes(refScriptHex) };
+        const refScriptBytes = hexToBytes(refScriptHex);
+        const computedRefHash = hashPlutusV3Script(refScriptBytes);
+        if (computedRefHash !== expectedRefHash) {
+          throw new Error(
+            `UplcTxAdapter.buildAndEvaluate [${plan.intent}]: output referenceScriptCbor hash mismatch ` +
+              `(declared ${expectedRefHash}, computed ${computedRefHash})`,
+          );
+        }
+        referenceScript = { version: 3, bytes: refScriptBytes };
       }
       return {
         address: o.address,
@@ -1109,6 +1135,11 @@ export class UplcTxAdapter implements TxAdapter {
   /** Apply a submitted transaction's input spends & new outputs to this adapter's in-memory UTxO map. */
   applySignedTxToLedger(signed: SignedTx): readonly Utxo[] {
     const decoded = decodeConwayTransaction(hexToBytes(signed.txHex), { strictCanonical: false });
+    if (!decoded.isValid) {
+      throw new Error(
+        `UplcTxAdapter.applySignedTxToLedger: transaction ${decoded.body.txBodyHash} has isValid=false`,
+      );
+    }
     const txHash = decoded.body.txBodyHash.toLowerCase();
     if (txHash !== signed.evaluated.txBodyHash.toLowerCase()) {
       throw new Error(
@@ -1121,8 +1152,8 @@ export class UplcTxAdapter implements TxAdapter {
       );
     }
 
-    // Validate Conway PV10 DisjointRefInputs and unspent input/reference-input existence atomically
-    // BEFORE deleting any spent inputs from `this.utxosByRef`.
+    // Validate Conway PV10 DisjointRefInputs and unspent input/reference-input/collateral existence atomically
+    // BEFORE mutating any tracked ledger state.
     const spentKeys = new Set<string>();
     for (const inp of decoded.body.inputs) {
       const key = outRefKey(inp);
@@ -1155,18 +1186,31 @@ export class UplcTxAdapter implements TxAdapter {
       }
     }
 
-    for (const key of spentKeys) {
-      this.utxosByRef.delete(key);
-    }
-
+    // Stage all produced outputs & newly discovered Plutus V3 reference scripts BEFORE mutating state.
+    const stagedExtraScripts = new Map<Hash28, HexString>();
     const produced: Utxo[] = decoded.body.outputs.map((out, outputIndex) => {
       let referenceScriptCbor: HexString | undefined;
       if (out.referenceScriptHash !== null) {
+        const expectedHash = out.referenceScriptHash.toLowerCase();
         if (out.referenceScript?.version === 3) {
-          referenceScriptCbor = extractPlutusV3RefScriptCborHex(out.referenceScript.cborHex);
+          referenceScriptCbor =
+            extractPlutusV3RefScriptCborHex(out.referenceScript.cborHex)?.toLowerCase() ??
+            this.lookupScriptHex(expectedHash)?.toLowerCase();
+        } else if (out.referenceScript === null) {
+          referenceScriptCbor = this.lookupScriptHex(expectedHash)?.toLowerCase();
         }
-        if (!referenceScriptCbor) {
-          referenceScriptCbor = this.lookupScriptHex(out.referenceScriptHash);
+
+        if (referenceScriptCbor !== undefined) {
+          const computedHash = hashPlutusV3Script(hexToBytes(referenceScriptCbor));
+          if (computedHash !== expectedHash) {
+            throw new Error(
+              `UplcTxAdapter.applySignedTxToLedger: output[${outputIndex}] Plutus V3 referenceScript hash mismatch ` +
+                `(declared ${expectedHash}, computed ${computedHash})`,
+            );
+          }
+          if (!this.lookupScriptHex(expectedHash) && !stagedExtraScripts.has(expectedHash)) {
+            stagedExtraScripts.set(expectedHash, referenceScriptCbor);
+          }
         }
       }
       return {
@@ -1178,8 +1222,42 @@ export class UplcTxAdapter implements TxAdapter {
         ...(referenceScriptCbor !== undefined ? { referenceScriptCbor } : {}),
       };
     });
+
+    // Stage and enforce Conway DELEG stake credential preconditions atomically BEFORE mutating state.
+    const stagedStakeCredentials = new Set<string>(this.registeredStakeCredentials);
+    for (const cert of decoded.body.certificates) {
+      if (cert.kind === "RegisterCredential") {
+        const credKey = `${cert.credential.type}:${cert.credential.hash.toLowerCase()}`;
+        if (stagedStakeCredentials.has(credKey)) {
+          throw new Error(
+            `UplcTxAdapter.applySignedTxToLedger: StakeKeyRegisteredDELEG — stake credential ${credKey} is already registered`,
+          );
+        }
+        stagedStakeCredentials.add(credKey);
+      } else if (cert.kind === "UnregisterCredential") {
+        const credKey = `${cert.credential.type}:${cert.credential.hash.toLowerCase()}`;
+        if (!stagedStakeCredentials.has(credKey)) {
+          throw new Error(
+            `UplcTxAdapter.applySignedTxToLedger: StakeKeyNotRegisteredDELEG — stake credential ${credKey} is not registered`,
+          );
+        }
+        stagedStakeCredentials.delete(credKey);
+      }
+    }
+
+    // Commit all staged ledger mutations atomically.
+    for (const key of spentKeys) {
+      this.utxosByRef.delete(key);
+    }
+    for (const [hash, cborHex] of stagedExtraScripts) {
+      this.extraScripts.set(hash, cborHex);
+    }
     for (const u of produced) {
       this.utxosByRef.set(outRefKey(u.ref), u);
+    }
+    this.registeredStakeCredentials.clear();
+    for (const credKey of stagedStakeCredentials) {
+      this.registeredStakeCredentials.add(credKey);
     }
     this.submittedTxBodyHashes.add(txHash);
     return produced;

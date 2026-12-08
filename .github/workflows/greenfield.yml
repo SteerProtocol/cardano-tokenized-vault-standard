@@ -24,33 +24,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "greenfield/package-lock.json"
 
       - uses: aiken-lang/setup-aiken@6c34dba56aaf48922bdb18943d5de25608297650 # v1
         with:
           version: v1.1.22
 
-      - name: Install TypeScript build-only toolchain and link @cvs/* workspaces
-        run: |
-          npm --prefix greenfield install \
-            --workspaces=false \
-            --no-save \
-            --no-package-lock \
-            --ignore-scripts \
-            --no-audit \
-            --no-fund \
-            typescript@5.9.3 @types/node@24.0.0
-          node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const scopeDir = path.resolve("greenfield/node_modules/@cvs");
-            fs.mkdirSync(scopeDir, { recursive: true });
-            for (const entry of fs.readdirSync("greenfield/packages", { withFileTypes: true })) {
-              if (!entry.isDirectory()) continue;
-              const linkPath = path.join(scopeDir, entry.name);
-              fs.rmSync(linkPath, { recursive: true, force: true });
-              fs.symlinkSync(path.join("..", "..", "packages", entry.name), linkPath, "dir");
-            }
-          '
+      - name: Install workspace dependencies via lockfile
+        run: npm --prefix greenfield ci --ignore-scripts --no-audit --no-fund
 
       - name: Aiken check, silent-trace build, blueprint freshness, and script-size gate (< 16,000 B)
         run: |
@@ -82,6 +64,9 @@ jobs:
         run: |
           npm run build
           npm run typecheck
+
+      - name: Biome lint
+        run: npm --prefix greenfield run lint
 
       - name: Run full test suite (compiled dist/ and dev src/)
         working-directory: greenfield

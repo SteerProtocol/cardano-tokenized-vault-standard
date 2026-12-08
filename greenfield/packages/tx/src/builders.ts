@@ -26,11 +26,14 @@ import {
   TOKEN_REGISTRY_HEX,
   TOKEN_STATE_HEX,
   accrueFees,
+  blake2b224Hex,
   calcClaimFeeShares,
   calcWipeoutRedeem,
   compareOutRef,
+  concatBytes,
   encodePlutusDataHex,
   evalPause,
+  hexToBytes,
   initialEpochState,
   navWithinCircuitBreaker,
   owedFeesOf,
@@ -57,6 +60,7 @@ import {
   type GovernanceConfig,
   type Hash28,
   type HealthState,
+  type HexString,
   type ManagedState,
   type ModuleSet,
   type OutputReference,
@@ -126,6 +130,11 @@ import {
   snapValidityRangeToSlots,
   type SlotConfig,
 } from "./blaze.ts";
+import {
+  encodeConwayTransaction,
+  encodeConwayTxOutputsCbor,
+  type CardanoNetworkId,
+} from "./conway-cbor.ts";
 import {
   addressesEqual,
   cip113IssuanceLogicRedeemer,
@@ -5055,5 +5064,700 @@ export function buildUpdateRegistryTx(p: UpdateRegistryParams): TxPlan {
     withdrawals,
     spendRedeemers,
     requiredSigners,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Deployment & Operations Builders (Reference Script Publishing & Withdraw Script Registration)
+// ----------------------------------------------------------------------------
+
+const DEFAULT_COINS_PER_UTXO_BYTE = 4_310n;
+const DEFAULT_MIN_FEE_A = 44n;
+const DEFAULT_MIN_FEE_B = 155_381n;
+const DEFAULT_MAX_TX_BYTES = 16_384;
+
+function vkeyWitnessAllowanceBytes(uniquePaymentKeyCount: number): number {
+  return 10 + 102 * uniquePaymentKeyCount;
+}
+
+function assertCanonicalCborByteString(bytes: Uint8Array, label: string): void {
+  if (bytes.length === 0) {
+    throw new Error(`${label}: scriptCborHex must not be empty`);
+  }
+  const b0 = bytes[0]!;
+  if ((b0 >>> 5) !== 2) {
+    throw new Error(
+      `${label}: scriptCborHex must be a canonical single CBOR byte string (major type 2, got major type ${b0 >>> 5})`,
+    );
+  }
+  const ai = b0 & 0x1f;
+  let headerLen: number;
+  let payloadLen: number;
+  if (ai < 24) {
+    headerLen = 1;
+    payloadLen = ai;
+  } else if (ai === 24) {
+    if (bytes.length < 2) {
+      throw new Error(`${label}: truncated CBOR byte string header (ai=24)`);
+    }
+    headerLen = 2;
+    payloadLen = bytes[1]!;
+    if (payloadLen < 24) {
+      throw new Error(
+        `${label}: non-canonical CBOR byte string length encoding (${payloadLen} encoded with ai=24)`,
+      );
+    }
+  } else if (ai === 25) {
+    if (bytes.length < 3) {
+      throw new Error(`${label}: truncated CBOR byte string header (ai=25)`);
+    }
+    headerLen = 3;
+    payloadLen = (bytes[1]! << 8) | bytes[2]!;
+    if (payloadLen < 256) {
+      throw new Error(
+        `${label}: non-canonical CBOR byte string length encoding (${payloadLen} encoded with ai=25)`,
+      );
+    }
+  } else if (ai === 26) {
+    if (bytes.length < 5) {
+      throw new Error(`${label}: truncated CBOR byte string header (ai=26)`);
+    }
+    headerLen = 5;
+    payloadLen =
+      bytes[1]! * 0x1000000 + ((bytes[2]! << 16) | (bytes[3]! << 8) | bytes[4]!);
+    if (payloadLen < 65_536) {
+      throw new Error(
+        `${label}: non-canonical CBOR byte string length encoding (${payloadLen} encoded with ai=26)`,
+      );
+    }
+  } else {
+    throw new Error(
+      `${label}: invalid or non-canonical CBOR byte string additional info (${ai})`,
+    );
+  }
+  if (payloadLen <= 0) {
+    throw new Error(`${label}: scriptCborHex CBOR byte string payload must not be empty`);
+  }
+  if (headerLen + payloadLen !== bytes.length) {
+    throw new Error(
+      `${label}: scriptCborHex must be a single CBOR byte string (header=${headerLen} + payload=${payloadLen} !== ${bytes.length} bytes)`,
+    );
+  }
+}
+
+function sumFundingInputs(
+  fundingInputs: readonly Utxo[],
+  label: string,
+): { readonly total: Value; readonly uniquePaymentKeyCount: number } {
+  if (fundingInputs.length === 0) {
+    throw new Error(`${label}: fundingInputs must contain at least one UTxO`);
+  }
+  const seenRefs = new Set<string>();
+  const uniquePaymentVkhs = new Set<string>();
+  let total = mkValue(0n);
+  for (const inp of fundingInputs) {
+    const key = outRefKey(inp.ref);
+    if (seenRefs.has(key)) {
+      throw new Error(`${label}: duplicate funding input ${key}`);
+    }
+    seenRefs.add(key);
+    if (inp.address.paymentCredential.type !== "VerificationKey") {
+      throw new Error(
+        `${label}: funding input ${key} must have VerificationKey payment credential (got ${inp.address.paymentCredential.type})`,
+      );
+    }
+    uniquePaymentVkhs.add(inp.address.paymentCredential.hash.toLowerCase());
+    if (inp.value.lovelace < 0n) {
+      throw new Error(`${label}: funding input ${key} has negative lovelace (${inp.value.lovelace})`);
+    }
+    for (const [k, qty] of Object.entries(inp.value.assets)) {
+      if (qty < 0n) {
+        throw new Error(`${label}: funding input ${key} has negative quantity for ${k} (${qty})`);
+      }
+    }
+    total = mergeValues(total, inp.value);
+  }
+  return { total, uniquePaymentKeyCount: uniquePaymentVkhs.size };
+}
+
+/**
+ * Compute the exact Babbage/Conway minimum lovelace for any Post-Alonzo UTxO:
+ * `coinsPerUtxoByte * (160 + outputCborByteLen)`, converging across CBOR integer width transitions.
+ */
+export function computeOutputMinLovelace(params: {
+  readonly address: Address;
+  readonly assets?: Readonly<Record<string, bigint>>;
+  readonly datum?: PlutusData | null;
+  readonly referenceScript?: { readonly version: 3; readonly bytes: Uint8Array } | null;
+  readonly coinsPerUtxoByte?: bigint;
+  readonly networkId?: CardanoNetworkId;
+}): bigint {
+  const coinsPerUtxoByte = params.coinsPerUtxoByte ?? DEFAULT_COINS_PER_UTXO_BYTE;
+  if (coinsPerUtxoByte <= 0n) {
+    throw new Error(
+      `computeOutputMinLovelace: coinsPerUtxoByte must be positive (got ${coinsPerUtxoByte})`,
+    );
+  }
+  const networkId: CardanoNetworkId = params.networkId ?? 0;
+  const normalizedAssets = params.assets
+    ? mergeValues(mkValue(0n), mkValue(0n, params.assets)).assets
+    : {};
+
+  let lovelace = 0n;
+  for (let i = 0; i < 4; i++) {
+    const encodedArr = encodeConwayTxOutputsCbor(networkId, [
+      {
+        address: params.address,
+        value: mkValue(lovelace, normalizedAssets),
+        datum: params.datum ?? null,
+        referenceScript: params.referenceScript ?? null,
+      },
+    ]);
+    // 1-element CBOR array header (0x81) is 1 byte; remainder is exact Post-Alonzo output CBOR
+    const outputCborByteLen = encodedArr.length - 1;
+    const next = coinsPerUtxoByte * BigInt(160 + outputCborByteLen);
+    if (next === lovelace) {
+      return next;
+    }
+    lovelace = next;
+  }
+  return lovelace;
+}
+
+/**
+ * Compute the exact Babbage/Conway minimum lovelace for a Post-Alonzo UTxO carrying a Plutus V3
+ * reference script: `coinsPerUtxoByte * (160 + outputCborByteLen)`, converging across integer
+ * width transitions.
+ */
+export function computeReferenceScriptMinLovelace(params: {
+  readonly address: Address;
+  readonly scriptCborHex: HexString;
+  readonly datum?: PlutusData | null;
+  readonly coinsPerUtxoByte?: bigint;
+  readonly networkId?: CardanoNetworkId;
+}): bigint {
+  if (params.coinsPerUtxoByte !== undefined && params.coinsPerUtxoByte <= 0n) {
+    throw new Error(
+      `computeReferenceScriptMinLovelace: coinsPerUtxoByte must be positive (got ${params.coinsPerUtxoByte})`,
+    );
+  }
+  const scriptBytes = hexToBytes(params.scriptCborHex);
+  assertCanonicalCborByteString(scriptBytes, "computeReferenceScriptMinLovelace");
+  return computeOutputMinLovelace({
+    address: params.address,
+    datum: params.datum ?? null,
+    referenceScript: { version: 3, bytes: scriptBytes },
+    coinsPerUtxoByte: params.coinsPerUtxoByte,
+    networkId: params.networkId,
+  });
+}
+
+function convergeLinearMinFee(params: {
+  readonly minFeeA: bigint;
+  readonly minFeeB: bigint;
+  readonly totalInLovelace: bigint;
+  readonly fixedCostLovelace: bigint;
+  readonly minChangeAda: bigint;
+  readonly includeChange: boolean;
+  readonly measureTxBytes: (fee: bigint, includeChange: boolean, changeLov: bigint) => number;
+}): { readonly fee: bigint; readonly bytes: number } {
+  const {
+    minFeeA,
+    minFeeB,
+    totalInLovelace,
+    fixedCostLovelace,
+    minChangeAda,
+    includeChange,
+    measureTxBytes,
+  } = params;
+  const estChangeFor = (fee: bigint): bigint => {
+    if (!includeChange) return 0n;
+    const rem = totalInLovelace - fixedCostLovelace - fee;
+    return rem > 0n ? rem : minChangeAda;
+  };
+  let fee = minFeeB;
+  let bytes = 0;
+  for (let i = 0; i < 4; i++) {
+    bytes = measureTxBytes(fee, includeChange, estChangeFor(fee));
+    const nextFee = minFeeA * BigInt(bytes) + minFeeB;
+    if (nextFee === fee) {
+      return { fee, bytes };
+    }
+    fee = nextFee;
+  }
+  bytes = measureTxBytes(fee, includeChange, estChangeFor(fee));
+  const checkFee = minFeeA * BigInt(bytes) + minFeeB;
+  if (checkFee > fee) {
+    fee = checkFee;
+    bytes = measureTxBytes(fee, includeChange, estChangeFor(fee));
+  }
+  return { fee, bytes };
+}
+
+function resolveDeploymentFeeAndChange(params: {
+  readonly label: string;
+  readonly totalIn: Value;
+  readonly fixedCostLovelace: bigint;
+  readonly minChangeAda: bigint;
+  readonly explicitFee?: bigint;
+  readonly minFeeA: bigint;
+  readonly minFeeB: bigint;
+  readonly maxTxBytes: number;
+  readonly omitChangeOutput: boolean;
+  readonly witnessAllowance: number;
+  readonly measureTxBytes: (fee: bigint, includeChange: boolean, changeLov: bigint) => number;
+}): {
+  readonly feeLovelace: bigint;
+  readonly changeLovelace: bigint;
+  readonly includeChangeOutput: boolean;
+  readonly estimatedSignedBytes: number;
+} {
+  const {
+    label,
+    totalIn,
+    fixedCostLovelace,
+    minChangeAda,
+    explicitFee,
+    minFeeA,
+    minFeeB,
+    maxTxBytes,
+    omitChangeOutput,
+    witnessAllowance,
+    measureTxBytes,
+  } = params;
+
+  if (minFeeA < 0n) {
+    throw new Error(`${label}: minFeeA must be >= 0 (got ${minFeeA})`);
+  }
+  if (minFeeB < 0n) {
+    throw new Error(`${label}: minFeeB must be >= 0 (got ${minFeeB})`);
+  }
+  if (!Number.isSafeInteger(maxTxBytes) || maxTxBytes <= 0) {
+    throw new Error(`${label}: invalid maxTxBytes (${maxTxBytes})`);
+  }
+  if (explicitFee !== undefined && explicitFee <= 0n) {
+    throw new Error(`${label}: feeLovelace must be positive (got ${explicitFee})`);
+  }
+
+  const assertWithinMaxTxBytes = (estimatedSignedBytes: number): void => {
+    if (estimatedSignedBytes > maxTxBytes) {
+      throw new Error(
+        `${label}: encoded tx size (${estimatedSignedBytes} bytes incl. ${witnessAllowance}B witness allowance) exceeds maxTxBytes (${maxTxBytes})`,
+      );
+    }
+  };
+
+  if (omitChangeOutput) {
+    let feeLovelace: bigint;
+    let estimatedSignedBytes: number;
+    if (explicitFee !== undefined) {
+      const estChange =
+        totalIn.lovelace > fixedCostLovelace + explicitFee
+          ? totalIn.lovelace - fixedCostLovelace - explicitFee
+          : minChangeAda;
+      estimatedSignedBytes = measureTxBytes(explicitFee, true, estChange);
+      const minFee = minFeeA * BigInt(estimatedSignedBytes) + minFeeB;
+      if (explicitFee < minFee) {
+        throw new Error(
+          `${label}: feeLovelace (${explicitFee}) is below required linear minFee (${minFee}) for ${estimatedSignedBytes} bytes`,
+        );
+      }
+      feeLovelace = explicitFee;
+    } else {
+      const conv = convergeLinearMinFee({
+        minFeeA,
+        minFeeB,
+        totalInLovelace: totalIn.lovelace,
+        fixedCostLovelace,
+        minChangeAda,
+        includeChange: true,
+        measureTxBytes,
+      });
+      feeLovelace = conv.fee;
+      estimatedSignedBytes = conv.bytes;
+    }
+
+    const changeLovelace = totalIn.lovelace - fixedCostLovelace - feeLovelace;
+    if (changeLovelace < 0n) {
+      throw new Error(
+        `${label}: insufficient funding lovelace (have ${totalIn.lovelace}, need ${fixedCostLovelace + feeLovelace})`,
+      );
+    }
+    assertWithinMaxTxBytes(estimatedSignedBytes);
+    return {
+      feeLovelace,
+      changeLovelace,
+      includeChangeOutput: false,
+      estimatedSignedBytes,
+    };
+  }
+
+  const hasChangeAssets = Object.keys(totalIn.assets).length > 0;
+
+  if (explicitFee !== undefined) {
+    const feeLovelace = explicitFee;
+    const changeLovelace = totalIn.lovelace - fixedCostLovelace - feeLovelace;
+    if (changeLovelace < 0n) {
+      throw new Error(
+        `${label}: insufficient funding lovelace (have ${totalIn.lovelace}, need ${fixedCostLovelace + feeLovelace})`,
+      );
+    }
+    const includeChangeOutput = changeLovelace > 0n || hasChangeAssets;
+    const estimatedSignedBytes = measureTxBytes(feeLovelace, includeChangeOutput, changeLovelace);
+    const minFee = minFeeA * BigInt(estimatedSignedBytes) + minFeeB;
+    if (feeLovelace < minFee) {
+      throw new Error(
+        `${label}: feeLovelace (${feeLovelace}) is below required linear minFee (${minFee}) for ${estimatedSignedBytes} bytes`,
+      );
+    }
+    if (includeChangeOutput && changeLovelace < minChangeAda) {
+      throw new Error(
+        `${label}: remaining change lovelace (${changeLovelace}) is below change min-ADA (${minChangeAda})`,
+      );
+    }
+    assertWithinMaxTxBytes(estimatedSignedBytes);
+    return {
+      feeLovelace,
+      changeLovelace,
+      includeChangeOutput,
+      estimatedSignedBytes,
+    };
+  }
+
+  // Auto-converge exact linear minFee
+  if (!hasChangeAssets) {
+    const noChangeConv = convergeLinearMinFee({
+      minFeeA,
+      minFeeB,
+      totalInLovelace: totalIn.lovelace,
+      fixedCostLovelace,
+      minChangeAda,
+      includeChange: false,
+      measureTxBytes,
+    });
+    if (totalIn.lovelace < fixedCostLovelace + noChangeConv.fee) {
+      throw new Error(
+        `${label}: insufficient funding lovelace (have ${totalIn.lovelace}, need ${fixedCostLovelace + noChangeConv.fee})`,
+      );
+    }
+    if (totalIn.lovelace === fixedCostLovelace + noChangeConv.fee) {
+      assertWithinMaxTxBytes(noChangeConv.bytes);
+      return {
+        feeLovelace: noChangeConv.fee,
+        changeLovelace: 0n,
+        includeChangeOutput: false,
+        estimatedSignedBytes: noChangeConv.bytes,
+      };
+    }
+  }
+
+  const withChangeConv = convergeLinearMinFee({
+    minFeeA,
+    minFeeB,
+    totalInLovelace: totalIn.lovelace,
+    fixedCostLovelace,
+    minChangeAda,
+    includeChange: true,
+    measureTxBytes,
+  });
+  const feeLovelace = withChangeConv.fee;
+  const estimatedSignedBytes = withChangeConv.bytes;
+  const changeLovelace = totalIn.lovelace - fixedCostLovelace - feeLovelace;
+  if (changeLovelace < 0n) {
+    throw new Error(
+      `${label}: insufficient funding lovelace (have ${totalIn.lovelace}, need ${fixedCostLovelace + feeLovelace})`,
+    );
+  }
+  if (changeLovelace < minChangeAda) {
+    throw new Error(
+      `${label}: remaining change lovelace (${changeLovelace}) is below change min-ADA (${minChangeAda})`,
+    );
+  }
+  assertWithinMaxTxBytes(estimatedSignedBytes);
+  return {
+    feeLovelace,
+    changeLovelace,
+    includeChangeOutput: true,
+    estimatedSignedBytes,
+  };
+}
+
+export interface PublishReferenceScriptTxParams {
+  readonly scriptHash: Hash28;
+  readonly scriptCborHex: HexString;
+  readonly holderAddress: Address;
+  readonly fundingInputs: readonly Utxo[];
+  readonly changeAddress: Address;
+  readonly holderDatum?: PlutusData | null;
+  readonly minLovelaceOverride?: bigint;
+  readonly coinsPerUtxoByte?: bigint;
+  readonly feeLovelace?: bigint;
+  readonly minFeeA?: bigint;
+  readonly minFeeB?: bigint;
+  readonly omitChangeOutput?: boolean;
+  readonly networkId?: CardanoNetworkId;
+  readonly maxTxBytes?: number;
+}
+
+/**
+ * Build a `TxPlan` publishing a Plutus V3 reference script to `holderAddress`.
+ * - Verifies canonical single-CBOR byte-string framing and `blake2b224(0x03 || scriptBytes) === scriptHash`
+ * - Computes exact Conway min-UTxO lovelace for both ref-script and change outputs
+ * - Computes converged linear `minFee = minFeeA * estimatedSignedBytes + minFeeB` with `10 + 102 * K` witness allowance
+ * - Enforces Conway max transaction size (default 16,384 B)
+ */
+export function buildPublishReferenceScriptTx(p: PublishReferenceScriptTxParams): TxPlan {
+  const normalizedHash = p.scriptHash.toLowerCase();
+  const hashBytes = hexToBytes(normalizedHash);
+  if (hashBytes.length !== 28) {
+    throw new Error(
+      `buildPublishReferenceScriptTx: invalid scriptHash length ${hashBytes.length} (expected 28 bytes)`,
+    );
+  }
+  const normalizedCbor = p.scriptCborHex.toLowerCase();
+  const scriptBytes = hexToBytes(normalizedCbor);
+  assertCanonicalCborByteString(scriptBytes, "buildPublishReferenceScriptTx");
+  const computedHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), scriptBytes]));
+  if (computedHash !== normalizedHash) {
+    throw new Error(
+      `buildPublishReferenceScriptTx: scriptCborHex hash (${computedHash}) does not match expected scriptHash (${normalizedHash})`,
+    );
+  }
+
+  const { total: totalIn, uniquePaymentKeyCount } = sumFundingInputs(
+    p.fundingInputs,
+    "buildPublishReferenceScriptTx",
+  );
+  const witnessAllowance = vkeyWitnessAllowanceBytes(uniquePaymentKeyCount);
+  const networkId: CardanoNetworkId = p.networkId ?? 0;
+  const coinsPerUtxoByte = p.coinsPerUtxoByte ?? DEFAULT_COINS_PER_UTXO_BYTE;
+
+  const minAda = computeReferenceScriptMinLovelace({
+    address: p.holderAddress,
+    scriptCborHex: normalizedCbor,
+    datum: p.holderDatum ?? null,
+    coinsPerUtxoByte,
+    networkId,
+  });
+
+  let refLovelace = minAda;
+  if (p.minLovelaceOverride !== undefined) {
+    if (p.minLovelaceOverride < minAda) {
+      throw new Error(
+        `buildPublishReferenceScriptTx: minLovelaceOverride (${p.minLovelaceOverride}) is below exact min-UTxO lovelace (${minAda})`,
+      );
+    }
+    refLovelace = p.minLovelaceOverride;
+  }
+
+  const minChangeAda = computeOutputMinLovelace({
+    address: p.changeAddress,
+    assets: totalIn.assets,
+    datum: null,
+    coinsPerUtxoByte,
+    networkId,
+  });
+
+  const measureTxBytes = (fee: bigint, includeChange: boolean, changeLov: bigint): number => {
+    const bodyOutputs: {
+      readonly address: Address;
+      readonly value: Value;
+      readonly datum: PlutusData | null;
+      readonly referenceScript: { readonly version: 3; readonly bytes: Uint8Array } | null;
+    }[] = [
+      {
+        address: p.holderAddress,
+        value: mkValue(refLovelace),
+        datum: p.holderDatum ?? null,
+        referenceScript: { version: 3 as const, bytes: scriptBytes },
+      },
+    ];
+    if (includeChange) {
+      bodyOutputs.push({
+        address: p.changeAddress,
+        value: mkValue(changeLov >= 0n ? changeLov : 0n, totalIn.assets),
+        datum: null,
+        referenceScript: null,
+      });
+    }
+    const encoded = encodeConwayTransaction({
+      body: {
+        networkId,
+        includeNetworkId: true,
+        inputs: p.fundingInputs.map((u) => u.ref),
+        outputs: bodyOutputs,
+        feeLovelace: fee,
+      },
+      isValid: true,
+    });
+    return encoded.txBytes.length + witnessAllowance;
+  };
+
+  const resolved = resolveDeploymentFeeAndChange({
+    label: "buildPublishReferenceScriptTx",
+    totalIn,
+    fixedCostLovelace: refLovelace,
+    minChangeAda,
+    explicitFee: p.feeLovelace,
+    minFeeA: p.minFeeA ?? DEFAULT_MIN_FEE_A,
+    minFeeB: p.minFeeB ?? DEFAULT_MIN_FEE_B,
+    maxTxBytes: p.maxTxBytes ?? DEFAULT_MAX_TX_BYTES,
+    omitChangeOutput: p.omitChangeOutput ?? false,
+    witnessAllowance,
+    measureTxBytes,
+  });
+
+  const outputs: PlannedOutput[] = [
+    {
+      address: p.holderAddress,
+      value: mkValue(refLovelace),
+      datum: p.holderDatum ?? null,
+      referenceScriptHash: normalizedHash,
+      referenceScriptCbor: normalizedCbor,
+    },
+  ];
+  if (resolved.includeChangeOutput) {
+    outputs.push({
+      address: p.changeAddress,
+      value: mkValue(resolved.changeLovelace, totalIn.assets),
+      datum: null,
+      referenceScriptHash: null,
+    });
+  }
+
+  return {
+    ...emptyPlanBase("publish_reference_script"),
+    inputs: [...p.fundingInputs],
+    outputs,
+    feeLovelace: resolved.feeLovelace,
+  };
+}
+
+export interface RegisterWithdrawScriptsTxParams {
+  readonly scriptHashes: readonly Hash28[];
+  readonly fundingInputs: readonly Utxo[];
+  readonly changeAddress: Address;
+  readonly keyDepositLovelace?: bigint;
+  readonly feeLovelace?: bigint;
+  readonly minFeeA?: bigint;
+  readonly minFeeB?: bigint;
+  readonly coinsPerUtxoByte?: bigint;
+  readonly networkId?: CardanoNetworkId;
+  readonly maxTxBytes?: number;
+  readonly omitChangeOutput?: boolean;
+}
+
+/**
+ * Build a `TxPlan` registering one or more withdraw-zero script staking credentials on-chain.
+ * Deduplicates `scriptHashes` (lowercased, preserving first-occurrence order) and enforces exact
+ * `N * keyDepositLovelace + feeLovelace` funding math, dynamic Conway change min-ADA, converged
+ * linear `minFee`, and `maxTxBytes`.
+ */
+export function buildRegisterWithdrawScriptsTx(p: RegisterWithdrawScriptsTxParams): TxPlan {
+  if (p.scriptHashes.length === 0) {
+    throw new Error(
+      "buildRegisterWithdrawScriptsTx: scriptHashes must contain at least one script hash",
+    );
+  }
+
+  const seen = new Set<string>();
+  const deduped: Hash28[] = [];
+  for (const rawHash of p.scriptHashes) {
+    const norm = rawHash.toLowerCase();
+    const bytes = hexToBytes(norm);
+    if (bytes.length !== 28) {
+      throw new Error(
+        `buildRegisterWithdrawScriptsTx: invalid script hash length ${bytes.length} (expected 28 bytes)`,
+      );
+    }
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      deduped.push(norm);
+    }
+  }
+
+  const { total: totalIn, uniquePaymentKeyCount } = sumFundingInputs(
+    p.fundingInputs,
+    "buildRegisterWithdrawScriptsTx",
+  );
+  const witnessAllowance = vkeyWitnessAllowanceBytes(uniquePaymentKeyCount);
+  const networkId: CardanoNetworkId = p.networkId ?? 0;
+  const coinsPerUtxoByte = p.coinsPerUtxoByte ?? DEFAULT_COINS_PER_UTXO_BYTE;
+
+  const keyDepositLovelace = p.keyDepositLovelace ?? 2_000_000n;
+  if (keyDepositLovelace < 0n) {
+    throw new Error(
+      `buildRegisterWithdrawScriptsTx: keyDepositLovelace must be >= 0 (got ${keyDepositLovelace})`,
+    );
+  }
+
+  const certificates: PlannedCertificate[] = deduped.map((hash) => ({
+    kind: "RegisterCredential",
+    credential: { type: "Script", hash },
+  }));
+
+  const depositsTotal = BigInt(deduped.length) * keyDepositLovelace;
+  const minChangeAda = computeOutputMinLovelace({
+    address: p.changeAddress,
+    assets: totalIn.assets,
+    datum: null,
+    coinsPerUtxoByte,
+    networkId,
+  });
+
+  const measureTxBytes = (fee: bigint, includeChange: boolean, changeLov: bigint): number => {
+    const encoded = encodeConwayTransaction({
+      body: {
+        networkId,
+        includeNetworkId: true,
+        inputs: p.fundingInputs.map((u) => u.ref),
+        outputs: includeChange
+          ? [
+              {
+                address: p.changeAddress,
+                value: mkValue(changeLov >= 0n ? changeLov : 0n, totalIn.assets),
+                datum: null,
+              },
+            ]
+          : [],
+        feeLovelace: fee,
+        certificates,
+      },
+      isValid: true,
+    });
+    return encoded.txBytes.length + witnessAllowance;
+  };
+
+  const resolved = resolveDeploymentFeeAndChange({
+    label: "buildRegisterWithdrawScriptsTx",
+    totalIn,
+    fixedCostLovelace: depositsTotal,
+    minChangeAda,
+    explicitFee: p.feeLovelace,
+    minFeeA: p.minFeeA ?? DEFAULT_MIN_FEE_A,
+    minFeeB: p.minFeeB ?? DEFAULT_MIN_FEE_B,
+    maxTxBytes: p.maxTxBytes ?? DEFAULT_MAX_TX_BYTES,
+    omitChangeOutput: p.omitChangeOutput ?? false,
+    witnessAllowance,
+    measureTxBytes,
+  });
+
+  const outputs: PlannedOutput[] = resolved.includeChangeOutput
+    ? [
+        {
+          address: p.changeAddress,
+          value: mkValue(resolved.changeLovelace, totalIn.assets),
+          datum: null,
+          referenceScriptHash: null,
+        },
+      ]
+    : [];
+
+  return {
+    ...emptyPlanBase("register_withdraw_scripts"),
+    inputs: [...p.fundingInputs],
+    outputs,
+    certificates,
+    feeLovelace: resolved.feeLovelace,
   };
 }

@@ -486,7 +486,7 @@ function unescapeYamlDoubleQuoted(raw: string): string {
       case "u": {
         const hex = raw.slice(i + 1, i + 5);
         assert.ok(/^[0-9a-fA-F]{4}$/.test(hex), `Invalid \\u escape in YAML string: ${raw}`);
-        out += String.fromCharCode(parseInt(hex, 16));
+        out += String.fromCharCode(Number.parseInt(hex, 16));
         i += 4;
         break;
       }
@@ -1297,7 +1297,7 @@ function scanJsTsSource(src: string): ScannedSource {
     if (ch === "\r" && src[startIdx + 2] === "\n") return { raw: "\\\r\n", decoded: "", nextIdx: startIdx + 3 };
     if (ch === "x" && startIdx + 3 < n && /^[0-9a-fA-F]{2}$/.test(src.slice(startIdx + 2, startIdx + 4))) {
       const hex = src.slice(startIdx + 2, startIdx + 4);
-      return { raw: `\\x${hex}`, decoded: String.fromCodePoint(parseInt(hex, 16)), nextIdx: startIdx + 4 };
+      return { raw: `\\x${hex}`, decoded: String.fromCodePoint(Number.parseInt(hex, 16)), nextIdx: startIdx + 4 };
     }
     if (ch === "u") {
       if (src[startIdx + 2] === "{") {
@@ -1305,7 +1305,7 @@ function scanJsTsSource(src: string): ScannedSource {
         if (closeBrace !== -1) {
           const hex = src.slice(startIdx + 3, closeBrace);
           if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
-            const cp = parseInt(hex, 16);
+            const cp = Number.parseInt(hex, 16);
             if (cp <= 0x10ffff) {
               return { raw: src.slice(startIdx, closeBrace + 1), decoded: String.fromCodePoint(cp), nextIdx: closeBrace + 1 };
             }
@@ -1313,7 +1313,7 @@ function scanJsTsSource(src: string): ScannedSource {
         }
       } else if (startIdx + 5 < n && /^[0-9a-fA-F]{4}$/.test(src.slice(startIdx + 2, startIdx + 6))) {
         const hex = src.slice(startIdx + 2, startIdx + 6);
-        return { raw: `\\u${hex}`, decoded: String.fromCharCode(parseInt(hex, 16)), nextIdx: startIdx + 6 };
+        return { raw: `\\u${hex}`, decoded: String.fromCharCode(Number.parseInt(hex, 16)), nextIdx: startIdx + 6 };
       }
     }
     return { raw: `\\${ch}`, decoded: ch, nextIdx: startIdx + 2 };
@@ -1681,13 +1681,42 @@ function isNodeBuiltinSpecifier(specifier: string): boolean {
   return specifier.startsWith("node:") || NODE_BUILTIN_SPECIFIERS.has(specifier);
 }
 
+/**
+ * Extract the npm package name (`@scope/pkg` or `pkg`) from a bare or scoped module specifier.
+ * Returns `null` for relative paths, absolute/file URLs, or Node built-in modules.
+ */
+function extractPackageName(specifier: string): string | null {
+  if (
+    specifier === "" ||
+    specifier.startsWith(".") ||
+    specifier.startsWith("/") ||
+    specifier.startsWith("file:") ||
+    isNodeBuiltinSpecifier(specifier)
+  ) {
+    return null;
+  }
+  if (specifier.startsWith("@")) {
+    const parts = specifier.split("/");
+    return parts.length >= 2 && parts[1]!.length > 0 ? `${parts[0]}/${parts[1]}` : specifier;
+  }
+  const slashIdx = specifier.indexOf("/");
+  return slashIdx === -1 ? specifier : specifier.slice(0, slashIdx);
+}
+
 const PURE_PACKAGES = ["core", "schemas", "client", "tx", "keeper"] as const;
-const ALLOWED_PURE_PACKAGE_NAMES = new Set<string>(PURE_PACKAGES.map((p) => `@cvs/${p}`));
-const FORBIDDEN_TRANSITIVE_PACKAGES = ["@cvs/indexer", "@cvs/testing"] as const;
+const NODE_PACKAGES = ["indexer", "testing", "deploy"] as const;
+const FORBIDDEN_TRANSITIVE_PACKAGES = ["@cvs/indexer", "@cvs/testing", "@cvs/deploy"] as const;
+const FORBIDDEN_WASM_SPECIFIER_RE =
+  /(?:(?:^|[-/@])wasm(?:$|[-/])|wasm-bindgen|cardano-serialization-lib|cardano-multiplatform-lib|cardano-message-signing|lucid-cardano|@lucid-evolution\/uplc|libsodium|\.wasm(?:\b|$))/i;
 
 interface PurityCheckOptions {
   readonly checkNodeGlobalsAndImports: boolean;
   readonly checkWasm: boolean;
+  /**
+   * When provided, every non-relative, non-Node-builtin module specifier (`@scope/pkg` or `pkg`)
+   * must be declared in this package's own `dependencies`, `peerDependencies`, or `optionalDependencies`.
+   */
+  readonly declaredDependencies?: ReadonlySet<string>;
 }
 
 /** Run the lexer-accurate purity checks over a single JS/TS source text. */
@@ -1753,6 +1782,23 @@ function checkSourcePurity(rel: string, raw: string, opts: PurityCheckOptions): 
     }
     if (/\.wasm\b/i.test(scanned.noComments)) {
       violations.push(`${rel}: forbidden .wasm reference`);
+    }
+    for (const ms of scanned.moduleSpecifiers) {
+      if (FORBIDDEN_WASM_SPECIFIER_RE.test(ms.specifier)) {
+        violations.push(`${rel}: forbidden WASM package ${ms.kind} "${ms.specifier}"`);
+      }
+    }
+  }
+
+  if (opts.declaredDependencies !== undefined) {
+    for (const ms of scanned.moduleSpecifiers) {
+      const pkgName = extractPackageName(ms.specifier);
+      if (pkgName !== null && !opts.declaredDependencies.has(pkgName)) {
+        violations.push(
+          `${rel}: undeclared phantom dependency ${ms.kind} "${ms.specifier}" ` +
+            `(package "${pkgName}" missing from package.json dependencies/peerDependencies/optionalDependencies)`,
+        );
+      }
     }
   }
 
@@ -3423,6 +3469,63 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
     );
     assert.ok(checkAll('import { x } from "@cvs/indexer";').length > 0, "must catch @cvs/indexer transitive import");
     assert.ok(checkAll('import { x } from "@cvs/testing";').length > 0, "must catch @cvs/testing transitive import");
+    assert.ok(checkAll('import { x } from "@cvs/deploy";').length > 0, "must catch @cvs/deploy transitive import");
+    assert.ok(
+      checkAll('import { x } from "cardano-serialization-lib";').length > 0,
+      "must catch cardano-serialization-lib WASM import",
+    );
+    assert.ok(
+      checkAll('import { x } from "cardano-multiplatform-lib";').length > 0,
+      "must catch cardano-multiplatform-lib WASM import",
+    );
+    assert.ok(
+      checkAll('import { x } from "cardano-message-signing";').length > 0,
+      "must catch cardano-message-signing WASM import",
+    );
+    assert.ok(checkAll('import { x } from "lucid-cardano";').length > 0, "must catch lucid-cardano WASM import");
+    assert.ok(
+      checkAll('import { x } from "@lucid-evolution/uplc";').length > 0,
+      "must catch @lucid-evolution/uplc WASM import",
+    );
+    assert.ok(checkAll('import { x } from "wasm-bindgen";').length > 0, "must catch wasm-bindgen WASM import");
+    assert.ok(checkAll('import { x } from "blake2b-wasm";').length > 0, "must catch blake2b-wasm WASM import");
+    assert.ok(
+      checkAll('import sodium from "libsodium-wrappers-sumo";').length > 0,
+      "must catch libsodium-wrappers-sumo WASM import",
+    );
+
+    // Must CATCH undeclared phantom hoisted imports (static & dynamic, bare & scoped)
+    const declaredPure = new Set(["zod", "@noble/hashes"]);
+    const checkWithDeclared = (code: string) =>
+      checkSourcePurity("synthetic.ts", code, {
+        checkNodeGlobalsAndImports: true,
+        checkWasm: true,
+        declaredDependencies: declaredPure,
+      });
+    assert.ok(
+      checkWithDeclared('import { WebSocketServer } from "ws";').length > 0,
+      'must catch phantom undeclared bare import "ws"',
+    );
+    assert.ok(
+      checkWithDeclared('import { Blaze } from "@blaze-cardano/sdk";').length > 0,
+      'must catch phantom undeclared scoped import "@blaze-cardano/sdk"',
+    );
+    assert.ok(
+      checkWithDeclared('const m = await import("@blaze-cardano/ogmios");').length > 0,
+      'must catch phantom undeclared dynamic import "@blaze-cardano/ogmios"',
+    );
+
+    // Must ALLOW declared vetted pure-JS external dependencies (and relative imports) in browser/edge SDKs
+    assert.deepEqual(
+      checkWithDeclared(`
+        import { z } from "zod";
+        import { blake2b } from "@noble/hashes/blake2b";
+        import { helper } from "./local.ts";
+        export const ok = [z, blake2b, helper];
+      `),
+      [],
+      "Scanner must permit declared vetted pure-JS external dependencies and relative imports",
+    );
 
     // Must NOT false-positive on comments, plain string/template text, or normal division
     assert.deepEqual(
@@ -3463,12 +3566,17 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
     );
   });
 
-  it("enforces ZERO WASM references (WebAssembly, .wasm) across ALL packages/*/src/**/*.{ts,mts,js,mjs,cjs}", () => {
+  it("enforces ZERO WASM references (WebAssembly, .wasm, wasm-bindgen, CSL, lucid-cardano) across ALL packages/*/src/**/*.{ts,mts,js,mjs,cjs}", () => {
     const violations: string[] = [];
     const pkgDirs = readdirSync(PACKAGES_DIR).filter((entry) =>
       statSync(join(PACKAGES_DIR, entry)).isDirectory(),
     );
-    assert.ok(pkgDirs.length >= 7, `Expected all 7 workspace packages under greenfield/packages, found ${pkgDirs.length}`);
+    const expectedPackages: readonly string[] = [...PURE_PACKAGES, ...NODE_PACKAGES];
+    assert.deepEqual(
+      [...pkgDirs].sort(),
+      [...expectedPackages].sort(),
+      "Workspace package classification mismatch: every directory under greenfield/packages must be explicitly classified in PURE_PACKAGES or NODE_PACKAGES",
+    );
 
     let scannedFiles = 0;
     for (const pkg of pkgDirs.sort()) {
@@ -3491,50 +3599,99 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
     );
   });
 
-  it("audits packages/{core,schemas,client,tx,keeper}/package.json for zero external/Node/WASM dependencies and zero @cvs/indexer or @cvs/testing imports", () => {
+  it("audits every workspace package.json for dependency policy and forbids undeclared phantom hoisted imports in src/**/*.ts", () => {
     const violations: string[] = [];
+    const pkgDirs = readdirSync(PACKAGES_DIR).filter((entry) =>
+      statSync(join(PACKAGES_DIR, entry)).isDirectory(),
+    );
+    const allPackages: readonly string[] = [...PURE_PACKAGES, ...NODE_PACKAGES];
+    assert.deepEqual(
+      [...pkgDirs].sort(),
+      [...allPackages].sort(),
+      "Workspace package classification mismatch: every directory under greenfield/packages must be explicitly classified in PURE_PACKAGES or NODE_PACKAGES",
+    );
+
+    const declaredByPkg = new Map<string, Set<string>>();
 
     for (const pkg of PURE_PACKAGES) {
       const pkgJsonPath = join(PACKAGES_DIR, pkg, "package.json");
       const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as Record<string, unknown>;
       const ownName = String(pkgJson["name"]);
       assert.equal(ownName, `@cvs/${pkg}`);
+      const declared = new Set<string>();
+      declaredByPkg.set(pkg, declared);
 
       for (const depField of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
         const deps = pkgJson[depField] as Record<string, string> | undefined;
         if (!deps) continue;
         for (const depName of Object.keys(deps)) {
-          if (pkg === "core") {
-            violations.push(`@cvs/core (${depField}): must have ZERO dependencies, found "${depName}"`);
-          } else if (depName === ownName) {
+          declared.add(depName);
+          if (depName === ownName) {
             violations.push(`${ownName} (${depField}): self-dependency ${depName}`);
-          } else if (!ALLOWED_PURE_PACKAGE_NAMES.has(depName)) {
+          } else if (isNodeBuiltinSpecifier(depName)) {
+            violations.push(`${ownName} (${depField}): forbidden Node built-in dependency "${depName}"`);
+          } else if (
+            FORBIDDEN_TRANSITIVE_PACKAGES.some(
+              (forbidden) => depName === forbidden || depName.startsWith(`${forbidden}/`),
+            )
+          ) {
             violations.push(
-              `${ownName} (${depField}): forbidden external/non-pure dependency "${depName}"`,
+              `${ownName} (${depField}): forbidden Node-only workspace dependency "${depName}"`,
             );
+          } else if (FORBIDDEN_WASM_SPECIFIER_RE.test(depName)) {
+            violations.push(`${ownName} (${depField}): forbidden WASM dependency "${depName}"`);
           }
         }
       }
+    }
 
-      // Also verify every bare/scoped specifier imported in src/ is either relative or an allowed pure workspace package
-      const files = walkSourceFiles(join(PACKAGES_DIR, pkg, "src"));
-      for (const file of files) {
-        const rel = relative(GREENFIELD_ROOT, file);
-        const scanned = scanJsTsSource(readFileSync(file, "utf8"));
-        for (const ms of scanned.moduleSpecifiers) {
-          const spec = ms.specifier;
-          if (spec.startsWith("./") || spec.startsWith("../")) continue;
-          if (!ALLOWED_PURE_PACKAGE_NAMES.has(spec)) {
-            violations.push(`${rel}: forbidden non-pure package specifier "${spec}"`);
+    // Verify Node-only packages (@cvs/indexer, @cvs/testing, @cvs/deploy) are recognized workspace packages
+    // with no self-dependencies or forbidden WASM bindings (standard OSS npm deps are freely allowed).
+    for (const pkg of NODE_PACKAGES) {
+      const pkgJsonPath = join(PACKAGES_DIR, pkg, "package.json");
+      assert.ok(existsSync(pkgJsonPath), `Missing package.json for Node workspace package @cvs/${pkg}`);
+      const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as Record<string, unknown>;
+      const ownName = String(pkgJson["name"]);
+      assert.equal(ownName, `@cvs/${pkg}`);
+      const declared = new Set<string>();
+      declaredByPkg.set(pkg, declared);
+
+      for (const depField of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
+        const deps = pkgJson[depField] as Record<string, string> | undefined;
+        if (!deps) continue;
+        for (const depName of Object.keys(deps)) {
+          declared.add(depName);
+          if (depName === ownName) {
+            violations.push(`${ownName} (${depField}): self-dependency ${depName}`);
+          } else if (FORBIDDEN_WASM_SPECIFIER_RE.test(depName)) {
+            violations.push(`${ownName} (${depField}): forbidden WASM dependency "${depName}"`);
           }
         }
+      }
+    }
+
+    // Enforce zero phantom hoisted imports across EVERY workspace package (PURE_PACKAGES + NODE_PACKAGES)
+    for (const pkg of allPackages) {
+      const declared = declaredByPkg.get(pkg)!;
+      const srcFiles = walkSourceFiles(join(PACKAGES_DIR, pkg, "src"));
+      assert.ok(srcFiles.length > 0, `Expected source files in packages/${pkg}/src`);
+      for (const file of srcFiles) {
+        const raw = readFileSync(file, "utf8");
+        const rel = relative(GREENFIELD_ROOT, file);
+        violations.push(
+          ...checkSourcePurity(rel, raw, {
+            checkNodeGlobalsAndImports: false,
+            checkWasm: false,
+            declaredDependencies: declared,
+          }),
+        );
       }
     }
 
     assert.deepEqual(
       violations,
       [],
-      `Pure package dependency audit failed:\n  - ${violations.join("\n  - ")}`,
+      `Workspace dependency policy & phantom-import audit failed:\n  - ${violations.join("\n  - ")}`,
     );
   });
 });

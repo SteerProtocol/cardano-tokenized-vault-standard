@@ -1,0 +1,605 @@
+// Live Cardano Testnet/Mainnet Wiring:
+// - Real `@blaze-cardano/sdk` (`Blaze`, `Core`, `Blockfrost`, `Kupmios`, `HotWallet`, `HotSingleWallet`)
+// - Real `@cardano-ogmios/client` (`createConnectionObject`, `createInteractionContext`,
+//   `createTransactionSubmissionClient`, `createLedgerStateQueryClient`, `getServerHealth`)
+
+import {
+  Blaze,
+  Blockfrost,
+  ColdWallet,
+  Core,
+  HotSingleWallet,
+  HotWallet,
+  Kupmios,
+  type NetworkName,
+  type Provider,
+  type Wallet,
+} from "@blaze-cardano/sdk";
+import {
+  createConnectionObject,
+  createInteractionContext,
+  createLedgerStateQueryClient,
+  createTransactionSubmissionClient,
+  getServerHealth,
+  type Connection,
+  type InteractionContext,
+  type LedgerStateQuery,
+  type ServerHealth,
+  type TransactionSubmission,
+} from "@cardano-ogmios/client";
+import type { Address, Hash28, Hash32, HexString } from "@cvs/core";
+import {
+  BlazeTxAdapter,
+  CARDANO_SLOT_CONFIGS,
+  createBlazeCoreBridge,
+  decodeCardanoAddressHex,
+  encodeCardanoAddressHex,
+  type BlazeCoreBridge,
+  type BlazeCoreModuleLike,
+  type BlazeInstanceLike,
+  type CardanoNetworkId,
+  type ExUnits,
+  type SlotConfig,
+} from "@cvs/tx";
+import {
+  DeploymentNetworkSchema,
+  networkIdForDeploymentNetwork,
+  type DeploymentNetwork,
+} from "./manifest.ts";
+
+// ----------------------------------------------------------------------------
+// Real `@blaze-cardano/sdk` Core Bridge
+// ----------------------------------------------------------------------------
+
+/**
+ * Create a production `BlazeCoreBridge` wired directly to the installed `@blaze-cardano/sdk` `Core`.
+ */
+export function createSdkBlazeCoreBridge(): BlazeCoreBridge {
+  return createBlazeCoreBridge(Core as unknown as BlazeCoreModuleLike);
+}
+
+// ----------------------------------------------------------------------------
+// Environment Configuration Loader
+// ----------------------------------------------------------------------------
+
+export interface LiveDeployEnvConfig {
+  readonly network: DeploymentNetwork;
+  readonly networkId: CardanoNetworkId;
+  readonly slotConfig: SlotConfig;
+  readonly blockfrostProjectId?: string;
+  readonly blockfrostUrl?: string;
+  readonly ogmiosUrl?: string;
+  readonly kupoUrl?: string;
+  readonly deployerSeedPhrase?: string;
+  readonly deployerPrivateKeyHex?: string;
+  readonly holderAddressBech32?: string;
+  readonly manifestPath?: string;
+}
+
+function readOptionalEnv(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  const raw = env[key]?.trim();
+  return raw && raw.length > 0 ? raw : undefined;
+}
+
+export function slotConfigForNetwork(
+  network: DeploymentNetwork,
+  networkId: CardanoNetworkId,
+): SlotConfig {
+  if (network === "mainnet" || networkId === 1) return CARDANO_SLOT_CONFIGS.mainnet;
+  if (network === "preview") return CARDANO_SLOT_CONFIGS.preview;
+  return CARDANO_SLOT_CONFIGS.preprod;
+}
+
+export function normalizeBlockfrostUrl(url: string): string {
+  return `${url.trim().replace(/\/+$/, "")}/`;
+}
+
+export function validateHolderAddressForNetwork(
+  holderAddressBech32: string,
+  expectedNetworkId: CardanoNetworkId,
+  networkLabel?: string,
+): Address {
+  const holderCore = Core.Address.fromBech32(holderAddressBech32.trim());
+  const decoded = decodeCardanoAddressHex(holderCore.toBytes());
+  if (decoded.networkId !== expectedNetworkId) {
+    const label = networkLabel ? ` for network "${networkLabel}"` : "";
+    throw new Error(
+      `Holder address network mismatch: decoded networkId=${decoded.networkId}, expected ${expectedNetworkId}${label}`,
+    );
+  }
+  return decoded.address;
+}
+
+export function loadLiveDeployEnv(env: NodeJS.ProcessEnv = process.env): LiveDeployEnvConfig {
+  const rawNet = (readOptionalEnv(env, "CVS_NETWORK") ?? "preview").toLowerCase();
+  const network = DeploymentNetworkSchema.parse(rawNet);
+  const networkId = networkIdForDeploymentNetwork(network);
+  const slotConfig = slotConfigForNetwork(network, networkId);
+
+  const blockfrostProjectId = readOptionalEnv(env, "BLOCKFROST_PROJECT_ID");
+  const rawBlockfrostUrl = readOptionalEnv(env, "BLOCKFROST_URL");
+  const blockfrostUrl = rawBlockfrostUrl ? normalizeBlockfrostUrl(rawBlockfrostUrl) : undefined;
+  const ogmiosUrl = readOptionalEnv(env, "OGMIOS_URL");
+  const kupoUrl = readOptionalEnv(env, "KUPO_URL");
+  const deployerSeedPhrase = readOptionalEnv(env, "DEPLOYER_SEED_PHRASE");
+  const deployerPrivateKeyHex = readOptionalEnv(env, "DEPLOYER_PRIVATE_KEY_HEX");
+  const holderAddressBech32 = readOptionalEnv(env, "HOLDER_ADDRESS_BECH32");
+  const manifestPath = readOptionalEnv(env, "MANIFEST_PATH");
+
+  if (holderAddressBech32) {
+    validateHolderAddressForNetwork(holderAddressBech32, networkId, network);
+  }
+
+  return {
+    network,
+    networkId,
+    slotConfig,
+    ...(blockfrostProjectId ? { blockfrostProjectId } : {}),
+    ...(blockfrostUrl ? { blockfrostUrl } : {}),
+    ...(ogmiosUrl ? { ogmiosUrl } : {}),
+    ...(kupoUrl ? { kupoUrl } : {}),
+    ...(deployerSeedPhrase ? { deployerSeedPhrase } : {}),
+    ...(deployerPrivateKeyHex ? { deployerPrivateKeyHex } : {}),
+    ...(holderAddressBech32 ? { holderAddressBech32 } : {}),
+    ...(manifestPath ? { manifestPath } : {}),
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Live `@cardano-ogmios/client` Helper
+// ----------------------------------------------------------------------------
+
+export interface WaitForConfirmationOptions {
+  readonly timeoutMs?: number;
+  readonly pollIntervalMs?: number;
+  readonly outputIndex?: number;
+}
+
+export interface OgmiosLiveHelper {
+  readonly connection: Connection;
+  healthCheck(): Promise<ServerHealth>;
+  evaluateTransaction(txHex: HexString): Promise<Readonly<Record<string, ExUnits>>>;
+  submitTransaction(txHex: HexString): Promise<Hash32>;
+  isStakeCredentialRegistered(scriptHash: Hash28): Promise<boolean>;
+  waitForTxConfirmation(txHash: Hash32, opts?: WaitForConfirmationOptions): Promise<boolean>;
+  close(): Promise<void>;
+}
+
+function parseOgmiosUrlToConnection(ogmiosUrl: string): Connection {
+  const parsed = new URL(ogmiosUrl);
+  if (
+    parsed.protocol !== "ws:" &&
+    parsed.protocol !== "wss:" &&
+    parsed.protocol !== "http:" &&
+    parsed.protocol !== "https:"
+  ) {
+    throw new Error(
+      `Unsupported Ogmios URL protocol "${parsed.protocol}": expected ws:, wss:, http:, or https:`,
+    );
+  }
+  const tls = parsed.protocol === "wss:" || parsed.protocol === "https:";
+  const httpProto = tls ? "https:" : "http:";
+  const wsProto = tls ? "wss:" : "ws:";
+  const pathSuffix = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "");
+  const search = parsed.search;
+  // `parsed.host` preserves explicit ports and brackets IPv6 literals cleanly.
+  const authority = parsed.host;
+  return createConnectionObject({
+    address: {
+      http: `${httpProto}//${authority}${pathSuffix}${search}`,
+      webSocket: `${wsProto}//${authority}${pathSuffix}${search}`,
+    },
+  });
+}
+
+function normalizeOgmiosPurpose(purpose: string): string {
+  const lower = purpose.toLowerCase();
+  if (lower === "publish") return "cert";
+  return lower;
+}
+
+export function createOgmiosLiveHelper(ogmiosUrl: string): OgmiosLiveHelper {
+  const connection = parseOgmiosUrlToConnection(ogmiosUrl);
+  let contextPromise: Promise<InteractionContext> | null = null;
+  let txSubmitClient: TransactionSubmission.TransactionSubmissionClient | null = null;
+  let lsqClient: LedgerStateQuery.LedgerStateQueryClient | null = null;
+
+  async function ensureContext(): Promise<InteractionContext> {
+    if (!contextPromise) {
+      contextPromise = createInteractionContext(
+        () => {
+          // error handled by pending RPC promises / reconnect on next call
+          contextPromise = null;
+          txSubmitClient = null;
+          lsqClient = null;
+        },
+        () => {
+          contextPromise = null;
+          txSubmitClient = null;
+          lsqClient = null;
+        },
+        { connection },
+      ).catch((err) => {
+        contextPromise = null;
+        txSubmitClient = null;
+        lsqClient = null;
+        throw err;
+      });
+    }
+    return contextPromise;
+  }
+
+  async function getTxSubmitClient(): Promise<TransactionSubmission.TransactionSubmissionClient> {
+    if (!txSubmitClient) {
+      const ctx = await ensureContext();
+      txSubmitClient = await createTransactionSubmissionClient(ctx);
+    }
+    return txSubmitClient;
+  }
+
+  async function getLsqClient(): Promise<LedgerStateQuery.LedgerStateQueryClient> {
+    if (!lsqClient) {
+      const ctx = await ensureContext();
+      lsqClient = await createLedgerStateQueryClient(ctx);
+    }
+    return lsqClient;
+  }
+
+  return {
+    connection,
+
+    async healthCheck(): Promise<ServerHealth> {
+      return getServerHealth({ connection });
+    },
+
+    async evaluateTransaction(txHex: HexString): Promise<Readonly<Record<string, ExUnits>>> {
+      const client = await getTxSubmitClient();
+      const results = await client.evaluateTransaction(txHex);
+      const out: Record<string, ExUnits> = {};
+      for (const item of results) {
+        const tag = normalizeOgmiosPurpose(item.validator.purpose);
+        out[`${tag}:${item.validator.index}`] = {
+          mem: BigInt(item.budget.memory),
+          steps: BigInt(item.budget.cpu),
+        };
+      }
+      return out;
+    },
+
+    async submitTransaction(txHex: HexString): Promise<Hash32> {
+      const client = await getTxSubmitClient();
+      const txId = await client.submitTransaction(txHex);
+      return String(txId).toLowerCase();
+    },
+
+    async isStakeCredentialRegistered(scriptHash: Hash28): Promise<boolean> {
+      const client = await getLsqClient();
+      const target = scriptHash.toLowerCase();
+      // Acquire ledger state at current chain tip (never "origin") so registration reflects recent blocks
+      const tip = await client.networkTip();
+      if (tip !== "origin") {
+        await client.acquireLedgerState(tip);
+      }
+      const summaries = await client.rewardAccountSummaries({ scripts: [target] });
+      return summaries.some((s) => s.credential.toLowerCase() === target);
+    },
+
+    async waitForTxConfirmation(
+      txHash: Hash32,
+      opts: WaitForConfirmationOptions = {},
+    ): Promise<boolean> {
+      const timeoutMs = opts.timeoutMs ?? 120_000;
+      const pollIntervalMs = opts.pollIntervalMs ?? 5_000;
+      const outputIndex = opts.outputIndex ?? 0;
+      const target = txHash.toLowerCase();
+      const deadline = Date.now() + timeoutMs;
+
+      while (Date.now() < deadline) {
+        try {
+          const client = await getLsqClient();
+          const tip = await client.networkTip();
+          if (tip !== "origin") {
+            await client.acquireLedgerState(tip);
+          }
+          const utxos = await client.utxo({
+            outputReferences: [{ transaction: { id: target }, index: outputIndex }],
+          });
+          if (utxos.length > 0) {
+            return true;
+          }
+        } catch {
+          // retry until deadline
+        }
+        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      }
+      return false;
+    },
+
+    async close(): Promise<void> {
+      const toCloseTx = txSubmitClient;
+      const toCloseLsq = lsqClient;
+      const pendingCtx = contextPromise;
+      txSubmitClient = null;
+      lsqClient = null;
+      contextPromise = null;
+      if (toCloseTx) {
+        try {
+          await toCloseTx.shutdown();
+        } catch {
+          // ignore shutdown error
+        }
+      }
+      if (toCloseLsq) {
+        try {
+          await toCloseLsq.shutdown();
+        } catch {
+          // ignore shutdown error
+        }
+      }
+      if (pendingCtx) {
+        try {
+          const ctx = await pendingCtx;
+          const socket = ctx.socket;
+          if (
+            socket &&
+            (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING)
+          ) {
+            socket.close();
+          }
+        } catch {
+          // ignore if context failed to connect or socket already closed
+        }
+      }
+    },
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Live `@blaze-cardano/sdk` Adapter Factory
+// ----------------------------------------------------------------------------
+
+function blockfrostNetworkName(network: DeploymentNetwork): NetworkName {
+  if (network === "mainnet") return "cardano-mainnet";
+  if (network === "preprod") return "cardano-preprod";
+  if (network === "preview") return "cardano-preview";
+  return "unknown";
+}
+
+export interface LiveBlazeAdapterHandle {
+  readonly adapter: BlazeTxAdapter;
+  readonly payerAddress: Address;
+  readonly payerKeyHash: Hash28;
+  readonly holderAddress: Address;
+  readonly ogmios?: OgmiosLiveHelper;
+  readonly awaitConfirmation: (txHash: Hash32, timeoutMs?: number) => Promise<void>;
+  cleanup(): Promise<void>;
+}
+
+export interface ReadOnlyLiveBlazeAdapterHandle {
+  readonly adapter: BlazeTxAdapter;
+  readonly ogmios?: OgmiosLiveHelper;
+  readonly awaitConfirmation: (txHash: Hash32, timeoutMs?: number) => Promise<void>;
+  cleanup(): Promise<void>;
+}
+
+async function createConfiguredProvider(
+  config: LiveDeployEnvConfig,
+  cleanups: (() => Promise<void>)[],
+): Promise<Provider> {
+  if (config.kupoUrl && config.ogmiosUrl) {
+    const { Unwrapped } = await import("@blaze-cardano/ogmios");
+    const ogmiosClient = await Unwrapped.Ogmios.new(config.ogmiosUrl);
+    cleanups.push(async () => {
+      await ogmiosClient.kill();
+    });
+    const provider = new Kupmios(
+      config.kupoUrl,
+      ogmiosClient as unknown as ConstructorParameters<typeof Kupmios>[1],
+    );
+    // Explicitly align Kupmios provider network metadata with config so HotWallet / HotSingleWallet
+    // work on mainnet with self-hosted or non-Demeter Ogmios URLs.
+    (provider as { network: number; networkName: NetworkName }).network = config.networkId;
+    (provider as { network: number; networkName: NetworkName }).networkName = blockfrostNetworkName(
+      config.network,
+    );
+    return provider;
+  }
+  if (config.blockfrostProjectId) {
+    const bf = new Blockfrost({
+      network: blockfrostNetworkName(config.network),
+      projectId: config.blockfrostProjectId,
+    });
+    if (config.blockfrostUrl) {
+      // Blockfrost provider concatenates `${this.url}epochs/latest/parameters` without adding a slash.
+      bf.url = normalizeBlockfrostUrl(config.blockfrostUrl);
+    }
+    return bf;
+  }
+  throw new Error(
+    "Live Blaze adapter requires either (KUPO_URL + OGMIOS_URL) or BLOCKFROST_PROJECT_ID",
+  );
+}
+
+function buildAwaitConfirmation(
+  provider: Provider,
+  ogmios: OgmiosLiveHelper | undefined,
+): (txHash: Hash32, timeoutMs?: number) => Promise<void> {
+  return async (txHash: Hash32, timeoutMs = 180_000): Promise<void> => {
+    const normalized = txHash.toLowerCase();
+    if (ogmios) {
+      const confirmed = await ogmios.waitForTxConfirmation(normalized, { timeoutMs });
+      if (!confirmed) {
+        throw new Error(`Timed out waiting for tx confirmation via Ogmios: ${normalized}`);
+      }
+      return;
+    }
+    const confirmed = await provider.awaitTransactionConfirmation(
+      Core.TransactionId(normalized),
+      timeoutMs,
+    );
+    if (!confirmed) {
+      throw new Error(`Timed out waiting for tx confirmation via provider: ${normalized}`);
+    }
+  };
+}
+
+/**
+ * Instantiate a read-only live `@blaze-cardano/sdk` `BlazeTxAdapter` backed by Blockfrost or Kupmios
+ * using a keyless `ColdWallet` (requires ZERO private keys or seed phrases; suitable for `verify --on-chain`).
+ */
+export async function createReadOnlyLiveBlazeAdapter(
+  config: LiveDeployEnvConfig,
+): Promise<ReadOnlyLiveBlazeAdapterHandle> {
+  const cleanups: (() => Promise<void>)[] = [];
+  const runCleanups = async (): Promise<void> => {
+    for (const fn of cleanups) {
+      try {
+        await fn();
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  };
+
+  try {
+    const provider = await createConfiguredProvider(config, cleanups);
+
+    let coldCoreAddress: Core.Address;
+    if (config.holderAddressBech32) {
+      validateHolderAddressForNetwork(config.holderAddressBech32, config.networkId, config.network);
+      coldCoreAddress = Core.Address.fromBech32(config.holderAddressBech32.trim());
+    } else {
+      const placeholderHex = encodeCardanoAddressHex(config.networkId, {
+        paymentCredential: { type: "VerificationKey", hash: "00".repeat(28) },
+        stakeCredential: null,
+      });
+      coldCoreAddress = Core.Address.fromBytes(Core.HexBlob(placeholderHex));
+    }
+
+    const coldWallet = new ColdWallet(coldCoreAddress, config.networkId, provider);
+    const blaze = await Blaze.from(provider, coldWallet);
+    const core = createSdkBlazeCoreBridge();
+
+    let ogmios: OgmiosLiveHelper | undefined;
+    if (config.ogmiosUrl) {
+      ogmios = createOgmiosLiveHelper(config.ogmiosUrl);
+      cleanups.push(() => ogmios!.close());
+    }
+
+    const adapter = new BlazeTxAdapter({
+      blaze: blaze as unknown as BlazeInstanceLike,
+      core,
+      networkId: config.networkId,
+      slotConfig: config.slotConfig,
+      ...(ogmios
+        ? {
+            evaluateExUnits: (txHex) => ogmios!.evaluateTransaction(txHex),
+          }
+        : {}),
+    });
+
+    return {
+      adapter,
+      ...(ogmios ? { ogmios } : {}),
+      awaitConfirmation: buildAwaitConfirmation(provider, ogmios),
+      cleanup: runCleanups,
+    };
+  } catch (err) {
+    await runCleanups();
+    throw err;
+  }
+}
+
+/**
+ * Instantiate a live `@blaze-cardano/sdk` `BlazeTxAdapter` backed by Blockfrost or Kupmios
+ * and either a BIP-39 `HotWallet` or raw Ed25519 `HotSingleWallet`.
+ */
+export async function createLiveBlazeTxAdapter(
+  config: LiveDeployEnvConfig,
+): Promise<LiveBlazeAdapterHandle> {
+  const cleanups: (() => Promise<void>)[] = [];
+  const runCleanups = async (): Promise<void> => {
+    for (const fn of cleanups) {
+      try {
+        await fn();
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  };
+
+  try {
+    const provider = await createConfiguredProvider(config, cleanups);
+
+    let wallet: Wallet;
+    let walletAddressBytesHex: HexString;
+    if (config.deployerSeedPhrase) {
+      const entropy = Core.mnemonicToEntropy(config.deployerSeedPhrase.trim(), Core.wordlist);
+      const masterkey = await Core.Bip32PrivateKey.fromBip39Entropy(Buffer.from(entropy), "");
+      const hot = await HotWallet.fromMasterkey(masterkey.hex(), provider, config.networkId);
+      wallet = hot;
+      walletAddressBytesHex = hot.address.toBytes();
+    } else if (config.deployerPrivateKeyHex) {
+      const keyHex = Core.Ed25519PrivateNormalKeyHex(
+        config.deployerPrivateKeyHex.trim().toLowerCase(),
+      );
+      const single = new HotSingleWallet(keyHex, config.networkId, provider);
+      wallet = single;
+      walletAddressBytesHex = single.address.toBytes();
+    } else {
+      throw new Error(
+        "createLiveBlazeTxAdapter requires either DEPLOYER_SEED_PHRASE or DEPLOYER_PRIVATE_KEY_HEX",
+      );
+    }
+
+    const blaze = await Blaze.from(provider, wallet);
+    const core = createSdkBlazeCoreBridge();
+
+    const decodedPayer = decodeCardanoAddressHex(walletAddressBytesHex);
+    const payerAddress = decodedPayer.address;
+    if (payerAddress.paymentCredential.type !== "VerificationKey") {
+      throw new Error("Live deployer wallet address must have a VerificationKey payment credential");
+    }
+    const payerKeyHash = payerAddress.paymentCredential.hash.toLowerCase();
+
+    let holderAddress: Address = payerAddress;
+    if (config.holderAddressBech32) {
+      holderAddress = validateHolderAddressForNetwork(
+        config.holderAddressBech32,
+        config.networkId,
+        config.network,
+      );
+    }
+
+    let ogmios: OgmiosLiveHelper | undefined;
+    if (config.ogmiosUrl) {
+      ogmios = createOgmiosLiveHelper(config.ogmiosUrl);
+      cleanups.push(() => ogmios!.close());
+    }
+
+    const adapter = new BlazeTxAdapter({
+      blaze: blaze as unknown as BlazeInstanceLike,
+      core,
+      networkId: config.networkId,
+      slotConfig: config.slotConfig,
+      ...(ogmios
+        ? {
+            evaluateExUnits: (txHex) => ogmios!.evaluateTransaction(txHex),
+          }
+        : {}),
+    });
+
+    return {
+      adapter,
+      payerAddress,
+      payerKeyHash,
+      holderAddress,
+      ...(ogmios ? { ogmios } : {}),
+      awaitConfirmation: buildAwaitConfirmation(provider, ogmios),
+      cleanup: runCleanups,
+    };
+  } catch (err) {
+    await runCleanups();
+    throw err;
+  }
+}

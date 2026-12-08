@@ -1,0 +1,802 @@
+// Canonical CVS-WIRE-3 Deployment Manifest v1 Schema, Atomic Persistence & Verifiers.
+
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { z } from "zod";
+import {
+  TOKEN_CONFIG_HEX,
+  TOKEN_REGISTRY_HEX,
+  TOKEN_STATE_HEX,
+  type Address,
+  type Hash28,
+  type Hash32,
+  type HexString,
+  type OutputReference,
+} from "@cvs/core";
+import type { CvsBlueprintIndex } from "@cvs/schemas";
+import {
+  assetKey,
+  decodeCardanoAddressHex,
+  type CardanoNetworkId,
+  type GlobalReferenceScripts,
+  type TxAdapter,
+  type Utxo,
+} from "@cvs/tx";
+
+// ----------------------------------------------------------------------------
+// Global Script Specs (10 Unparameterized CVS-3 Validators, 7 Withdraw-Zero)
+// ----------------------------------------------------------------------------
+
+export const GLOBAL_REF_SCRIPT_KEYS = [
+  "stateGuard",
+  "requestGuard",
+  "claimScript",
+  "configGuard",
+  "metadataGuard",
+  "lifecycleLogic",
+  "adminLogic",
+  "syncLogic",
+  "batchLogic",
+  "registryGuard",
+] as const;
+
+export type GlobalRefScriptKey = (typeof GLOBAL_REF_SCRIPT_KEYS)[number];
+
+export interface GlobalRefScriptSpec {
+  readonly key: GlobalRefScriptKey;
+  readonly validatorId: string;
+  readonly withdrawZero: boolean;
+}
+
+export const GLOBAL_REF_SCRIPT_SPECS: readonly GlobalRefScriptSpec[] = [
+  { key: "stateGuard", validatorId: "state_guard.state_guard", withdrawZero: false },
+  { key: "requestGuard", validatorId: "request_guard.request_guard", withdrawZero: true },
+  { key: "claimScript", validatorId: "claim_script.claim_script", withdrawZero: true },
+  { key: "configGuard", validatorId: "config_guard.config_guard", withdrawZero: true },
+  { key: "metadataGuard", validatorId: "metadata_guard.metadata_guard", withdrawZero: false },
+  { key: "lifecycleLogic", validatorId: "lifecycle_logic.lifecycle_logic", withdrawZero: true },
+  { key: "adminLogic", validatorId: "admin_logic.admin_logic", withdrawZero: true },
+  { key: "syncLogic", validatorId: "sync_logic.sync_logic", withdrawZero: true },
+  { key: "batchLogic", validatorId: "batch_logic.batch_logic", withdrawZero: true },
+  { key: "registryGuard", validatorId: "factory.registry_guard", withdrawZero: false },
+] as const;
+
+export const GLOBAL_WITHDRAW_ZERO_KEYS = [
+  "configGuard",
+  "requestGuard",
+  "claimScript",
+  "syncLogic",
+  "batchLogic",
+  "adminLogic",
+  "lifecycleLogic",
+] as const satisfies readonly GlobalRefScriptKey[];
+
+export type GlobalWithdrawZeroKey = (typeof GLOBAL_WITHDRAW_ZERO_KEYS)[number];
+
+// ----------------------------------------------------------------------------
+// Zod Schemas (DeploymentManifestV1)
+// ----------------------------------------------------------------------------
+
+const HEX56_RE = /^[0-9a-f]{56}$/;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const HEX_EVEN_RE = /^(?:[0-9a-f]{2})+$/;
+const HEX_EVEN_EMPTY_OK_RE = /^(?:[0-9a-f]{2})*$/;
+const UINT_DECIMAL_RE = /^(?:0|[1-9][0-9]*)$/;
+
+export const Hash28Schema = z
+  .string()
+  .transform((s) => s.toLowerCase())
+  .refine((s) => HEX56_RE.test(s), "Expected 28-byte lowercase hex (56 chars)");
+const hash28Schema = Hash28Schema;
+
+const hash32Schema = z
+  .string()
+  .transform((s) => s.toLowerCase())
+  .refine((s) => HEX64_RE.test(s), "Expected 32-byte lowercase hex (64 chars)");
+
+const hexBytesSchema = z
+  .string()
+  .transform((s) => s.toLowerCase())
+  .refine((s) => HEX_EVEN_RE.test(s), "Expected non-empty even-length hex bytes");
+
+export const AssetNameHexSchema = z
+  .string()
+  .transform((s) => s.toLowerCase())
+  .refine(
+    (s) => HEX_EVEN_EMPTY_OK_RE.test(s) && s.length <= 64,
+    "Expected 0..32 byte hex asset name",
+  );
+const assetNameHexSchema = AssetNameHexSchema;
+
+const lovelaceStringSchema = z
+  .string()
+  .refine((s) => UINT_DECIMAL_RE.test(s), "Expected canonical base-10 non-negative integer string");
+
+export const DeploymentNetworkSchema = z.enum(["preview", "preprod", "mainnet", "custom"]);
+export type DeploymentNetwork = z.infer<typeof DeploymentNetworkSchema>;
+
+export const OutRefRecordSchema = z
+  .object({
+    transactionId: hash32Schema,
+    outputIndex: z.number().int().min(0),
+  })
+  .strict();
+export type OutRefRecord = z.infer<typeof OutRefRecordSchema>;
+
+export const GlobalRefScriptRecordSchema = z
+  .object({
+    scriptHash: hash28Schema,
+    txHash: hash32Schema,
+    outputIndex: z.number().int().min(0),
+    sizeBytes: z.number().int().positive(),
+    lovelace: lovelaceStringSchema,
+  })
+  .strict();
+export type GlobalRefScriptRecord = z.infer<typeof GlobalRefScriptRecordSchema>;
+
+export const GlobalRefScriptsMapSchema = z
+  .object({
+    stateGuard: GlobalRefScriptRecordSchema.optional(),
+    requestGuard: GlobalRefScriptRecordSchema.optional(),
+    claimScript: GlobalRefScriptRecordSchema.optional(),
+    configGuard: GlobalRefScriptRecordSchema.optional(),
+    metadataGuard: GlobalRefScriptRecordSchema.optional(),
+    lifecycleLogic: GlobalRefScriptRecordSchema.optional(),
+    adminLogic: GlobalRefScriptRecordSchema.optional(),
+    syncLogic: GlobalRefScriptRecordSchema.optional(),
+    batchLogic: GlobalRefScriptRecordSchema.optional(),
+    registryGuard: GlobalRefScriptRecordSchema.optional(),
+  })
+  .strict();
+export type GlobalRefScriptsMap = z.infer<typeof GlobalRefScriptsMapSchema>;
+
+export const RegisteredWithdrawScriptSchema = z
+  .object({
+    scriptName: z.string().min(1),
+    scriptHash: hash28Schema,
+    txHash: hash32Schema,
+  })
+  .strict();
+export type RegisteredWithdrawScriptRecord = z.infer<typeof RegisteredWithdrawScriptSchema>;
+
+export const ManifestModuleSetSchema = z
+  .object({
+    stateGuard: hash28Schema,
+    requestGuard: hash28Schema,
+    claimScript: hash28Schema.nullable(),
+    configGuard: hash28Schema,
+    metadataGuard: hash28Schema,
+    lifecycleLogic: hash28Schema,
+    adminLogic: hash28Schema,
+    syncLogic: hash28Schema.nullable(),
+    batchLogic: hash28Schema.nullable(),
+    managedLogic: hash28Schema.nullable(),
+    epochLogic: hash28Schema.nullable(),
+  })
+  .strict();
+export type ManifestModuleSet = z.infer<typeof ManifestModuleSetSchema>;
+
+export const FactoryDeploymentRecordSchema = z
+  .object({
+    factoryPolicy: hash28Schema,
+    registryGuardHash: hash28Schema,
+    seedOutRef: OutRefRecordSchema,
+    initTxHash: hash32Schema,
+    registryOutRef: OutRefRecordSchema,
+    templateVersion: z.number().int().min(0),
+    moduleSet: ManifestModuleSetSchema,
+    metadataUri: z.string().optional(),
+  })
+  .strict();
+export type FactoryDeploymentRecord = z.infer<typeof FactoryDeploymentRecordSchema>;
+
+export const Cip113ProtocolRecordSchema = z
+  .object({
+    programmableLogicBase: hash28Schema,
+    programmableLogicGlobal: hash28Schema,
+    protocolParamsPolicy: hash28Schema,
+    registryPolicy: hash28Schema,
+  })
+  .strict();
+export type Cip113ProtocolRecord = z.infer<typeof Cip113ProtocolRecordSchema>;
+
+export const UnderlyingAssetRecordSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("Ada") }).strict(),
+  z
+    .object({
+      kind: z.literal("NativeAsset"),
+      policy: hash28Schema,
+      name: assetNameHexSchema,
+    })
+    .strict(),
+]);
+export type UnderlyingAssetRecord = z.infer<typeof UnderlyingAssetRecordSchema>;
+
+export const VaultDeploymentRecordSchema = z
+  .object({
+    vaultId: hash28Schema,
+    shareMode: z.enum(["Cip68Default", "Cip113Programmable"]),
+    factoryRegistered: z.boolean(),
+    factoryPolicy: hash28Schema.nullable().optional(),
+    templateVersion: z.number().int().min(0).optional(),
+    seedOutRef: OutRefRecordSchema,
+    initTxHash: hash32Schema,
+    vaultAddressHex: hexBytesSchema,
+    configOutRef: OutRefRecordSchema.optional(),
+    stateOutRef: OutRefRecordSchema.optional(),
+    metadataOutRef: OutRefRecordSchema.optional(),
+    sharePolicy: hash28Schema,
+    shareLabelHex: assetNameHexSchema.optional(),
+    underlyingAsset: UnderlyingAssetRecordSchema,
+    cip113IssuancePolicy: hash28Schema.optional(),
+    cip113IssuanceRef: OutRefRecordSchema.optional(),
+    cip113Protocol: Cip113ProtocolRecordSchema.optional(),
+    underlyingCip113Protocol: Cip113ProtocolRecordSchema.nullable().optional(),
+  })
+  .strict();
+export type VaultDeploymentRecord = z.infer<typeof VaultDeploymentRecordSchema>;
+
+export const DeploymentManifestV1Schema = z
+  .object({
+    schemaVersion: z.literal("1.0"),
+    network: DeploymentNetworkSchema,
+    networkId: z.union([z.literal(0), z.literal(1)]),
+    blueprintHash: hash32Schema,
+    compilerVersion: z.string().min(1),
+    updatedAt: z.string().datetime({ offset: true }),
+    holderAddressHex: hexBytesSchema,
+    globalRefScripts: GlobalRefScriptsMapSchema,
+    registeredWithdrawScripts: z.array(RegisteredWithdrawScriptSchema),
+    factory: FactoryDeploymentRecordSchema.optional(),
+    vaults: z.array(VaultDeploymentRecordSchema),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.network === "mainnet" && val.networkId !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["networkId"],
+        message: 'network "mainnet" requires networkId 1',
+      });
+    } else if ((val.network === "preview" || val.network === "preprod") && val.networkId !== 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["networkId"],
+        message: `network "${val.network}" requires networkId 0`,
+      });
+    }
+  });
+
+export type DeploymentManifestV1 = z.infer<typeof DeploymentManifestV1Schema>;
+
+// ----------------------------------------------------------------------------
+// Canonical JSON Serialization, Blueprint Hashing & Atomic File I/O
+// ----------------------------------------------------------------------------
+
+function sortJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonValue);
+  }
+  if (value !== null && typeof value === "object") {
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) {
+        out[key] = sortJsonValue(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Deterministic canonical JSON serialization (recursive lexicographic key sort). */
+export function canonicalJsonStringify(value: unknown, indent?: number): string {
+  return JSON.stringify(sortJsonValue(value), null, indent);
+}
+
+/** Compute canonical SHA-256 hex digest of a CIP-57 `plutus.json` blueprint string. */
+export function computeBlueprintHash(blueprintRawJson: string): Hash32 {
+  const parsed: unknown = JSON.parse(blueprintRawJson);
+  const canonical = canonicalJsonStringify(parsed);
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+/** Extract `compiler.name + compiler.version` (or fallback) from raw `plutus.json`. */
+export function extractBlueprintCompilerVersion(blueprintRawJson: string): string {
+  try {
+    const parsed = JSON.parse(blueprintRawJson) as {
+      readonly preamble?: {
+        readonly compiler?: { readonly name?: string; readonly version?: string };
+        readonly version?: string;
+      };
+    };
+    const comp = parsed.preamble?.compiler;
+    if (comp?.name && comp?.version) return `${comp.name} ${comp.version}`;
+    if (comp?.version) return comp.version;
+    if (parsed.preamble?.version) return parsed.preamble.version;
+  } catch {
+    // fall through
+  }
+  return "unknown";
+}
+
+export interface CreateEmptyManifestParams {
+  readonly network: DeploymentNetwork;
+  readonly networkId?: CardanoNetworkId;
+  readonly blueprintHash: Hash32;
+  readonly compilerVersion: string;
+  readonly holderAddressHex: HexString;
+  readonly updatedAt?: string;
+}
+
+export function networkIdForDeploymentNetwork(network: DeploymentNetwork): CardanoNetworkId {
+  return network === "mainnet" ? 1 : 0;
+}
+
+export function createEmptyManifest(params: CreateEmptyManifestParams): DeploymentManifestV1 {
+  const networkId = params.networkId ?? networkIdForDeploymentNetwork(params.network);
+  return parseManifest({
+    schemaVersion: "1.0",
+    network: params.network,
+    networkId,
+    blueprintHash: params.blueprintHash.toLowerCase(),
+    compilerVersion: params.compilerVersion,
+    updatedAt: params.updatedAt ?? new Date().toISOString(),
+    holderAddressHex: params.holderAddressHex.toLowerCase(),
+    globalRefScripts: {},
+    registeredWithdrawScripts: [],
+    vaults: [],
+  });
+}
+
+export function parseManifest(raw: unknown): DeploymentManifestV1 {
+  return DeploymentManifestV1Schema.parse(raw);
+}
+
+export function loadManifest(filePath: string): DeploymentManifestV1 {
+  const raw = readFileSync(filePath, "utf8");
+  return parseManifest(JSON.parse(raw));
+}
+
+/** Atomically write a validated manifest in deterministic canonical JSON format with trailing newline. */
+export function saveManifest(filePath: string, manifest: DeploymentManifestV1): void {
+  const validated = parseManifest(manifest);
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  const serialized = `${canonicalJsonStringify(validated, 2)}\n`;
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmpPath, serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+}
+
+/** Convert a deployment manifest's published `globalRefScripts` into `@cvs/tx`'s `GlobalReferenceScripts`. */
+export function toGlobalReferenceScripts(manifest: DeploymentManifestV1): GlobalReferenceScripts {
+  const g = manifest.globalRefScripts;
+  const toRef = (rec: GlobalRefScriptRecord | undefined): OutputReference | undefined =>
+    rec ? { transactionId: rec.txHash, outputIndex: rec.outputIndex } : undefined;
+  return {
+    ...(g.stateGuard ? { stateGuard: toRef(g.stateGuard) } : {}),
+    ...(g.requestGuard ? { requestGuard: toRef(g.requestGuard) } : {}),
+    ...(g.claimScript ? { claimScript: toRef(g.claimScript) } : {}),
+    ...(g.configGuard ? { configGuard: toRef(g.configGuard) } : {}),
+    ...(g.metadataGuard ? { metadataGuard: toRef(g.metadataGuard) } : {}),
+    ...(g.lifecycleLogic ? { lifecycleLogic: toRef(g.lifecycleLogic) } : {}),
+    ...(g.adminLogic ? { adminLogic: toRef(g.adminLogic) } : {}),
+    ...(g.syncLogic ? { syncLogic: toRef(g.syncLogic) } : {}),
+    ...(g.batchLogic ? { batchLogic: toRef(g.batchLogic) } : {}),
+    ...(g.registryGuard ? { registryGuard: toRef(g.registryGuard) } : {}),
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Blueprint & On-Chain Verification
+// ----------------------------------------------------------------------------
+
+export interface ManifestVerificationReport {
+  readonly ok: boolean;
+  readonly blueprintHashMatches: boolean | null;
+  readonly expectedBlueprintHash: Hash32 | null;
+  readonly recordedBlueprintHash: Hash32;
+  readonly checkedRefScripts: readonly GlobalRefScriptKey[];
+  readonly missingRefScripts: readonly GlobalRefScriptKey[];
+  readonly mismatchedRefScripts: readonly {
+    readonly key: GlobalRefScriptKey;
+    readonly recordedHash: Hash28;
+    readonly blueprintHash: Hash28;
+  }[];
+  readonly checkedWithdrawScripts: readonly string[];
+  readonly missingWithdrawScripts: readonly GlobalWithdrawZeroKey[];
+  readonly mismatchedWithdrawScripts: readonly {
+    readonly scriptName: string;
+    readonly recordedHash: Hash28;
+    readonly blueprintHash: Hash28;
+  }[];
+  readonly issues: readonly string[];
+}
+
+export function verifyManifestAgainstBlueprint(
+  manifest: DeploymentManifestV1,
+  blueprint: CvsBlueprintIndex,
+  blueprintRawJson?: string,
+): ManifestVerificationReport {
+  const issues: string[] = [];
+  let blueprintHashMatches: boolean | null = null;
+  let expectedBlueprintHash: Hash32 | null = null;
+
+  if (blueprintRawJson !== undefined) {
+    expectedBlueprintHash = computeBlueprintHash(blueprintRawJson);
+    blueprintHashMatches =
+      expectedBlueprintHash.toLowerCase() === manifest.blueprintHash.toLowerCase();
+    if (!blueprintHashMatches) {
+      issues.push(
+        `Blueprint hash mismatch: manifest=${manifest.blueprintHash}, plutus.json=${expectedBlueprintHash}`,
+      );
+    }
+  }
+
+  const specByKey = new Map<string, GlobalRefScriptSpec>();
+  for (const spec of GLOBAL_REF_SCRIPT_SPECS) {
+    specByKey.set(spec.key, spec);
+  }
+
+  const checkedRefScripts: GlobalRefScriptKey[] = [];
+  const missingRefScripts: GlobalRefScriptKey[] = [];
+  const mismatchedRefScripts: {
+    readonly key: GlobalRefScriptKey;
+    readonly recordedHash: Hash28;
+    readonly blueprintHash: Hash28;
+  }[] = [];
+
+  for (const spec of GLOBAL_REF_SCRIPT_SPECS) {
+    const val = blueprint.validators.get(spec.validatorId);
+    if (!val) {
+      issues.push(`Blueprint missing validator ${spec.validatorId}`);
+      continue;
+    }
+    const rec = manifest.globalRefScripts[spec.key];
+    if (!rec) {
+      missingRefScripts.push(spec.key);
+      continue;
+    }
+    checkedRefScripts.push(spec.key);
+    if (rec.scriptHash.toLowerCase() !== val.hash.toLowerCase()) {
+      mismatchedRefScripts.push({
+        key: spec.key,
+        recordedHash: rec.scriptHash,
+        blueprintHash: val.hash,
+      });
+      issues.push(
+        `Ref script ${spec.key} hash mismatch: manifest=${rec.scriptHash}, blueprint=${val.hash}`,
+      );
+    }
+    if (rec.sizeBytes !== val.sizeBytes) {
+      issues.push(
+        `Ref script ${spec.key} sizeBytes mismatch: manifest=${rec.sizeBytes}, blueprint=${val.sizeBytes}`,
+      );
+    }
+  }
+
+  const checkedWithdrawScripts: string[] = [];
+  const mismatchedWithdrawScripts: {
+    readonly scriptName: string;
+    readonly recordedHash: Hash28;
+    readonly blueprintHash: Hash28;
+  }[] = [];
+  const registeredByKey = new Map<string, RegisteredWithdrawScriptRecord>();
+
+  for (const reg of manifest.registeredWithdrawScripts) {
+    checkedWithdrawScripts.push(reg.scriptName);
+    if (registeredByKey.has(reg.scriptName)) {
+      issues.push(`Duplicate registeredWithdrawScripts entry for scriptName: ${reg.scriptName}`);
+    } else {
+      registeredByKey.set(reg.scriptName, reg);
+    }
+    const spec = specByKey.get(reg.scriptName);
+    if (!spec) {
+      issues.push(`Unknown registeredWithdrawScripts entry: ${reg.scriptName}`);
+      continue;
+    }
+    if (!spec.withdrawZero) {
+      issues.push(`registeredWithdrawScripts entry ${reg.scriptName} is not a withdraw-zero validator`);
+      continue;
+    }
+    const val = blueprint.validators.get(spec.validatorId);
+    if (!val) {
+      issues.push(`Blueprint missing withdraw-zero validator ${spec.validatorId}`);
+      continue;
+    }
+    if (reg.scriptHash.toLowerCase() !== val.hash.toLowerCase()) {
+      mismatchedWithdrawScripts.push({
+        scriptName: reg.scriptName,
+        recordedHash: reg.scriptHash,
+        blueprintHash: val.hash,
+      });
+      issues.push(
+        `Registered withdraw script ${reg.scriptName} hash mismatch: manifest=${reg.scriptHash}, blueprint=${val.hash}`,
+      );
+    }
+  }
+
+  const missingWithdrawScripts: GlobalWithdrawZeroKey[] = [];
+  for (const key of GLOBAL_WITHDRAW_ZERO_KEYS) {
+    if (!registeredByKey.has(key)) {
+      missingWithdrawScripts.push(key);
+    }
+  }
+
+  // Cross-check factory registryGuardHash & moduleSet hashes if factory is recorded
+  if (manifest.factory) {
+    const regVal = blueprint.validators.get("factory.registry_guard");
+    if (regVal && manifest.factory.registryGuardHash.toLowerCase() !== regVal.hash.toLowerCase()) {
+      issues.push(
+        `Factory registryGuardHash mismatch: manifest=${manifest.factory.registryGuardHash}, blueprint=${regVal.hash}`,
+      );
+    }
+    for (const spec of GLOBAL_REF_SCRIPT_SPECS) {
+      if (spec.key === "registryGuard") continue;
+      const val = blueprint.validators.get(spec.validatorId);
+      const recordedModHash = manifest.factory.moduleSet[spec.key];
+      if (val && recordedModHash !== null && recordedModHash.toLowerCase() !== val.hash.toLowerCase()) {
+        issues.push(
+          `Factory moduleSet.${spec.key} mismatch: manifest=${recordedModHash}, blueprint=${val.hash}`,
+        );
+      }
+    }
+  }
+
+  const ok =
+    issues.length === 0 &&
+    missingRefScripts.length === 0 &&
+    missingWithdrawScripts.length === 0;
+
+  return {
+    ok,
+    blueprintHashMatches,
+    expectedBlueprintHash,
+    recordedBlueprintHash: manifest.blueprintHash,
+    checkedRefScripts,
+    missingRefScripts,
+    mismatchedRefScripts,
+    checkedWithdrawScripts,
+    missingWithdrawScripts,
+    mismatchedWithdrawScripts,
+    issues,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Flexible OutRef UTxO Resolver (Works across Blaze, UPLC, Mock, & Custom Adapters)
+// ----------------------------------------------------------------------------
+
+export interface OutRefQueryCapableAdapter {
+  getUtxosByOutRef?(refs: readonly OutputReference[]): Promise<readonly Utxo[]>;
+  getUtxo?(ref: OutputReference): Utxo | undefined;
+}
+
+export function outRefKey(ref: OutputReference): string {
+  return `${ref.transactionId.toLowerCase()}#${ref.outputIndex}`;
+}
+
+export async function resolveUtxosByOutRef(
+  adapter: TxAdapter,
+  queries: readonly { readonly ref: OutputReference; readonly address?: Address }[],
+): Promise<Map<string, Utxo>> {
+  const found = new Map<string, Utxo>();
+  if (queries.length === 0) return found;
+
+  const cap = adapter as TxAdapter & OutRefQueryCapableAdapter;
+  if (typeof cap.getUtxosByOutRef === "function") {
+    const utxos = await cap.getUtxosByOutRef(queries.map((q) => q.ref));
+    for (const u of utxos) {
+      found.set(outRefKey(u.ref), u);
+    }
+    return found;
+  }
+
+  if (typeof cap.getUtxo === "function") {
+    for (const q of queries) {
+      const u = cap.getUtxo(q.ref);
+      if (u) found.set(outRefKey(u.ref), u);
+    }
+    return found;
+  }
+
+  // Fallback: group by unique address and call standard `TxAdapter.getUtxosAt`
+  const seenAddr = new Map<string, Address>();
+  const needed = new Set<string>();
+  for (const q of queries) {
+    needed.add(outRefKey(q.ref));
+    if (q.address) {
+      const key = `${q.address.paymentCredential.type}:${q.address.paymentCredential.hash.toLowerCase()}:${
+        q.address.stakeCredential
+          ? `${q.address.stakeCredential.credential.type}:${q.address.stakeCredential.credential.hash.toLowerCase()}`
+          : "none"
+      }`;
+      if (!seenAddr.has(key)) seenAddr.set(key, q.address);
+    }
+  }
+  for (const addr of seenAddr.values()) {
+    const utxos = await adapter.getUtxosAt(addr);
+    for (const u of utxos) {
+      const k = outRefKey(u.ref);
+      if (needed.has(k)) {
+        found.set(k, u);
+      }
+    }
+  }
+  return found;
+}
+
+export interface VaultOnChainCheck {
+  readonly vaultId: Hash28;
+  readonly configLive: boolean | null;
+  readonly stateLive: boolean | null;
+}
+
+export interface ManifestOnChainReport {
+  readonly ok: boolean;
+  readonly checkedRefScripts: readonly GlobalRefScriptKey[];
+  readonly missingRefScripts: readonly GlobalRefScriptKey[];
+  readonly mismatchedRefScripts: readonly {
+    readonly key: GlobalRefScriptKey;
+    readonly expectedHash: Hash28;
+    readonly observedHash: Hash28 | null;
+  }[];
+  readonly factoryLive: boolean | null;
+  readonly vaultChecks: readonly VaultOnChainCheck[];
+  readonly issues: readonly string[];
+}
+
+export async function verifyManifestOnChain(
+  manifest: DeploymentManifestV1,
+  adapter: TxAdapter,
+): Promise<ManifestOnChainReport> {
+  const issues: string[] = [];
+  const holderDecoded = decodeCardanoAddressHex(manifest.holderAddressHex);
+  const holderAddress = holderDecoded.address;
+
+  const queries: { readonly ref: OutputReference; readonly address?: Address }[] = [];
+  for (const spec of GLOBAL_REF_SCRIPT_SPECS) {
+    const rec = manifest.globalRefScripts[spec.key];
+    if (rec) {
+      queries.push({
+        ref: { transactionId: rec.txHash, outputIndex: rec.outputIndex },
+        address: holderAddress,
+      });
+    }
+  }
+
+  if (manifest.factory) {
+    queries.push({
+      ref: manifest.factory.registryOutRef,
+      address: {
+        paymentCredential: { type: "Script", hash: manifest.factory.registryGuardHash },
+        stakeCredential: null,
+      },
+    });
+  }
+
+  const configGuardHash = manifest.globalRefScripts.configGuard?.scriptHash;
+  for (const v of manifest.vaults) {
+    if (v.configOutRef && configGuardHash) {
+      queries.push({
+        ref: v.configOutRef,
+        address: {
+          paymentCredential: { type: "Script", hash: configGuardHash },
+          stakeCredential: null,
+        },
+      });
+    }
+    if (v.stateOutRef) {
+      const vaultAddr = decodeCardanoAddressHex(v.vaultAddressHex).address;
+      queries.push({ ref: v.stateOutRef, address: vaultAddr });
+    }
+  }
+
+  const resolved = await resolveUtxosByOutRef(adapter, queries);
+
+  const checkedRefScripts: GlobalRefScriptKey[] = [];
+  const missingRefScripts: GlobalRefScriptKey[] = [];
+  const mismatchedRefScripts: {
+    readonly key: GlobalRefScriptKey;
+    readonly expectedHash: Hash28;
+    readonly observedHash: Hash28 | null;
+  }[] = [];
+
+  for (const spec of GLOBAL_REF_SCRIPT_SPECS) {
+    const rec = manifest.globalRefScripts[spec.key];
+    if (!rec) {
+      missingRefScripts.push(spec.key);
+      issues.push(`Global reference script ${spec.key} not recorded in manifest`);
+      continue;
+    }
+    checkedRefScripts.push(spec.key);
+    const ref: OutputReference = { transactionId: rec.txHash, outputIndex: rec.outputIndex };
+    const utxo = resolved.get(outRefKey(ref));
+    if (!utxo) {
+      missingRefScripts.push(spec.key);
+      issues.push(`Global reference script ${spec.key} UTxO ${outRefKey(ref)} is spent or missing on-chain`);
+      continue;
+    }
+    const observedHash = utxo.referenceScriptHash?.toLowerCase() ?? null;
+    if (observedHash !== rec.scriptHash.toLowerCase()) {
+      mismatchedRefScripts.push({
+        key: spec.key,
+        expectedHash: rec.scriptHash,
+        observedHash,
+      });
+      issues.push(
+        `Global reference script ${spec.key} at ${outRefKey(ref)} has referenceScriptHash=${String(observedHash)}, expected ${rec.scriptHash}`,
+      );
+    }
+  }
+
+  let factoryLive: boolean | null = null;
+  if (manifest.factory) {
+    const regUtxo = resolved.get(outRefKey(manifest.factory.registryOutRef));
+    const regBeaconKey = assetKey(manifest.factory.factoryPolicy, TOKEN_REGISTRY_HEX).toLowerCase();
+    const hasBeacon =
+      regUtxo !== undefined &&
+      Object.entries(regUtxo.value.assets).some(
+        ([k, q]) => k.toLowerCase() === regBeaconKey && q === 1n,
+      );
+    factoryLive = hasBeacon;
+    if (!hasBeacon) {
+      issues.push(
+        `Factory registry UTxO ${outRefKey(manifest.factory.registryOutRef)} missing or lacks REGISTRY beacon`,
+      );
+    }
+  }
+
+  const vaultChecks: VaultOnChainCheck[] = [];
+  for (const v of manifest.vaults) {
+    let configLive: boolean | null = null;
+    let stateLive: boolean | null = null;
+    if (v.configOutRef) {
+      const cfgUtxo = resolved.get(outRefKey(v.configOutRef));
+      const cfgKey = assetKey(v.vaultId, TOKEN_CONFIG_HEX).toLowerCase();
+      configLive =
+        cfgUtxo !== undefined &&
+        Object.entries(cfgUtxo.value.assets).some(
+          ([k, q]) => k.toLowerCase() === cfgKey && q === 1n,
+        );
+      if (!configLive) {
+        issues.push(`Vault ${v.vaultId} config UTxO ${outRefKey(v.configOutRef)} missing or lacks CONFIG beacon`);
+      }
+    }
+    if (v.stateOutRef) {
+      const stUtxo = resolved.get(outRefKey(v.stateOutRef));
+      const stKey = assetKey(v.vaultId, TOKEN_STATE_HEX).toLowerCase();
+      stateLive =
+        stUtxo !== undefined &&
+        Object.entries(stUtxo.value.assets).some(
+          ([k, q]) => k.toLowerCase() === stKey && q === 1n,
+        );
+      if (!stateLive) {
+        issues.push(`Vault ${v.vaultId} state UTxO ${outRefKey(v.stateOutRef)} missing or lacks STATE beacon`);
+      }
+    }
+    vaultChecks.push({ vaultId: v.vaultId, configLive, stateLive });
+  }
+
+  return {
+    ok: issues.length === 0,
+    checkedRefScripts,
+    missingRefScripts,
+    mismatchedRefScripts,
+    factoryLive,
+    vaultChecks,
+    issues,
+  };
+}

@@ -64,6 +64,8 @@ export interface WalletVerificationContext {
   readonly batchLogicScriptHash?: Hash28;
   /** Whether outputs may attach reference scripts (default: false — blocks reference-script injection) */
   readonly allowReferenceScriptsOnOutputs?: boolean;
+  /** Exact expected multiset of reference script hashes across outputs (requires `allowReferenceScriptsOnOutputs: true`) */
+  readonly expectedReferenceScriptHashes?: readonly Hash28[];
   /** Expected Cardano network ID (0 = testnet, 1 = mainnet) */
   readonly networkId?: CardanoNetworkId;
   /** Protocol collateral percentage (default: 150) */
@@ -547,12 +549,48 @@ export function verifyWalletEffects(
   }
   checks.push("collateral_safe");
 
-  // 7. Reference-Script Injection Ban on Outputs
+  // 7. Reference-Script Injection Ban / Expected-Hash Multiset Verification on Outputs
+  if (
+    ctx.expectedReferenceScriptHashes !== undefined &&
+    ctx.allowReferenceScriptsOnOutputs !== true
+  ) {
+    throw new Error(
+      "Conway verifier: expectedReferenceScriptHashes requires allowReferenceScriptsOnOutputs: true",
+    );
+  }
   if (!(ctx.allowReferenceScriptsOnOutputs ?? false)) {
     for (let i = 0; i < decoded.body.outputs.length; i++) {
       if (decoded.body.outputs[i]!.referenceScript !== null) {
         throw new Error(
           `Conway verifier: unauthorized reference script injected on output[${i}] (${decoded.body.outputs[i]!.referenceScript!.hash})`,
+        );
+      }
+    }
+  } else if (ctx.expectedReferenceScriptHashes !== undefined) {
+    const actualHashes = decoded.body.outputs
+      .map((o) => o.referenceScriptHash?.toLowerCase() ?? null)
+      .filter((h): h is Hash28 => h !== null)
+      .sort();
+    const expectedHashes = ctx.expectedReferenceScriptHashes
+      .map((h) => {
+        const norm = h.toLowerCase();
+        if (hexToBytes(norm).length !== 28) {
+          throw new Error(
+            `Conway verifier: invalid expectedReferenceScriptHashes entry length (expected 28 bytes): ${h}`,
+          );
+        }
+        return norm;
+      })
+      .sort();
+    if (actualHashes.length !== expectedHashes.length) {
+      throw new Error(
+        `Conway verifier: output reference script count mismatch (expected ${expectedHashes.length}, got ${actualHashes.length})`,
+      );
+    }
+    for (let i = 0; i < expectedHashes.length; i++) {
+      if (actualHashes[i] !== expectedHashes[i]) {
+        throw new Error(
+          `Conway verifier: output reference script hash mismatch (expected ${expectedHashes[i]}, got ${actualHashes[i]})`,
         );
       }
     }
