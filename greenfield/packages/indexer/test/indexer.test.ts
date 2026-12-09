@@ -294,7 +294,7 @@ function makeStateDatum(vaultId: Hash28, overrides: Partial<StateDatum> = {}): S
 // ----------------------------------------------------------------------------
 
 describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAPI v1 Contract", () => {
-  it("creates all 14 normative relational tables and enforces strict scope filtering", () => {
+  it("creates all 16 normative relational tables and enforces strict scope filtering", () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const tables = db.sqlite
@@ -304,7 +304,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       for (const expected of ALL_SCHEMA_TABLE_NAMES) {
         assert.ok(names.has(expected), `Missing normative table: ${expected}`);
       }
-      assert.equal(names.size, 14);
+      assert.equal(names.size, 16);
 
       // Ingest unrelated chain UTxOs and prove zero bloat
       const ingestor = new CvsBlockIngestor({

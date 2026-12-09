@@ -47,6 +47,8 @@ tags:
     description: "Asynchronous deposit/redeem requests and funded delivery claims."
   - name: "Discovery"
     description: "Instant O(1) vault discovery by share token or CIP-68 reference NFT."
+  - name: "Internal"
+    description: "Authenticated internal endpoints for keeper and pull-oracle NAV snapshot ingestion."
 
 paths:
   /v1/health/live:
@@ -436,7 +438,68 @@ paths:
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
 
+  /v1/internal/nav-snapshots:
+    post:
+      operationId: "publishNavSnapshot"
+      tags: ["Internal"]
+      summary: "Ingest authenticated external NAV snapshot"
+      description: |
+        Authenticated internal endpoint for publishing Mode 2 (`STRATEGY_NONCE`) or
+        Mode 3 (`EPOCH_ID`) external `PortfolioNAV` valuation envelopes (`O2`).
+
+        Enforces fail-closed Bearer or HMAC-SHA256 authentication, authoritative
+        managed vault lookup, mandatory `ValuationEnvelope` CBOR parity and TTL
+        bounds, optional Ed25519 committee signature verification, idempotent
+        deduplication (`201 Created` on insert, `200 OK` on identical replay), and
+        rollback-safe external UTxO dependency registration (`dependsOnUtxos`).
+      security:
+        - BearerAuth: []
+        - HmacAuth: []
+      requestBody:
+        required: true
+        description: "Signed ValuationEnvelope CBOR, claim parity fields, optional position marks, and dependent external UTxO references."
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublishNavSnapshotRequest"
+      responses:
+        "200":
+          description: "Idempotent replay: matching NAV snapshot already existed (any newly supplied `dependsOnUtxos` merged)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishNavSnapshotResponse"
+        "201":
+          description: "New NAV snapshot validated and persisted."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishNavSnapshotResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
 components:
+  securitySchemes:
+    BearerAuth:
+      type: "http"
+      scheme: "bearer"
+      description: "Static bearer token verified via constant-time SHA-256 digest comparison."
+    HmacAuth:
+      type: "apiKey"
+      in: "header"
+      name: "X-CVS-Signature"
+      description: "HMAC-SHA256 request signature (`sha256=<64-hex>`) over `METHOD\\nPATH\\nTIMESTAMP\\nSHA256(BODY)` paired with `X-CVS-Timestamp` and optional `X-CVS-Key-Id`."
+
   parameters:
     VaultIdParam:
       name: "vaultId"
@@ -519,6 +582,26 @@ components:
             error: "PAYLOAD_TOO_LARGE"
             message: "Request body exceeds 1 MiB"
 
+    Unauthorized:
+      description: "Missing, invalid, expired, or unconfigured internal authentication credentials."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: "UNAUTHORIZED"
+            message: "Missing authentication credentials"
+
+    Forbidden:
+      description: "Authenticated principal is not permitted to perform this internal operation."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: "FORBIDDEN"
+            message: "Forbidden"
+
   schemas:
     # -------------------------------------------------------------------------
     # Primitive Scalar Formats
@@ -545,6 +628,12 @@ components:
       type: "string"
       pattern: "^([0-9a-f]{2})*$"
       description: "Canonical lowercase even-length hexadecimal byte string (may be empty)."
+
+    NonEmptyHexString:
+      type: "string"
+      pattern: "^([0-9a-f]{2})+$"
+      minLength: 2
+      description: "Canonical lowercase non-empty even-length hexadecimal byte string."
 
     AssetNameHex:
       type: "string"
@@ -1439,6 +1528,10 @@ components:
           minimum: 0
         isStale:
           type: "boolean"
+        invalidatedAtSlot:
+          type: ["integer", "null"]
+          minimum: 0
+          description: "Cardano slot at which a dependent external UTxO (`nav_snapshot_deps`) was spent, invalidating this snapshot."
 
     NavSharePrice:
       type: "object"
@@ -2137,3 +2230,135 @@ components:
           type: ["string", "null"]
         tip:
           $ref: "#/components/schemas/TipCursor"
+
+    # -------------------------------------------------------------------------
+    # Internal NAV Snapshot Ingestion (`POST /v1/internal/nav-snapshots`)
+    # -------------------------------------------------------------------------
+    NavBasisKind:
+      type: "string"
+      description: "External NAV basis discriminator for authenticated NAV snapshot ingestion."
+      enum:
+        - "STRATEGY_NONCE"
+        - "EPOCH_ID"
+
+    PublishNavSnapshotPosition:
+      type: "object"
+      description: "Marked external strategy position breakdown attached to an ingested NAV snapshot."
+      required:
+        - "slotIndex"
+        - "protocolId"
+        - "positionType"
+        - "assetValue"
+        - "debtValue"
+      properties:
+        slotId:
+          $ref: "#/components/schemas/Hash32"
+        slotIndex:
+          type: "integer"
+          minimum: 0
+        protocolId:
+          type: "string"
+          minLength: 1
+        positionType:
+          type: "string"
+          minLength: 1
+        assetValue:
+          $ref: "#/components/schemas/SignedDecimalString"
+        debtValue:
+          $ref: "#/components/schemas/DecimalString"
+        metadata:
+          type: "object"
+          additionalProperties: true
+
+    PublishNavSnapshotRequest:
+      type: "object"
+      description: "Authenticated request body for `POST /v1/internal/nav-snapshots`."
+      required:
+        - "vaultId"
+        - "basisKind"
+        - "basisKey"
+        - "asOfSlot"
+        - "validFrom"
+        - "validTo"
+        - "grossAssets"
+        - "totalLiabilities"
+        - "netEquity"
+        - "provenance"
+        - "envelopeCbor"
+      properties:
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        basisKind:
+          $ref: "#/components/schemas/NavBasisKind"
+        basisKey:
+          type: "string"
+          minLength: 1
+        strategyNonce:
+          $ref: "#/components/schemas/DecimalString"
+        asOfSlot:
+          type: "integer"
+          minimum: 0
+        validFrom:
+          $ref: "#/components/schemas/DecimalString"
+        validTo:
+          $ref: "#/components/schemas/DecimalString"
+        grossAssets:
+          $ref: "#/components/schemas/DecimalString"
+        totalLiabilities:
+          $ref: "#/components/schemas/DecimalString"
+        netEquity:
+          $ref: "#/components/schemas/SignedDecimalString"
+        provenance:
+          type: "string"
+          enum:
+            - "pull_oracle"
+            - "epoch_attested"
+          description: "Valuation provenance (`pull_oracle` for `STRATEGY_NONCE`, `epoch_attested` for `EPOCH_ID`)."
+        envelopeCbor:
+          $ref: "#/components/schemas/NonEmptyHexString"
+        positions:
+          type: "array"
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/PublishNavSnapshotPosition"
+        dependsOnUtxos:
+          type: "array"
+          maxItems: 256
+          items:
+            $ref: "#/components/schemas/OutRefString"
+
+    PublishNavSnapshotResponse:
+      type: "object"
+      description: "Idempotent ingestion confirmation returned by `POST /v1/internal/nav-snapshots` (`201 Created` or `200 OK`)."
+      additionalProperties: false
+      required:
+        - "id"
+        - "vaultId"
+        - "basisKind"
+        - "basisKey"
+        - "asOfSlot"
+        - "deduplicated"
+        - "dependsOnUtxosCount"
+        - "createdAt"
+      properties:
+        id:
+          type: "integer"
+          minimum: 1
+        vaultId:
+          $ref: "#/components/schemas/Hash28"
+        basisKind:
+          $ref: "#/components/schemas/NavBasisKind"
+        basisKey:
+          type: "string"
+          minLength: 1
+        asOfSlot:
+          type: "integer"
+          minimum: 0
+        deduplicated:
+          type: "boolean"
+        dependsOnUtxosCount:
+          type: "integer"
+          minimum: 0
+        createdAt:
+          type: "string"
+          format: "date-time"

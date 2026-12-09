@@ -4,6 +4,9 @@ import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import Ajv2020Import from "ajv/dist/2020.js";
+import addFormatsImport from "ajv-formats";
+import { parse as parseYaml } from "yaml";
 import {
   BPS_DENOM,
   CIP67_FT_PREFIX_HEX,
@@ -36,9 +39,11 @@ import {
   TOKEN_REGISTRY_HEX,
   TOKEN_STATE_HEX,
   UQTY_MAX,
+  bytesToHex,
   encodePlutusData,
   pdConstr,
   pdInt,
+  pdList,
   type Address,
   type ClaimDatum,
   type ClaimEscrowDatum,
@@ -440,503 +445,58 @@ function walkJson(
 }
 
 // ----------------------------------------------------------------------------
-// Zero-Dependency YAML 1.2 Subset Parser (for cvs-api-v1.yaml)
+// OpenAPI 3.1 / JSON Schema 2020-12 Validator (yaml + Ajv2020 + ajv-formats)
 // ----------------------------------------------------------------------------
 
-function unescapeYamlDoubleQuoted(raw: string): string {
-  assert.ok(raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2, `Bad YAML double-quoted string: ${raw}`);
-  let out = "";
-  for (let i = 1; i < raw.length - 1; i++) {
-    const ch = raw[i]!;
-    if (ch !== "\\") {
-      out += ch;
-      continue;
+const OPENAPI_ROOT_SCHEMA_ID = "https://cvs.local/openapi/cvs-api-v1.json";
+
+const Ajv2020Ctor: typeof Ajv2020Import.default =
+  (Ajv2020Import as unknown as { default?: typeof Ajv2020Import.default }).default ??
+  (Ajv2020Import as unknown as typeof Ajv2020Import.default);
+const addFormatsFn: typeof addFormatsImport.default =
+  (addFormatsImport as unknown as { default?: typeof addFormatsImport.default }).default ??
+  (addFormatsImport as unknown as typeof addFormatsImport.default);
+
+type OpenApiAjvInstance = InstanceType<typeof Ajv2020Import.default>;
+
+const ajvByDoc = new WeakMap<Record<string, unknown>, OpenApiAjvInstance>();
+
+function getAjvForOpenApiDoc(doc: Record<string, unknown>): OpenApiAjvInstance {
+  let ajv = ajvByDoc.get(doc);
+  if (!ajv) {
+    ajv = new Ajv2020Ctor({ allErrors: true, allowUnionTypes: true });
+    addFormatsFn(ajv);
+    const components = doc["components"] as Record<string, unknown> | undefined;
+    const rawSchemas = (components?.["schemas"] ?? {}) as Record<string, unknown>;
+    const defs: Record<string, unknown> = {};
+    for (const [name, schemaObj] of Object.entries(rawSchemas)) {
+      defs[name] = rewriteLocalComponentRefs(schemaObj);
     }
-    i++;
-    assert.ok(i < raw.length - 1, `Trailing backslash in YAML string: ${raw}`);
-    const esc = raw[i]!;
-    switch (esc) {
-      case '"':
-        out += '"';
-        break;
-      case "\\":
-        out += "\\";
-        break;
-      case "/":
-        out += "/";
-        break;
-      case "n":
-        out += "\n";
-        break;
-      case "r":
-        out += "\r";
-        break;
-      case "t":
-        out += "\t";
-        break;
-      case "b":
-        out += "\b";
-        break;
-      case "f":
-        out += "\f";
-        break;
-      case "0":
-        out += "\0";
-        break;
-      case "u": {
-        const hex = raw.slice(i + 1, i + 5);
-        assert.ok(/^[0-9a-fA-F]{4}$/.test(hex), `Invalid \\u escape in YAML string: ${raw}`);
-        out += String.fromCharCode(Number.parseInt(hex, 16));
-        i += 4;
-        break;
-      }
-      default:
-        out += esc;
-        break;
-    }
+    ajv.addSchema({
+      $id: OPENAPI_ROOT_SCHEMA_ID,
+      $defs: defs,
+    });
+    ajvByDoc.set(doc, ajv);
   }
-  return out;
+  return ajv;
 }
 
-function unescapeYamlSingleQuoted(raw: string): string {
-  assert.ok(raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2, `Bad YAML single-quoted string: ${raw}`);
-  return raw.slice(1, -1).replace(/''/g, "'");
-}
-
-/** Strip an inline `# comment` from a YAML value fragment, ignoring `#` inside quotes or flow containers. */
-function stripYamlInlineComment(text: string): string {
-  let inSingle = false;
-  let inDouble = false;
-  let flowDepth = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (inDouble) {
-      if (ch === "\\" && i + 1 < text.length) {
-        i++;
-        continue;
-      }
-      if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") {
-        if (text[i + 1] === "'") {
-          i++;
-          continue;
-        }
-        inSingle = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (ch === "[" || ch === "{") {
-      flowDepth++;
-      continue;
-    }
-    if (ch === "]" || ch === "}") {
-      flowDepth = Math.max(0, flowDepth - 1);
-      continue;
-    }
-    if (ch === "#" && flowDepth === 0 && (i === 0 || text[i - 1] === " " || text[i - 1] === "\t")) {
-      return text.slice(0, i).trimEnd();
-    }
+function rewriteLocalComponentRefs(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(rewriteLocalComponentRefs);
   }
-  return text.trimEnd();
-}
-
-/** Find the index of the mapping-separating `:` on a YAML line (outside quotes/brackets/braces, followed by space or EOL). */
-function findYamlMappingColon(text: string): number {
-  let inSingle = false;
-  let inDouble = false;
-  let flowDepth = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (inDouble) {
-      if (ch === "\\" && i + 1 < text.length) {
-        i++;
-        continue;
-      }
-      if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") {
-        if (text[i + 1] === "'") {
-          i++;
-          continue;
-        }
-        inSingle = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (ch === "[" || ch === "{") {
-      flowDepth++;
-      continue;
-    }
-    if (ch === "]" || ch === "}") {
-      flowDepth = Math.max(0, flowDepth - 1);
-      continue;
-    }
-    if (ch === ":" && flowDepth === 0) {
-      const next = text[i + 1];
-      if (next === undefined || next === " " || next === "\t") {
-        return i;
+  if (typeof node === "object" && node !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (k === "$ref" && typeof v === "string" && v.startsWith("#/components/schemas/")) {
+        out[k] = `${OPENAPI_ROOT_SCHEMA_ID}#/$defs/${v.slice("#/components/schemas/".length)}`;
+      } else {
+        out[k] = rewriteLocalComponentRefs(v);
       }
     }
+    return out;
   }
-  return -1;
-}
-
-function splitYamlFlowItems(inner: string): string[] {
-  const items: string[] = [];
-  let inSingle = false;
-  let inDouble = false;
-  let depth = 0;
-  let start = 0;
-
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i]!;
-    if (inDouble) {
-      if (ch === "\\" && i + 1 < inner.length) {
-        i++;
-        continue;
-      }
-      if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") {
-        if (inner[i + 1] === "'") {
-          i++;
-          continue;
-        }
-        inSingle = false;
-      }
-      continue;
-    }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === "[" || ch === "{") depth++;
-    else if (ch === "]" || ch === "}") depth--;
-    else if (ch === "," && depth === 0) {
-      items.push(inner.slice(start, i).trim());
-      start = i + 1;
-    }
-  }
-  const tail = inner.slice(start).trim();
-  if (tail.length > 0) items.push(tail);
-  return items;
-}
-
-function parseYamlKey(rawKey: string): string {
-  const k = rawKey.trim();
-  if (k.startsWith('"') && k.endsWith('"')) return unescapeYamlDoubleQuoted(k);
-  if (k.startsWith("'") && k.endsWith("'")) return unescapeYamlSingleQuoted(k);
-  return k;
-}
-
-function parseYamlScalarOrFlow(rawValue: string): unknown {
-  const v = stripYamlInlineComment(rawValue).trim();
-  if (v === "") return null;
-
-  // Flow sequence
-  if (v.startsWith("[") && v.endsWith("]")) {
-    const inner = v.slice(1, -1).trim();
-    if (inner === "") return [];
-    return splitYamlFlowItems(inner).map((item) => parseYamlScalarOrFlow(item));
-  }
-
-  // Flow mapping
-  if (v.startsWith("{") && v.endsWith("}")) {
-    const inner = v.slice(1, -1).trim();
-    const obj: Record<string, unknown> = {};
-    if (inner === "") return obj;
-    for (const pair of splitYamlFlowItems(inner)) {
-      const colonIdx = findYamlMappingColon(pair);
-      assert.ok(colonIdx >= 0, `Malformed YAML flow object entry: ${pair}`);
-      const key = parseYamlKey(pair.slice(0, colonIdx));
-      const val = parseYamlScalarOrFlow(pair.slice(colonIdx + 1));
-      obj[key] = val;
-    }
-    return obj;
-  }
-
-  // Quoted scalars
-  if (v.startsWith('"') && v.endsWith('"')) return unescapeYamlDoubleQuoted(v);
-  if (v.startsWith("'") && v.endsWith("'")) return unescapeYamlSingleQuoted(v);
-
-  // Unquoted scalars
-  if (v === "true") return true;
-  if (v === "false") return false;
-  if (v === "null" || v === "~") return null;
-  if (/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/.test(v)) {
-    return Number(v);
-  }
-  return v;
-}
-
-function parseYamlDocument(src: string): unknown {
-  const lines = src.split(/\r?\n/);
-  let pos = 0;
-
-  const indentOf = (line: string): number => {
-    let n = 0;
-    while (n < line.length && line[n] === " ") n++;
-    return n;
-  };
-
-  const skipIgnored = (): void => {
-    while (pos < lines.length) {
-      const trimmed = lines[pos]!.trim();
-      if (trimmed === "" || trimmed.startsWith("#")) {
-        pos++;
-        continue;
-      }
-      break;
-    }
-  };
-
-  const parseBlockScalar = (parentIndent: number, header: string): string => {
-    const style = header[0]!; // '|' or '>'
-    const chomp = header.includes("-") ? "strip" : header.includes("+") ? "keep" : "clip";
-    const collected: string[] = [];
-    let contentIndent: number | null = null;
-
-    while (pos < lines.length) {
-      const line = lines[pos]!;
-      if (line.trim() === "") {
-        collected.push("");
-        pos++;
-        continue;
-      }
-      const ind = indentOf(line);
-      if (contentIndent === null) {
-        if (ind <= parentIndent) break;
-        contentIndent = ind;
-      }
-      if (ind < contentIndent) break;
-      collected.push(line.slice(contentIndent));
-      pos++;
-    }
-
-    // Separate trailing blank lines for chomping behavior
-    let trailingBlanks = 0;
-    while (collected.length > 0 && collected[collected.length - 1] === "") {
-      collected.pop();
-      trailingBlanks++;
-    }
-
-    let body: string;
-    if (style === "|") {
-      body = collected.join("\n");
-    } else {
-      // Folded scalar `>`
-      const outParts: string[] = [];
-      for (let i = 0; i < collected.length; i++) {
-        const cur = collected[i]!;
-        if (i === 0) {
-          outParts.push(cur);
-          continue;
-        }
-        const prev = collected[i - 1]!;
-        if (cur === "") {
-          outParts.push("\n");
-        } else if (prev === "" || prev.startsWith(" ") || cur.startsWith(" ")) {
-          outParts.push(prev === "" ? cur : `\n${cur}`);
-        } else {
-          outParts.push(` ${cur}`);
-        }
-      }
-      body = outParts.join("");
-    }
-
-    if (chomp === "strip") return body;
-    if (chomp === "keep") return body + "\n" + "\n".repeat(trailingBlanks);
-    return collected.length === 0 ? "" : `${body}\n`;
-  };
-
-  const parseValueAfterColon = (parentIndent: number, rawRest: string): unknown => {
-    const rest = stripYamlInlineComment(rawRest).trim();
-    if (/^[|>][+-]?$/.test(rest)) {
-      return parseBlockScalar(parentIndent, rest);
-    }
-    if (rest !== "") {
-      return parseYamlScalarOrFlow(rest);
-    }
-    skipIgnored();
-    if (pos >= lines.length) return null;
-    const nextInd = indentOf(lines[pos]!);
-    if (nextInd <= parentIndent) return null;
-    return parseNode(nextInd);
-  };
-
-  const parseMapping = (baseIndent: number): Record<string, unknown> => {
-    const obj: Record<string, unknown> = {};
-    while (pos < lines.length) {
-      skipIgnored();
-      if (pos >= lines.length) break;
-      const line = lines[pos]!;
-      const ind = indentOf(line);
-      if (ind < baseIndent) break;
-      assert.equal(ind, baseIndent, `Unexpected YAML mapping indentation at line ${pos + 1}: ${line}`);
-      const content = line.slice(ind);
-      if (content === "-" || content.startsWith("- ")) break;
-      const colonIdx = findYamlMappingColon(content);
-      assert.ok(colonIdx >= 0, `Expected YAML key: value at line ${pos + 1}: ${line}`);
-      const key = parseYamlKey(content.slice(0, colonIdx));
-      const rawRest = content.slice(colonIdx + 1);
-      pos++;
-      obj[key] = parseValueAfterColon(baseIndent, rawRest);
-    }
-    return obj;
-  };
-
-  const parseSequence = (baseIndent: number): unknown[] => {
-    const arr: unknown[] = [];
-    while (pos < lines.length) {
-      skipIgnored();
-      if (pos >= lines.length) break;
-      const line = lines[pos]!;
-      const ind = indentOf(line);
-      if (ind < baseIndent) break;
-      if (ind > baseIndent) {
-        throw new Error(`Unexpected YAML sequence indentation at line ${pos + 1}: ${line}`);
-      }
-      const content = line.slice(ind);
-      if (!(content === "-" || content.startsWith("- "))) break;
-
-      const afterDash = content.length === 1 ? "" : content.slice(2);
-      const itemIndent = ind + 2;
-      pos++;
-
-      const trimmedAfterDash = stripYamlInlineComment(afterDash).trim();
-      if (trimmedAfterDash === "") {
-        skipIgnored();
-        if (pos >= lines.length || indentOf(lines[pos]!) <= baseIndent) {
-          arr.push(null);
-        } else {
-          arr.push(parseNode(indentOf(lines[pos]!)));
-        }
-        continue;
-      }
-
-      if (/^[|>][+-]?$/.test(trimmedAfterDash)) {
-        arr.push(parseBlockScalar(baseIndent, trimmedAfterDash));
-        continue;
-      }
-
-      // Check if sequence item is an inline block mapping (`- key: val` followed by keys at itemIndent)
-      const colonIdx = findYamlMappingColon(afterDash);
-      if (colonIdx >= 0) {
-        const obj: Record<string, unknown> = {};
-        const firstKey = parseYamlKey(afterDash.slice(0, colonIdx));
-        const firstRest = afterDash.slice(colonIdx + 1);
-        obj[firstKey] = parseValueAfterColon(itemIndent, firstRest);
-        // Merge any sibling keys aligned at itemIndent
-        while (pos < lines.length) {
-          skipIgnored();
-          if (pos >= lines.length) break;
-          const nextLine = lines[pos]!;
-          const nextInd = indentOf(nextLine);
-          if (nextInd !== itemIndent) break;
-          const nextContent = nextLine.slice(nextInd);
-          if (nextContent === "-" || nextContent.startsWith("- ")) break;
-          const nextColon = findYamlMappingColon(nextContent);
-          assert.ok(nextColon >= 0, `Expected YAML mapping entry at line ${pos + 1}: ${nextLine}`);
-          const k = parseYamlKey(nextContent.slice(0, nextColon));
-          const r = nextContent.slice(nextColon + 1);
-          pos++;
-          obj[k] = parseValueAfterColon(itemIndent, r);
-        }
-        arr.push(obj);
-        continue;
-      }
-
-      arr.push(parseYamlScalarOrFlow(afterDash));
-    }
-    return arr;
-  };
-
-  const parseNode = (expectedIndent: number): unknown => {
-    skipIgnored();
-    if (pos >= lines.length) return null;
-    const line = lines[pos]!;
-    const ind = indentOf(line);
-    const content = line.slice(ind);
-    if (content === "-" || content.startsWith("- ")) {
-      return parseSequence(ind);
-    }
-    if (findYamlMappingColon(content) >= 0) {
-      return parseMapping(ind);
-    }
-    assert.equal(ind, expectedIndent);
-    pos++;
-    return parseYamlScalarOrFlow(content);
-  };
-
-  skipIgnored();
-  if (pos >= lines.length) return null;
-  return parseNode(indentOf(lines[pos]!));
-}
-
-// ----------------------------------------------------------------------------
-// OpenAPI 3.1 / JSON Schema 2020-12 Recursive Validator
-// ----------------------------------------------------------------------------
-
-function deepEqualJson(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== typeof b || a === null || b === null) return false;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) return false;
-    return a.every((v, i) => deepEqualJson(v, b[i]));
-  }
-  if (typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) {
-    const ka = Object.keys(a as Record<string, unknown>);
-    const kb = Object.keys(b as Record<string, unknown>);
-    if (ka.length !== kb.length) return false;
-    return ka.every(
-      (k) =>
-        Object.prototype.hasOwnProperty.call(b, k) &&
-        deepEqualJson((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
-    );
-  }
-  return false;
-}
-
-function matchesJsonSchemaType(typeName: string, value: unknown): boolean {
-  switch (typeName) {
-    case "null":
-      return value === null;
-    case "boolean":
-      return typeof value === "boolean";
-    case "integer":
-      return typeof value === "number" && Number.isInteger(value);
-    case "number":
-      return typeof value === "number" && Number.isFinite(value);
-    case "string":
-      return typeof value === "string";
-    case "array":
-      return Array.isArray(value);
-    case "object":
-      return typeof value === "object" && value !== null && !Array.isArray(value);
-    default:
-      return false;
-  }
+  return node;
 }
 
 function validateOpenApiSchema(
@@ -945,171 +505,24 @@ function validateOpenApiSchema(
   value: unknown,
   path: string,
 ): string[] {
-  const errors: string[] = [];
-
-  // 1. $ref resolution (OpenAPI 3.1 allows sibling keywords alongside $ref)
-  if (typeof schema["$ref"] === "string") {
-    const ref = schema["$ref"];
-    const target = resolveJsonPointer(doc, ref);
-    if (typeof target !== "object" || target === null || Array.isArray(target)) {
-      errors.push(`${path}: unresolved $ref "${ref}"`);
-      return errors;
-    }
-    errors.push(...validateOpenApiSchema(doc, target as Record<string, unknown>, value, path));
+  const ajv = getAjvForOpenApiDoc(doc);
+  const validate =
+    typeof schema["$ref"] === "string" &&
+    Object.keys(schema).length === 1 &&
+    schema["$ref"].startsWith("#/components/schemas/")
+      ? ajv.getSchema(
+          `${OPENAPI_ROOT_SCHEMA_ID}#/$defs/${schema["$ref"].slice("#/components/schemas/".length)}`,
+        )
+      : ajv.compile(rewriteLocalComponentRefs(schema) as Record<string, unknown>);
+  if (!validate) {
+    return [`${path}: unresolved schema reference ${JSON.stringify(schema["$ref"])}`];
   }
-
-  // 2. type (string or string[])
-  if (schema["type"] !== undefined) {
-    const allowedTypes = Array.isArray(schema["type"])
-      ? (schema["type"] as string[])
-      : [String(schema["type"])];
-    const typeOk = allowedTypes.some((t) => matchesJsonSchemaType(t, value));
-    if (!typeOk) {
-      errors.push(
-        `${path}: expected type ${JSON.stringify(schema["type"])}, got ${value === null ? "null" : Array.isArray(value) ? "array" : typeof value} (${JSON.stringify(value)})`,
-      );
-      return errors;
-    }
+  if (validate(value)) {
+    return [];
   }
-
-  // 3. const
-  if ("const" in schema && !deepEqualJson(value, schema["const"])) {
-    errors.push(`${path}: expected const ${JSON.stringify(schema["const"])}, got ${JSON.stringify(value)}`);
-  }
-
-  // 4. enum
-  if (Array.isArray(schema["enum"])) {
-    const allowed = schema["enum"] as unknown[];
-    if (!allowed.some((candidate) => deepEqualJson(value, candidate))) {
-      errors.push(`${path}: value ${JSON.stringify(value)} not in enum ${JSON.stringify(allowed)}`);
-    }
-  }
-
-  // 5. oneOf / anyOf / allOf
-  if (Array.isArray(schema["oneOf"])) {
-    const branches = schema["oneOf"] as Record<string, unknown>[];
-    const branchErrors = branches.map((b) => validateOpenApiSchema(doc, b, value, path));
-    const passingCount = branchErrors.filter((e) => e.length === 0).length;
-    if (passingCount !== 1) {
-      errors.push(
-        `${path}: expected exactly 1 oneOf branch to match, matched ${passingCount} (branch errors: ${branchErrors.map((be, i) => `[${i}: ${be.join("; ")}]`).join(" | ")})`,
-      );
-    }
-  }
-  if (Array.isArray(schema["anyOf"])) {
-    const branches = schema["anyOf"] as Record<string, unknown>[];
-    const branchErrors = branches.map((b) => validateOpenApiSchema(doc, b, value, path));
-    if (!branchErrors.some((e) => e.length === 0)) {
-      errors.push(
-        `${path}: matched 0 anyOf branches (branch errors: ${branchErrors.map((be, i) => `[${i}: ${be.join("; ")}]`).join(" | ")})`,
-      );
-    }
-  }
-  if (Array.isArray(schema["allOf"])) {
-    const branches = schema["allOf"] as Record<string, unknown>[];
-    for (const b of branches) {
-      errors.push(...validateOpenApiSchema(doc, b, value, path));
-    }
-  }
-
-  // 6. String constraints
-  if (typeof value === "string") {
-    if (typeof schema["minLength"] === "number" && value.length < schema["minLength"]) {
-      errors.push(`${path}: string length ${value.length} < minLength ${schema["minLength"]}`);
-    }
-    if (typeof schema["maxLength"] === "number" && value.length > schema["maxLength"]) {
-      errors.push(`${path}: string length ${value.length} > maxLength ${schema["maxLength"]}`);
-    }
-    if (typeof schema["pattern"] === "string") {
-      const re = new RegExp(schema["pattern"]);
-      if (!re.test(value)) {
-        errors.push(`${path}: string ${JSON.stringify(value)} does not match pattern /${schema["pattern"]}/`);
-      }
-    }
-  }
-
-  // 7. Numeric constraints
-  if (typeof value === "number") {
-    if (typeof schema["minimum"] === "number" && value < schema["minimum"]) {
-      errors.push(`${path}: number ${value} < minimum ${schema["minimum"]}`);
-    }
-    if (typeof schema["maximum"] === "number" && value > schema["maximum"]) {
-      errors.push(`${path}: number ${value} > maximum ${schema["maximum"]}`);
-    }
-  }
-
-  // 8. Array constraints
-  if (Array.isArray(value)) {
-    if (typeof schema["minItems"] === "number" && value.length < schema["minItems"]) {
-      errors.push(`${path}: array length ${value.length} < minItems ${schema["minItems"]}`);
-    }
-    if (typeof schema["maxItems"] === "number" && value.length > schema["maxItems"]) {
-      errors.push(`${path}: array length ${value.length} > maxItems ${schema["maxItems"]}`);
-    }
-    if (schema["uniqueItems"] === true) {
-      for (let i = 0; i < value.length; i++) {
-        for (let j = i + 1; j < value.length; j++) {
-          if (deepEqualJson(value[i], value[j])) {
-            errors.push(`${path}: duplicate items at [${i}] and [${j}] violate uniqueItems`);
-          }
-        }
-      }
-    }
-    if (typeof schema["items"] === "object" && schema["items"] !== null && !Array.isArray(schema["items"])) {
-      const itemSchema = schema["items"] as Record<string, unknown>;
-      for (let i = 0; i < value.length; i++) {
-        errors.push(...validateOpenApiSchema(doc, itemSchema, value[i], `${path}[${i}]`));
-      }
-    }
-  }
-
-  // 9. Object constraints
-  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-    const rec = value as Record<string, unknown>;
-    const props =
-      typeof schema["properties"] === "object" && schema["properties"] !== null && !Array.isArray(schema["properties"])
-        ? (schema["properties"] as Record<string, Record<string, unknown>>)
-        : undefined;
-
-    if (Array.isArray(schema["required"])) {
-      for (const reqKey of schema["required"] as string[]) {
-        if (!Object.prototype.hasOwnProperty.call(rec, reqKey) || rec[reqKey] === undefined) {
-          errors.push(`${path}: missing required property "${reqKey}"`);
-        }
-      }
-    }
-
-    if (props !== undefined) {
-      for (const [k, propSchema] of Object.entries(props)) {
-        if (Object.prototype.hasOwnProperty.call(rec, k) && rec[k] !== undefined) {
-          errors.push(...validateOpenApiSchema(doc, propSchema, rec[k], `${path}.${k}`));
-        }
-      }
-    }
-
-    if (schema["additionalProperties"] === false) {
-      const allowedKeys = new Set(props ? Object.keys(props) : []);
-      for (const k of Object.keys(rec)) {
-        if (!allowedKeys.has(k)) {
-          errors.push(`${path}: unexpected additional property "${k}" (additionalProperties: false)`);
-        }
-      }
-    } else if (
-      typeof schema["additionalProperties"] === "object" &&
-      schema["additionalProperties"] !== null &&
-      !Array.isArray(schema["additionalProperties"])
-    ) {
-      const addSchema = schema["additionalProperties"] as Record<string, unknown>;
-      const knownKeys = new Set(props ? Object.keys(props) : []);
-      for (const [k, v] of Object.entries(rec)) {
-        if (!knownKeys.has(k) && v !== undefined) {
-          errors.push(...validateOpenApiSchema(doc, addSchema, v, `${path}.${k}`));
-        }
-      }
-    }
-  }
-
-  return errors;
+  return (validate.errors ?? []).map(
+    (err) => `${path}${err.instancePath || ""}: ${err.message ?? err.keyword}`,
+  );
 }
 
 function getOpenApiResponseObject(
@@ -2769,9 +2182,9 @@ describe("Spec-Drift #2: specs/vectors/schema.json integrity & bounds parity", (
 
 describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven live HTTP conformance", () => {
   const yamlSrc = readFileSync(OPENAPI_YAML_PATH, "utf8");
-  const openapiDoc = parseYamlDocument(yamlSrc) as Record<string, unknown>;
+  const openapiDoc = parseYaml(yamlSrc) as Record<string, unknown>;
 
-  it("parses cvs-api-v1.yaml cleanly (openapi 3.1.0, 10 paths, 71 schemas) with zero broken or non-local $refs", () => {
+  it("parses cvs-api-v1.yaml cleanly (openapi 3.1.0, 11 paths, 76 schemas) with zero broken or non-local $refs", () => {
     assert.equal(openapiDoc["openapi"], "3.1.0");
     assert.equal(openapiDoc["jsonSchemaDialect"], "https://json-schema.org/draft/2020-12/schema");
 
@@ -2787,9 +2200,10 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
       ["/v1/vaults/{vaultId}/claims", "get"],
       ["/v1/vaults/{vaultId}/nav", "get"],
       ["/v1/discover", "get"],
+      ["/v1/internal/nav-snapshots", "post"],
     ];
 
-    assert.equal(Object.keys(paths).length, 10, `Expected 10 OpenAPI paths, got ${Object.keys(paths).length}`);
+    assert.equal(Object.keys(paths).length, 11, `Expected 11 OpenAPI paths, got ${Object.keys(paths).length}`);
     for (const [p, method] of expectedPaths) {
       assert.ok(Object.prototype.hasOwnProperty.call(paths, p), `cvs-api-v1.yaml missing path ${p}`);
       assert.ok(
@@ -2800,7 +2214,7 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
 
     const components = openapiDoc["components"] as Record<string, Record<string, unknown>>;
     const schemas = components["schemas"]!;
-    assert.equal(Object.keys(schemas).length, 71, `Expected 71 OpenAPI schemas, got ${Object.keys(schemas).length}`);
+    assert.equal(Object.keys(schemas).length, 76, `Expected 76 OpenAPI schemas, got ${Object.keys(schemas).length}`);
 
     // Walk entire parsed AST so BOTH quoted and unquoted $refs are validated
     const brokenRefs: string[] = [];
@@ -2823,12 +2237,12 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
     assert.deepEqual(nonLocalRefs, [], `Non-component OpenAPI $refs: ${nonLocalRefs.join(", ")}`);
     assert.deepEqual(brokenRefs, [], `Broken OpenAPI $refs: ${brokenRefs.join(", ")}`);
 
-    // Self-test validator rejects malformed values (proving validator is strictly enforced)
-    const basisSchema = resolveJsonPointer(openapiDoc, "#/components/schemas/BasisCursor") as Record<string, unknown>;
+    // Self-test validator rejects malformed values (proving Ajv2020 is strictly enforced)
+    const basisRefSchema = { $ref: "#/components/schemas/BasisCursor" };
     assert.ok(
       validateOpenApiSchema(
         openapiDoc,
-        basisSchema,
+        basisRefSchema,
         {
           slot: 1,
           blockHash: "ab".repeat(32),
@@ -2845,7 +2259,7 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
     assert.ok(
       validateOpenApiSchema(
         openapiDoc,
-        basisSchema,
+        basisRefSchema,
         {
           slot: -1,
           blockHash: "not-hex",
@@ -2860,7 +2274,7 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
     );
   });
 
-  it("validates EVERY live HTTP response across all 10 endpoints + 400/404/405/409/413/503 directly against parsed cvs-api-v1.yaml schemas", async () => {
+  it("validates EVERY live HTTP response across all 11 endpoints + 400/401/404/405/409/413/503 directly against parsed cvs-api-v1.yaml schemas", async () => {
     const SLOT_CFG = CARDANO_SLOT_CONFIGS.preprod;
     const VAULT_ID: Hash28 = "a1".repeat(28);
     const FACTORY_ID: Hash28 = "f1".repeat(28);
@@ -3202,7 +2616,10 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
         ],
       });
 
-      const router = createIndexerRouter(ingestor, { serverVersion: "0.1.0-spec-drift" });
+      const router = createIndexerRouter(ingestor, {
+        serverVersion: "0.1.0-spec-drift",
+        internalAuth: { bearerTokens: ["spec-drift-bearer-token"] },
+      });
 
       // 1. GET /v1/health/live (200)
       const rLive = await router.handleRequest({ method: "GET", url: "/v1/health/live" });
@@ -3400,6 +2817,110 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
       assert.equal(f413.status, 413);
       const f413Body = await f413.json();
       assertConformsToOpenApi(openapiDoc, getOpenApiResponseSchema(openapiDoc, "/v1/vaults/{vaultId}/read", "post", 413), f413Body, "fetch POST /v1/vaults/{vaultId}/read 413");
+
+      // 11. POST /v1/internal/nav-snapshots (201, 200 dedup, 400, 401, 404, 405, 413)
+      const internalValidFrom = t3Ms - 30_000n;
+      const internalValidTo = t3Ms + 270_000n;
+      const internalEnvHex = bytesToHex(
+        encodePlutusData(
+          encodeValuationEnvelope({
+            magic: CVS_MAGIC_HEX,
+            wireVersion: CVS_WIRE_VERSION,
+            claims: [
+              {
+                kind: "PortfolioNAV",
+                vaultId: VAULT_ID,
+                denomAsset: { kind: "Ada" },
+                basis: { kind: "StrategyNonceExternal", strategyNonce: 1n },
+                validity: { validFrom: internalValidFrom, validTo: internalValidTo },
+                grossAssets: 53_000_000n,
+                totalLiabilities: 1_000_000n,
+                netEquity: 52_000_000n,
+              },
+            ],
+            evidence: pdList([pdList([])]),
+          }),
+        ),
+      );
+      const internalPayload = {
+        vaultId: VAULT_ID,
+        basisKind: "STRATEGY_NONCE",
+        basisKey: "1",
+        strategyNonce: "1",
+        asOfSlot: slot3,
+        validFrom: internalValidFrom.toString(),
+        validTo: internalValidTo.toString(),
+        grossAssets: "53000000",
+        totalLiabilities: "1000000",
+        netEquity: "52000000",
+        provenance: "pull_oracle",
+        envelopeCbor: internalEnvHex,
+        dependsOnUtxos: [`${"ee".repeat(32)}#0`],
+      };
+
+      const rInt401 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        body: internalPayload,
+      });
+      assert.equal(rInt401.status, 401);
+      assertConformsToOpenApi(openapiDoc, getOpenApiResponseSchema(openapiDoc, "/v1/internal/nav-snapshots", "post", 401), rInt401.body, "POST /v1/internal/nav-snapshots 401");
+
+      const authHeaders = { authorization: "Bearer spec-drift-bearer-token" };
+      const rInt201 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: internalPayload,
+      });
+      assert.equal(rInt201.status, 201);
+      assert.equal((rInt201.body as Record<string, unknown>)["deduplicated"], false);
+      assertConformsToOpenApi(openapiDoc, getOpenApiResponseSchema(openapiDoc, "/v1/internal/nav-snapshots", "post", 201), rInt201.body, "POST /v1/internal/nav-snapshots 201");
+
+      const rInt200 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: internalPayload,
+      });
+      assert.equal(rInt200.status, 200);
+      assert.equal((rInt200.body as Record<string, unknown>)["deduplicated"], true);
+      assertConformsToOpenApi(openapiDoc, getOpenApiResponseSchema(openapiDoc, "/v1/internal/nav-snapshots", "post", 200), rInt200.body, "POST /v1/internal/nav-snapshots 200");
+
+      const rInt400 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...internalPayload, netEquity: "999" },
+      });
+      assert.equal(rInt400.status, 400);
+      assertConformsToOpenApi(openapiDoc, getOpenApiResponseSchema(openapiDoc, "/v1/internal/nav-snapshots", "post", 400), rInt400.body, "POST /v1/internal/nav-snapshots 400");
+
+      const rInt404 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...internalPayload, vaultId: "00".repeat(28) },
+      });
+      assert.equal(rInt404.status, 404);
+      assertConformsToOpenApi(openapiDoc, getOpenApiResponseSchema(openapiDoc, "/v1/internal/nav-snapshots", "post", 404), rInt404.body, "POST /v1/internal/nav-snapshots 404");
+
+      const rInt405 = await router.handleRequest({
+        method: "GET",
+        url: "/v1/internal/nav-snapshots",
+      });
+      assert.equal(rInt405.status, 405);
+      assert.equal(rInt405.headers["allow"], "POST");
+      assertConformsToOpenApi(openapiDoc, getOpenApiResponseSchema(openapiDoc, "/v1/internal/nav-snapshots", "post", 405), rInt405.body, "GET /v1/internal/nav-snapshots 405");
+
+      const rInt413 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: `{"pad":"${"x".repeat(1_048_600)}"}`,
+      });
+      assert.equal(rInt413.status, 413);
+      assertConformsToOpenApi(openapiDoc, getOpenApiResponseSchema(openapiDoc, "/v1/internal/nav-snapshots", "post", 413), rInt413.body, "POST /v1/internal/nav-snapshots 413");
 
       // Error 503: Unhealthy / closed DB on GET /v1/health/ready
       db.close();

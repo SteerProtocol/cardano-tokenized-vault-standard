@@ -21,6 +21,8 @@ import type { CvsBlueprintIndex } from "./blueprint.ts";
 const MAX_TYPE_DEPTH = 64;
 const MAX_TYPE_TAGS = 256;
 
+export type PlutusScriptVersion = 1 | 2 | 3;
+
 export interface AppliedScript {
   readonly compiledCodeHex: HexString;
   readonly compiledBytes: Uint8Array;
@@ -29,15 +31,44 @@ export interface AppliedScript {
 }
 
 /**
+ * Compute Cardano Plutus V1/V2/V3 script hash: `blake2b_224(versionByte || single_cbor(flat_bytes))`.
+ *
+ * Expects single-CBOR-wrapped FLAT UPLC bytes matching CIP-57 `plutus.json`'s `compiledCode`,
+ * `aiken blueprint hash`, and Cardano ledger witness / `script_ref` wire bytes.
+ * (If starting from a double-CBOR `cardano-cli` TextEnvelope, unwrap once with `unwrapCborByteString` first.)
+ */
+export function hashPlutusScript(
+  version: PlutusScriptVersion,
+  compiledCode: Uint8Array | HexString,
+): Hash28 {
+  if (version !== 1 && version !== 2 && version !== 3) {
+    throw new Error(`Unsupported Plutus script version: ${String(version)} (expected 1, 2, or 3)`);
+  }
+  const bytes = typeof compiledCode === "string" ? hexToBytes(compiledCode) : compiledCode;
+  const flatBytes = unwrapCborByteString(bytes);
+  if (flatBytes.length === 0) {
+    throw new Error("Empty CBOR script payload (expected non-empty single-CBOR FLAT bytes)");
+  }
+  const preimage = new Uint8Array(bytes.length + 1);
+  preimage[0] = version; // 0x01 = Plutus V1, 0x02 = Plutus V2, 0x03 = Plutus V3
+  preimage.set(bytes, 1);
+  return blake2b224Hex(preimage);
+}
+
+/**
+ * Compute Cardano Plutus V2 script hash: `blake2b_224(0x02 || single_cbor(flat_bytes))`.
+ * Matches `hashPlutusV3Script`'s exact single-CBOR contract and Cardano ledger Plutus V2 hashing.
+ */
+export function hashPlutusV2Script(compiledCode: Uint8Array | HexString): Hash28 {
+  return hashPlutusScript(2, compiledCode);
+}
+
+/**
  * Compute Cardano Conway Plutus V3 script hash: `blake2b_224(0x03 || single_cbor(flat_bytes))`.
  * Matches `plutus.json`'s `hash` field and `aiken blueprint hash` verbatim!
  */
 export function hashPlutusV3Script(compiledCode: Uint8Array | HexString): Hash28 {
-  const bytes = typeof compiledCode === "string" ? hexToBytes(compiledCode) : compiledCode;
-  const preimage = new Uint8Array(bytes.length + 1);
-  preimage[0] = 0x03; // Plutus V3 language tag
-  preimage.set(bytes, 1);
-  return blake2b224Hex(preimage);
+  return hashPlutusScript(3, compiledCode);
 }
 
 /** Unwrap the single definite-length canonical CBOR byte string used in CIP-57 `plutus.json` `compiledCode`. */

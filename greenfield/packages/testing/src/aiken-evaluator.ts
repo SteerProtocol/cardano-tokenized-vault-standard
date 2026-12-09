@@ -7,17 +7,20 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  blake2b224Hex,
   bytesToHex,
   compareOutRef,
+  concatBytes,
   encodePlutusDataHex,
   hexToBytes,
   type Address,
+  type Hash28,
   type Hash32,
   type HexString,
   type OutputReference,
   type PlutusData,
 } from "@cvs/core";
-import { hashPlutusV3Script } from "@cvs/schemas";
+import { hashPlutusScript } from "@cvs/schemas";
 import {
   CARDANO_SLOT_CONFIGS,
   decodeConwayTransaction,
@@ -26,6 +29,7 @@ import {
   type CardanoNetworkId,
   type ConwayRedeemerTag,
   type ConwayTxOutputEncodeInput,
+  type ReferenceScriptVersion,
   type SlotConfig,
   type Utxo,
   type Value,
@@ -191,12 +195,24 @@ function datumsEqual(a: PlutusData | null, b: PlutusData | null): boolean {
   return encodePlutusDataHex(a) === encodePlutusDataHex(b);
 }
 
+function hashReferenceScript(version: ReferenceScriptVersion, bytes: Uint8Array): Hash28 {
+  if (version === 0) {
+    return blake2b224Hex(concatBytes([new Uint8Array([0]), bytes]));
+  }
+  return hashPlutusScript(version, bytes);
+}
+
 function utxosStructurallyEqual(a: Utxo, b: Utxo): boolean {
   if (!addressesEqualIgnoreCase(a.address, b.address)) return false;
   if (!valuesEqualNormalized(a.value, b.value)) return false;
   if (!datumsEqual(a.datum, b.datum)) return false;
   if ((a.referenceScriptHash?.toLowerCase() ?? null) !== (b.referenceScriptHash?.toLowerCase() ?? null)) {
     return false;
+  }
+  if (a.referenceScriptHash !== null) {
+    if ((a.referenceScriptVersion ?? 3) !== (b.referenceScriptVersion ?? 3)) {
+      return false;
+    }
   }
   if ((a.referenceScriptCbor?.toLowerCase() ?? null) !== (b.referenceScriptCbor?.toLowerCase() ?? null)) {
     return false;
@@ -347,10 +363,27 @@ export class AikenUplcEvaluator {
           `Resolved UTxO ${key} supplies referenceScriptCbor without referenceScriptHash in [${label}]`,
         );
       }
+      if (u.referenceScriptHash === null && u.referenceScriptVersion !== undefined) {
+        this.failEvaluation(
+          label,
+          txBodyHash,
+          txBytes,
+          `Resolved UTxO ${key} supplies referenceScriptVersion without referenceScriptHash in [${label}]`,
+        );
+      }
       if (u.referenceScriptHash !== null && u.referenceScriptCbor) {
+        const version: ReferenceScriptVersion = u.referenceScriptVersion ?? 3;
+        if (version !== 0 && version !== 1 && version !== 2 && version !== 3) {
+          this.failEvaluation(
+            label,
+            txBodyHash,
+            txBytes,
+            `Unsupported referenceScriptVersion ${String(version)} on UTxO ${key} in [${label}]`,
+          );
+        }
         let computedHash: string;
         try {
-          computedHash = hashPlutusV3Script(hexToBytes(u.referenceScriptCbor));
+          computedHash = hashReferenceScript(version, hexToBytes(u.referenceScriptCbor));
         } catch (err) {
           this.failEvaluation(
             label,
@@ -398,7 +431,7 @@ export class AikenUplcEvaluator {
         value: u.value,
         datum: u.datum,
         referenceScript: u.referenceScriptCbor
-          ? { version: 3, bytes: hexToBytes(u.referenceScriptCbor) }
+          ? { version: u.referenceScriptVersion ?? 3, bytes: hexToBytes(u.referenceScriptCbor) }
           : null,
       });
     }

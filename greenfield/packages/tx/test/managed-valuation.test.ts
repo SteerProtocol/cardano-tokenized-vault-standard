@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  CVS_MAGIC_HEX, CVS_WIRE_VERSION, PAUSE_STRATEGY, TOKEN_STATE_HEX,
-  blake2b256Hex, bytesToHex, concatBytes, hexToBytes, pdBytes, pdConstr, pdInt, pdList, utf8ToBytes,
+  CVS_MAGIC_HEX, CVS_WIRE_VERSION, PAUSE_STRATEGY, TOKEN_CONFIG_HEX, TOKEN_STATE_HEX,
+  blake2b224Hex, blake2b256Hex, bytesToHex, concatBytes, hexToBytes, pdBytes, pdConstr, pdInt, pdList, utf8ToBytes,
   type Address, type ConfigDatum, type EpochState, type OutputReference, type PositionSlot, type StateDatum,
 } from "@cvs/core";
 import {
   applyPullOracleValuation, decodeManagedLogicRedeemer, decodeStateDatum, encodeManagedLogicRedeemer,
-  encodeValuationEnvelope, hashPlutusV3Script, loadCvsBlueprint, moduleSetFromBlueprint,
+  encodeValuationEnvelope, hashPlutusScript, hashPlutusV2Script, hashPlutusV3Script, loadCvsBlueprint, moduleSetFromBlueprint,
   type Cip57Blueprint,
 } from "@cvs/schemas";
 import {
-  InMemoryMockTxAdapter, assembleSignedValuationEnvelope, assetKey,
+  BlazeTxAdapter, InMemoryMockTxAdapter, assembleSignedValuationEnvelope, assetKey,
   buildAllocateTx, buildCheckpointNavTx, buildHarvestTx, buildMode1AssetPriceEnvelope,
   buildMode1VovValuationEnvelope, buildRebalanceTx, buildUnwindTx, computeNetworkDomain,
-  createMockEd25519Keypair, decodeConwayTransaction, decodePullOracleEvidence,
+  createBlazeCoreBridge, createMockEd25519Keypair, decodeConwayTransaction, decodePullOracleEvidence,
   encodeAssetForPreimage, encodeConwayTransaction, encodeMode2NavPreimage, encodeMode3NavPreimage,
   encodePullOracleEvidence, hashMode2NavClaim, hashMode3NavClaim, mkValue, shareAssetOf,
   signEd25519Raw, verifyEd25519Raw, verifySignedValuationEnvelope, verifySignedWitnessBinding,
@@ -1810,5 +1810,584 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     const outUpdate = decodeStateDatum(harvUpdate.outputs[0]!.datum!);
     assert.equal(outUpdate.managed!.navAnchorNum, 106_000_000n);
     assert.equal(outUpdate.managed!.navAnchorDen, 101_000_000n);
+  });
+});
+
+// ============================================================================
+// Milestone 7 Track 1: Plutus V2 Ref Scripts, extraMints & adapterOutputValue
+// ============================================================================
+
+describe("Milestone 7 Track 1: Plutus V2 hashing/ref-scripts & managed ergonomic enablers", () => {
+  it("hashPlutusV2Script & hashPlutusScript compute exact 0x01/0x02/0x03 blake2b-224 hashes", () => {
+    const sampleCbor = "4401000061";
+    const sampleBytes = hexToBytes(sampleCbor);
+
+    const h1 = hashPlutusScript(1, sampleCbor);
+    const h2 = hashPlutusV2Script(sampleCbor);
+    const h3 = hashPlutusV3Script(sampleCbor);
+
+    assert.equal(h1, blake2b224Hex(concatBytes([new Uint8Array([0x01]), sampleBytes])));
+    assert.equal(h2, blake2b224Hex(concatBytes([new Uint8Array([0x02]), sampleBytes])));
+    assert.equal(h2, hashPlutusScript(2, sampleBytes));
+    assert.equal(h3, hashPlutusScript(3, sampleBytes));
+    assert.notEqual(h1, h2);
+    assert.notEqual(h2, h3);
+
+    assert.throws(() => hashPlutusScript(4 as unknown as 3, sampleCbor), /Unsupported Plutus script version/);
+    assert.throws(() => hashPlutusScript(0 as unknown as 3, sampleCbor), /Unsupported Plutus script version/);
+
+    // [L2] Reject empty input, empty CBOR payload, raw unwrapped FLAT bytes, trailing bytes, non-canonical CBOR
+    assert.throws(() => hashPlutusScript(2, ""), /Empty CBOR script/);
+    assert.throws(() => hashPlutusScript(3, new Uint8Array(0)), /Empty CBOR script/);
+    assert.throws(() => hashPlutusV2Script("01000061"), /Expected CBOR byte string/);
+    assert.throws(() => hashPlutusV3Script("01010061"), /Expected CBOR byte string/);
+    assert.throws(() => hashPlutusV3Script("40"), /Empty CBOR script payload/);
+    assert.throws(() => hashPlutusV3Script("4401000061ff"), /length mismatch/);
+    assert.throws(() => hashPlutusV3Script("580401000061"), /Non-canonical CBOR byte string/);
+  });
+
+  it("InMemoryMockTxAdapter & createBlazeCoreBridge preserve referenceScriptVersion (V1/V2/V3)", async () => {
+    const kp = await createMockEd25519Keypair();
+    const scriptCbor = "4401000061";
+    const v1Hash = hashPlutusScript(1, scriptCbor);
+    const v2Hash = hashPlutusV2Script(scriptCbor);
+    const v3Hash = hashPlutusV3Script(scriptCbor);
+
+    const inputUtxo: Utxo = {
+      ref: { transactionId: "33".repeat(32), outputIndex: 0 },
+      address: mkAddr(kp.vkh),
+      value: mkValue(30_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const adapter = new InMemoryMockTxAdapter({ utxos: [inputUtxo], keypairs: [kp] });
+    const evaluated = await adapter.buildAndEvaluate({
+      intent: "PublishV2RefScript",
+      inputs: [inputUtxo],
+      referenceInputs: [],
+      outputs: [
+        {
+          address: mkAddr(kp.vkh),
+          value: mkValue(10_000_000n),
+          datum: null,
+          referenceScriptHash: v2Hash,
+          referenceScriptCbor: scriptCbor,
+          referenceScriptVersion: 2,
+        },
+        {
+          address: mkAddr(kp.vkh),
+          value: mkValue(19_650_000n),
+          datum: null,
+          referenceScriptHash: v3Hash,
+          referenceScriptCbor: scriptCbor,
+        },
+      ],
+      mints: [],
+      withdrawals: [],
+      spendRedeemers: [],
+      requiredSigners: [],
+      certificates: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      collateralInputs: [],
+      collateralReturn: null,
+      totalCollateral: null,
+      feeLovelace: 350_000n,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    });
+
+    const decoded = decodeConwayTransaction(hexToBytes(evaluated.txHex));
+    assert.equal(decoded.body.outputs[0]!.referenceScript?.version, 2);
+    assert.equal(decoded.body.outputs[0]!.referenceScriptHash, v2Hash);
+    assert.equal(decoded.body.outputs[1]!.referenceScript?.version, 3);
+    assert.equal(decoded.body.outputs[1]!.referenceScriptHash, v3Hash);
+
+    // Reject V2 hash paired with default V3 version
+    await assert.rejects(
+      adapter.buildAndEvaluate({
+        ...evaluated.plan,
+        outputs: [
+          {
+            address: mkAddr(kp.vkh),
+            value: mkValue(10_000_000n),
+            datum: null,
+            referenceScriptHash: v2Hash,
+            referenceScriptCbor: scriptCbor,
+          },
+        ],
+      }),
+      /does not match referenceScriptHash/,
+    );
+
+    // createBlazeCoreBridge routes V1/V2/V3 to matching Core.Script constructor
+    const scriptRefsCaptured: unknown[] = [];
+    const bridge = createBlazeCoreBridge({
+      Address: { fromBytes: (hex) => hex },
+      RewardAccount: (b) => b,
+      PlutusData: { fromCbor: (hex) => hex },
+      PolicyId: (hex) => hex,
+      AssetName: (hex) => hex,
+      Ed25519KeyHashHex: (hex) => hex,
+      TransactionId: (hex) => hex,
+      Value: class {
+        coin: bigint;
+        ma?: Map<unknown, bigint>;
+        constructor(coin: bigint, ma?: Map<unknown, bigint>) {
+          this.coin = coin;
+          this.ma = ma;
+        }
+      },
+      TransactionInput: class {
+        txId: unknown;
+        idx: bigint;
+        constructor(txId: unknown, idx: bigint) {
+          this.txId = txId;
+          this.idx = idx;
+        }
+      },
+      TransactionOutput: class {
+        setScriptRef(s: unknown) {
+          scriptRefsCaptured.push(s);
+        }
+      },
+      TransactionUnspentOutput: class {
+        inp: unknown;
+        out: unknown;
+        constructor(inp: unknown, out: unknown) {
+          this.inp = inp;
+          this.out = out;
+        }
+      },
+      PlutusV1Script: class {
+        cbor: string;
+        constructor(cbor: string) {
+          this.cbor = cbor;
+        }
+      },
+      PlutusV2Script: class {
+        cbor: string;
+        constructor(cbor: string) {
+          this.cbor = cbor;
+        }
+      },
+      PlutusV3Script: class {
+        cbor: string;
+        constructor(cbor: string) {
+          this.cbor = cbor;
+        }
+      },
+      Script: {
+        newPlutusV1Script: (s) => ({ kind: "V1", s }),
+        newPlutusV2Script: (s) => ({ kind: "V2", s }),
+        newPlutusV3Script: (s) => ({ kind: "V3", s }),
+      },
+    });
+
+    bridge.makeTxOutput!(
+      {
+        address: mkAddr(kp.vkh),
+        value: mkValue(5_000_000n),
+        datum: null,
+        referenceScriptHash: v1Hash,
+        referenceScriptCbor: scriptCbor,
+        referenceScriptVersion: 1,
+      },
+      0,
+    );
+    bridge.makeTxOutput!(
+      {
+        address: mkAddr(kp.vkh),
+        value: mkValue(5_000_000n),
+        datum: null,
+        referenceScriptHash: v2Hash,
+        referenceScriptCbor: scriptCbor,
+        referenceScriptVersion: 2,
+      },
+      0,
+    );
+    bridge.makeTxUnspentOutput(
+      {
+        ref: { transactionId: "44".repeat(32), outputIndex: 1 },
+        address: mkAddr(kp.vkh),
+        value: mkValue(5_000_000n),
+        datum: null,
+        referenceScriptHash: v2Hash,
+        referenceScriptCbor: scriptCbor,
+        referenceScriptVersion: 2,
+      },
+      0,
+    );
+    bridge.makeTxOutput!(
+      {
+        address: mkAddr(kp.vkh),
+        value: mkValue(5_000_000n),
+        datum: null,
+        referenceScriptHash: v3Hash,
+        referenceScriptCbor: scriptCbor,
+      },
+      0,
+    );
+
+    assert.deepEqual(
+      scriptRefsCaptured.map((x) => (x as { kind: string }).kind),
+      ["V1", "V2", "V2", "V3"],
+    );
+  });
+
+  it("managed builders merge extraMints and fail closed on vaultId/sharePolicy/duplicate collisions", async () => {
+    const mgr = await createMockEd25519Keypair();
+    const adm = await createMockEd25519Keypair();
+    const feeRec = await createMockEd25519Keypair();
+    const H_CUSTOM_SHARE = "e1".repeat(28);
+    const H_PLB = "e2".repeat(28);
+    const H_PLG = "e3".repeat(28);
+
+    const { config, state, stateUtxo } = mkManagedFixture(mgr.vkh, adm.vkh, feeRec.vkh, {
+      shareProfile: {
+        kind: "Cip113Programmable",
+        label: "5641554c54",
+        sharePolicy: H_CUSTOM_SHARE,
+        issuanceLogic: "e4".repeat(28),
+        transferValidator: "e5".repeat(28),
+        thirdPartyValidator: null,
+        protocol: {
+          programmableLogicBase: H_PLB,
+          programmableLogicGlobal: H_PLG,
+          protocolParamsPolicy: "e6".repeat(28),
+          registryPolicy: "e7".repeat(28),
+        },
+      },
+    });
+
+    const qMint = {
+      policy: H_QTOKEN_POL,
+      tokens: { "7141": 1_000n },
+      redeemer: pdConstr(0, []),
+    };
+    const lpMint = {
+      policy: H_LP_POL,
+      tokens: { "6c70": 500n },
+      redeemer: pdConstr(1, []),
+    };
+
+    // Merge extraMints cleanly on Allocate without spuriously triggering CIP-113 share issuance wiring
+    const allocWithMints = buildAllocateTx({
+      config, configRef: CONFIG_REF, stateUtxo, state,
+      adapterHash: H_ADAPTER_A, amount: 25_000_000n,
+      adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+      stateReceiptDelta: { [assetKey(H_QTOKEN_POL, "7141")]: 1_000n },
+      extraMints: [qMint, lpMint],
+      auth: { kind: "Key", vkh: mgr.vkh },
+    });
+    assert.equal(allocWithMints.mints.length, 2);
+    assert.equal(allocWithMints.mints[0]!.policy, H_QTOKEN_POL);
+    assert.equal(allocWithMints.mints[1]!.policy, H_LP_POL);
+    // Confirm CIP-113 share issuanceLogic was NOT spuriously added to withdrawals
+    assert.equal(
+      allocWithMints.withdrawals.some((w) => w.credential.hash === "e4".repeat(28)),
+      false,
+    );
+
+    // Fail closed: vaultId collision (case-insensitive)
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config, configRef: CONFIG_REF, stateUtxo, state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          extraMints: [{ policy: H_VAULT.toUpperCase(), tokens: { "01": 1n }, redeemer: pdConstr(0, []) }],
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /collides with vaultId/,
+    );
+
+    // Fail closed: sharePolicy collision (case-insensitive)
+    assert.throws(
+      () =>
+        buildUnwindTx({
+          config, configRef: CONFIG_REF, stateUtxo, state,
+          adapterHash: H_ADAPTER_A, returnedAssets: 5_000_000n,
+          extraMints: [{ policy: H_CUSTOM_SHARE.toUpperCase(), tokens: { "01": 1n }, redeemer: pdConstr(0, []) }],
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /collides with sharePolicy/,
+    );
+
+    // Fail closed: duplicate policy inside extraMints (case-insensitive)
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config, configRef: CONFIG_REF, stateUtxo, state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          extraMints: [
+            qMint,
+            { policy: H_QTOKEN_POL.toUpperCase(), tokens: { "7142": 1n }, redeemer: pdConstr(0, []) },
+          ],
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /duplicate mint policy collision/,
+    );
+
+    // [L1] Validate extraMints policy/token hex, normalize & sum case-aliased names, reject net-zero
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config, configRef: CONFIG_REF, stateUtxo, state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          extraMints: [{ policy: "not-hex", tokens: { "01": 1n }, redeemer: pdConstr(0, []) }],
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /56-char hex/,
+    );
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config, configRef: CONFIG_REF, stateUtxo, state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          extraMints: [{ policy: H_QTOKEN_POL, tokens: { "abc": 1n }, redeemer: pdConstr(0, []) }],
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /0\.\.32-byte even hex/,
+    );
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config, configRef: CONFIG_REF, stateUtxo, state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          extraMints: [
+            { policy: H_QTOKEN_POL, tokens: { ab: 100n, AB: -100n }, redeemer: pdConstr(0, []) },
+          ],
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /no non-zero net token quantities/,
+    );
+    const mergedCasePlan = buildAllocateTx({
+      config, configRef: CONFIG_REF, stateUtxo, state,
+      adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+      adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+      extraMints: [
+        { policy: H_QTOKEN_POL.toUpperCase(), tokens: { ab: 100n, AB: 50n, cd: 0n }, redeemer: pdConstr(0, []) },
+      ],
+      auth: { kind: "Key", vkh: mgr.vkh },
+    });
+    assert.equal(mergedCasePlan.mints[0]!.policy, H_QTOKEN_POL);
+    assert.deepEqual(mergedCasePlan.mints[0]!.tokens, { ab: 150n });
+
+    // [L1] BlazeTxAdapter mint token aggregation lowercases & sums case-aliased token names cleanly
+    const capturedMints: { policy: unknown; assets: ReadonlyMap<unknown, bigint> }[] = [];
+    const dummyInput: Utxo = {
+      ref: { transactionId: "99".repeat(32), outputIndex: 0 },
+      address: mkAddr(mgr.vkh),
+      value: mkValue(5_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const dummyTxCborHex = encodeConwayTransaction({
+      body: {
+        networkId: 0,
+        inputs: [dummyInput.ref],
+        outputs: [{ address: mkAddr(mgr.vkh), value: mkValue(4_800_000n), datum: null }],
+        feeLovelace: 200_000n,
+        mints: [{ policy: H_QTOKEN_POL, tokens: { ab: 150n } }],
+      },
+    }).txHex;
+    const txBuilderMock = {
+      addInput() { return this; },
+      addReferenceInput() { return this; },
+      payAssets() { return this; },
+      lockAssets() { return this; },
+      addMint(policy: unknown, assets: ReadonlyMap<unknown, bigint>) {
+        capturedMints.push({ policy, assets });
+        return this;
+      },
+      addWithdrawal() { return this; },
+      addRequiredSigner() { return this; },
+      complete: async () => ({ toCbor: () => dummyTxCborHex }),
+    };
+    const blazeAdapter = new BlazeTxAdapter({
+      networkId: 0,
+      knownUtxos: new Map([[`${dummyInput.ref.transactionId}#0`, dummyInput]]),
+      blaze: {
+        provider: {
+          getParameters: async () => ({}),
+          getUnspentOutputs: async () => [],
+        },
+        newTransaction: () => txBuilderMock,
+        signTransaction: async () => ({ toCbor: () => dummyTxCborHex }),
+        submitTransaction: async () => "aa".repeat(32),
+      },
+      core: {
+        makeTxInput: (r) => r,
+        makeTxUnspentOutput: (u) => u,
+        makeValue: (v) => v,
+        addressFromHex: (h) => h,
+        policyIdFromHex: (h) => h,
+        assetNameFromHex: (h) => h,
+        rewardAccountFromHex: (h) => h,
+        keyHashFromHex: (h) => h,
+        plutusDataFromCbor: (h) => h,
+      },
+    });
+    await blazeAdapter.buildAndEvaluate({
+      ...mergedCasePlan,
+      intent: "BlazeMintCaseNormalize",
+      inputs: [dummyInput],
+      referenceInputs: [],
+      outputs: [],
+      mints: [
+        { policy: H_QTOKEN_POL.toUpperCase(), tokens: { ab: 100n, AB: 50n, ef: 10n, EF: -10n }, redeemer: null },
+      ],
+      withdrawals: [],
+      certificates: [],
+      spendRedeemers: [],
+      requiredSigners: [],
+      validityRange: { validFrom: null, validTo: null },
+    });
+    assert.equal(capturedMints.length, 1);
+    assert.equal(capturedMints[0]!.policy, H_QTOKEN_POL);
+    assert.deepEqual([...capturedMints[0]!.assets.entries()], [["ab", 150n]]);
+  });
+
+  it("buildAllocateTx supports adapterOutputValue and rejects insufficient underlying or invalid Value", async () => {
+    const mgr = await createMockEd25519Keypair();
+    const adm = await createMockEd25519Keypair();
+    const feeRec = await createMockEd25519Keypair();
+    const usdmKey = assetKey(H_USDM_POL, USDM_NAME);
+    const poolNftKey = assetKey(H_LP_POL, "706f6f6c");
+
+    // 1. NativeAsset underlying: continuing protocol UTxO carries existing reserves + pool NFT + allocated amount
+    const natFix = mkManagedFixture(mgr.vkh, adm.vkh, feeRec.vkh, {
+      underlying: { kind: "NativeAsset", policy: H_USDM_POL, name: USDM_NAME },
+    });
+    const customNatVal = mkValue(3_500_000n, {
+      [usdmKey]: 150_000_000n, // existing 110M + allocated 40M
+      [poolNftKey]: 1n,
+    });
+    const allocNat = buildAllocateTx({
+      config: natFix.config, configRef: CONFIG_REF, stateUtxo: natFix.stateUtxo, state: natFix.state,
+      adapterHash: H_ADAPTER_A, amount: 40_000_000n,
+      adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+      adapterOutputValue: customNatVal,
+      auth: { kind: "Key", vkh: mgr.vkh },
+    });
+    assert.deepEqual(allocNat.outputs[1]!.value, customNatVal);
+
+    // Reject insufficient underlying NativeAsset
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config: natFix.config, configRef: CONFIG_REF, stateUtxo: natFix.stateUtxo, state: natFix.state,
+          adapterHash: H_ADAPTER_A, amount: 40_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          adapterOutputValue: mkValue(3_500_000n, { [usdmKey]: 39_999_999n, [poolNftKey]: 1n }),
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /less than allocate amount/,
+    );
+
+    // 2. Ada underlying: continuing protocol UTxO carries existing ADA + extra token
+    const adaFix = mkManagedFixture(mgr.vkh, adm.vkh, feeRec.vkh);
+    const customAdaVal = mkValue(120_000_000n, { [poolNftKey]: 1n });
+    const allocAda = buildAllocateTx({
+      config: adaFix.config, configRef: CONFIG_REF, stateUtxo: adaFix.stateUtxo, state: adaFix.state,
+      adapterHash: H_ADAPTER_A, amount: 40_000_000n,
+      adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+      adapterOutputValue: customAdaVal,
+      auth: { kind: "Key", vkh: mgr.vkh },
+    });
+    assert.deepEqual(allocAda.outputs[1]!.value, customAdaVal);
+
+    // Reject insufficient Ada, 0/negative lovelace, negative native asset quantity, beacons, and mutual exclusion
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config: adaFix.config, configRef: CONFIG_REF, stateUtxo: adaFix.stateUtxo, state: adaFix.state,
+          adapterHash: H_ADAPTER_A, amount: 40_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          adapterOutputValue: mkValue(39_999_999n, { [poolNftKey]: 1n }),
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /less than allocate amount/,
+    );
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config: natFix.config, configRef: CONFIG_REF, stateUtxo: natFix.stateUtxo, state: natFix.state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          adapterOutputValue: { lovelace: -1n, assets: { [usdmKey]: 10_000_000n } },
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /must be > 0/,
+    );
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config: natFix.config, configRef: CONFIG_REF, stateUtxo: natFix.stateUtxo, state: natFix.state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          adapterOutputValue: { lovelace: 0n, assets: { [usdmKey]: 10_000_000n } },
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /must be > 0/,
+    );
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config: adaFix.config, configRef: CONFIG_REF, stateUtxo: adaFix.stateUtxo, state: adaFix.state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          adapterOutputValue: { lovelace: 20_000_000n, assets: { [poolNftKey]: -1n } },
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /must be >= 0/,
+    );
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config: natFix.config, configRef: CONFIG_REF, stateUtxo: natFix.stateUtxo, state: natFix.state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          adapterOutputValue: mkValue(2_000_000n, {
+            [usdmKey]: 10_000_000n,
+            [assetKey(H_VAULT, TOKEN_STATE_HEX).toUpperCase()]: 1n,
+          }),
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /STATE beacon/,
+    );
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config: natFix.config, configRef: CONFIG_REF, stateUtxo: natFix.stateUtxo, state: natFix.state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          adapterOutputValue: mkValue(2_000_000n, {
+            [usdmKey]: 10_000_000n,
+            [assetKey(H_VAULT, TOKEN_CONFIG_HEX)]: 1n,
+          }),
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /CONFIG beacon/,
+    );
+    assert.throws(
+      () =>
+        buildAllocateTx({
+          config: natFix.config, configRef: CONFIG_REF, stateUtxo: natFix.stateUtxo, state: natFix.state,
+          adapterHash: H_ADAPTER_A, amount: 10_000_000n,
+          adapterOutputAddress: mkScriptAddr(H_ADAPTER_A),
+          adapterOutputLovelace: 3_000_000n,
+          adapterOutputValue: customNatVal,
+          auth: { kind: "Key", vkh: mgr.vkh },
+        }),
+      /mutually exclusive/,
+    );
   });
 });

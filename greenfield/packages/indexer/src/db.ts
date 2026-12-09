@@ -90,6 +90,13 @@ export class CvsIndexerDb {
     }
     this.sqlite.exec("PRAGMA busy_timeout = 5000;");
     this.sqlite.exec(SCHEMA_DDL);
+    // Idempotent upgrade for pre-O2 SQLite databases lacking `nav_snapshots.invalidated_slot`
+    const navCols = this.sqlite
+      .prepare("PRAGMA table_info(nav_snapshots)")
+      .all() as { name: string }[];
+    if (!navCols.some((c) => c.name === "invalidated_slot")) {
+      this.sqlite.exec("ALTER TABLE nav_snapshots ADD COLUMN invalidated_slot INTEGER");
+    }
   }
 
   close(): void {
@@ -435,6 +442,11 @@ export class CvsIndexerDb {
       const navDel = this.sqlite
         .prepare("DELETE FROM nav_snapshots WHERE as_of_slot > ?")
         .run(targetSlot);
+      this.sqlite
+        .prepare(
+          "DELETE FROM nav_snapshot_deps WHERE snapshot_id NOT IN (SELECT id FROM nav_snapshots)",
+        )
+        .run();
       const curDel = this.sqlite
         .prepare("DELETE FROM block_cursors WHERE slot > ?")
         .run(targetSlot);

@@ -1,7 +1,7 @@
 {
   "$schema": "https://biomejs.dev/schemas/1.9.4/schema.json",
   "files": {
-    "include": ["packages/**/*.ts"],
+    "include": ["packages/**/*.ts", "adapters/**/*.ts"],
     "ignore": ["**/dist/**", "**/node_modules/**"]
   },
   "formatter": {
@@ -34,7 +34,7 @@
   },
   "overrides": [
     {
-      "include": ["packages/*/test/**/*.ts"],
+      "include": ["packages/*/test/**/*.ts", "adapters/*/test/**/*.ts"],
       "linter": {
         "rules": {
           "suspicious": {

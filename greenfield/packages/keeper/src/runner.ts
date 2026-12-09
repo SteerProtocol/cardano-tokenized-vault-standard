@@ -1,14 +1,16 @@
 // CVS-WIRE-3 Keeper Orchestrator (`KeeperRunner`).
-// Coordinates `SettleBatchWorker`, `ClaimDeliveryWorker`, and `ExpiryRecoveryWorker`
-// with deterministic `runOnce()` ticks, `start()`/`stop()` polling loop,
-// exponential backoff, circuit breaker (`maxConsecutiveFailures`, `cooldownMs`),
-// and structured `KeeperTelemetryEvent` telemetry hook.
+// Coordinates `PullOracleNavPublisher`, `SettleBatchWorker`, `ClaimDeliveryWorker`,
+// `ExpiryRecoveryWorker`, and `FeeCollectorWorker` with deterministic `runOnce()` ticks,
+// `start()`/`stop()` polling loop, exponential backoff, per-vault circuit breaker
+// (`maxConsecutiveFailures`, `cooldownMs`), and structured `KeeperTelemetryEvent` telemetry hook.
 // STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import type { Hash28 } from "@cvs/core";
 import type { CvsClient } from "@cvs/client";
 import type { TxAdapter } from "@cvs/tx";
 import { ClaimDeliveryWorker } from "./claims.ts";
+import { FeeCollectorWorker } from "./fee-collector.ts";
+import { PullOracleNavPublisher } from "./nav-publisher.ts";
 import { ExpiryRecoveryWorker } from "./recovery.ts";
 import { SettleBatchWorker } from "./settler.ts";
 import type {
@@ -45,26 +47,37 @@ export interface KeeperRunnerOptions {
   readonly maxClaimsPerTx?: number;
   readonly maxRecoveriesPerTick?: number;
   readonly maxEscrowsPerTx?: number;
+  /** Run only `ClaimDeliveryWorker` (disables nav-publisher, settler, recovery, and fee-collector). */
+  readonly claimsOnly?: boolean;
+  /** Enable `PullOracleNavPublisher` for vaults with `vault.navPublisher` configured (default: `true` unless `claimsOnly`). */
+  readonly enableNavPublisher?: boolean;
   readonly enableSettler?: boolean;
   readonly enableClaims?: boolean;
   readonly enableRecovery?: boolean;
+  /** Enable `FeeCollectorWorker` (default: `false` for backward compatibility; disabled when `claimsOnly`). */
+  readonly enableFeeCollector?: boolean;
   readonly nowMs?: () => bigint;
   readonly onEvent?: KeeperTelemetryHook;
 }
 
 export class KeeperRunner {
+  readonly navPublisher: PullOracleNavPublisher;
   readonly settler: SettleBatchWorker;
   readonly claims: ClaimDeliveryWorker;
   readonly recovery: ExpiryRecoveryWorker;
+  readonly feeCollector: FeeCollectorWorker;
 
   private readonly vaults: readonly VaultKeeperConfig[];
   private readonly pollIntervalMs: number;
   private readonly maxBackoffMs: number;
   private readonly maxConsecutiveFailures: number;
   private readonly cooldownMs: number;
+  private readonly claimsOnly: boolean;
+  private readonly enableNavPublisher: boolean;
   private readonly enableSettler: boolean;
   private readonly enableClaims: boolean;
   private readonly enableRecovery: boolean;
+  private readonly enableFeeCollector: boolean;
   private readonly nowMs?: () => bigint;
   private readonly onEvent?: KeeperTelemetryHook;
 
@@ -108,11 +121,22 @@ export class KeeperRunner {
     this.maxBackoffMs = maxBackoffMs;
     this.maxConsecutiveFailures = maxConsecutiveFailures;
     this.cooldownMs = cooldownMs;
-    this.enableSettler = opts.enableSettler ?? true;
+    this.claimsOnly = opts.claimsOnly === true;
+    this.enableNavPublisher = this.claimsOnly ? false : (opts.enableNavPublisher ?? true);
+    this.enableSettler = this.claimsOnly ? false : (opts.enableSettler ?? true);
     this.enableClaims = opts.enableClaims ?? true;
-    this.enableRecovery = opts.enableRecovery ?? true;
+    this.enableRecovery = this.claimsOnly ? false : (opts.enableRecovery ?? true);
+    this.enableFeeCollector = this.claimsOnly ? false : (opts.enableFeeCollector ?? false);
     this.nowMs = opts.nowMs;
     this.onEvent = opts.onEvent;
+
+    this.navPublisher = new PullOracleNavPublisher({
+      client: opts.client,
+      slotConfig: opts.wallet.slotConfig,
+      adapter: opts.adapter,
+      ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
+      ...(opts.onEvent !== undefined ? { onEvent: opts.onEvent } : {}),
+    });
 
     this.settler = new SettleBatchWorker({
       client: opts.client,
@@ -141,6 +165,36 @@ export class KeeperRunner {
       ...(opts.maxEscrowsPerTx !== undefined ? { maxEscrowsPerTx: opts.maxEscrowsPerTx } : {}),
       ...(opts.onEvent !== undefined ? { onEvent: opts.onEvent } : {}),
     });
+
+    this.feeCollector = new FeeCollectorWorker({
+      client: opts.client,
+      adapter: opts.adapter,
+      wallet: opts.wallet,
+      ...(opts.maxBasisRetries !== undefined ? { maxBasisRetries: opts.maxBasisRetries } : {}),
+      ...(opts.onEvent !== undefined ? { onEvent: opts.onEvent } : {}),
+    });
+  }
+
+  private hasActivePerVaultWorkers(): boolean {
+    if (this.claimsOnly) return false;
+    if (this.enableSettler || this.enableRecovery) return true;
+    if (
+      this.enableNavPublisher &&
+      this.vaults.some((v) => v.navPublisher !== undefined && v.navPublisher.enabled !== false)
+    ) {
+      return true;
+    }
+    if (
+      this.enableFeeCollector &&
+      this.vaults.some((v) => v.feeCollector?.enabled === true)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private isClaimsOnlyMode(): boolean {
+    return this.claimsOnly || (!this.hasActivePerVaultWorkers() && this.enableClaims);
   }
 
   private currentNowMs(): bigint {
@@ -188,10 +242,7 @@ export class KeeperRunner {
       const st = this.vaultCircuits.get(vaultId.toLowerCase());
       return st !== undefined && this.isStateOpen(st, now);
     }
-    if (
-      this.vaults.length === 0 ||
-      (!this.enableSettler && !this.enableRecovery && this.enableClaims)
-    ) {
+    if (this.vaults.length === 0 || this.isClaimsOnlyMode()) {
       return this.isStateOpen(this.claimsCircuit, now);
     }
     for (const v of this.vaults) {
@@ -232,10 +283,7 @@ export class KeeperRunner {
           }
         }
       };
-      if (
-        this.vaults.length === 0 ||
-        (!this.enableSettler && !this.enableRecovery && this.enableClaims)
-      ) {
+      if (this.vaults.length === 0 || this.isClaimsOnlyMode()) {
         consider(this.claimsCircuit);
       } else {
         for (const v of this.vaults) {
@@ -250,10 +298,7 @@ export class KeeperRunner {
 
     // Only back off when all currently active (non-open) vaults are experiencing failures
     let activeFailures: number | null = null;
-    if (
-      this.vaults.length === 0 ||
-      (!this.enableSettler && !this.enableRecovery && this.enableClaims)
-    ) {
+    if (this.vaults.length === 0 || this.isClaimsOnlyMode()) {
       activeFailures = this.claimsCircuit.consecutiveFailures;
     } else {
       for (const v of this.vaults) {
@@ -274,9 +319,11 @@ export class KeeperRunner {
 
   /**
    * Execute a single deterministic keeper tick across all configured vaults:
-   * 1. `SettleBatchWorker` per active (non-circuit-open) vault
-   * 2. `ClaimDeliveryWorker` across all active vaults
-   * 3. `ExpiryRecoveryWorker` per active vault
+   * 1. `PullOracleNavPublisher` per active vault with `navPublisher` configured
+   * 2. `SettleBatchWorker` per active (non-circuit-open) vault
+   * 3. `ClaimDeliveryWorker` across all active vaults
+   * 4. `ExpiryRecoveryWorker` per active vault
+   * 5. `FeeCollectorWorker` per active vault (skipped on vaults whose `stateUtxo` was spent by `SettleBatchWorker`)
    * Overlapping calls coalesce onto the in-flight tick so direct/loop invocations never race.
    */
   async runOnce(opts: { readonly signal?: AbortSignal } = {}): Promise<KeeperTickResult> {
@@ -320,27 +367,73 @@ export class KeeperRunner {
 
     if (
       (this.vaults.length > 0 && activeVaults.length === 0) ||
-      (this.vaults.length === 0 && claimsOpenAtStart)
+      (this.vaults.length === 0 && claimsOpenAtStart) ||
+      (this.isClaimsOnlyMode() && claimsOpenAtStart)
     ) {
       return {
         timestampMs: now,
         circuitBreakerOpen: true,
+        navPublished: 0,
+        feesCollected: 0,
+        navPublications: [],
         settled: [],
         claims: [],
         recoveries: [],
+        feeCollections: [],
         consecutiveFailures: this.getConsecutiveFailures(),
       };
     }
 
+    const navPublications: VaultKeeperActionResult[] = [];
     const settled: VaultKeeperActionResult[] = [];
     const claims: KeeperActionResult[] = [];
     const recoveries: VaultKeeperActionResult[] = [];
+    const feeCollections: VaultKeeperActionResult[] = [];
+    let navPublished = 0;
+    let feesCollected = 0;
+
     const vaultHadError = new Map<string, boolean>();
     for (const v of activeVaults) {
       vaultHadError.set(v.vaultId.toLowerCase(), false);
     }
 
-    if (this.enableSettler) {
+    // 1. PullOracleNavPublisher (skipped in claimsOnly mode or when vault.navPublisher is absent/disabled)
+    if (this.enableNavPublisher && !this.claimsOnly) {
+      for (const vault of activeVaults) {
+        if (opts.signal?.aborted) break;
+        if (!vault.navPublisher || vault.navPublisher.enabled === false) continue;
+        const vk = vault.vaultId.toLowerCase();
+        try {
+          const res = await this.navPublisher.runVault(vault, {
+            ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+          });
+          navPublications.push({ ...res, vaultId: vault.vaultId });
+          if (res.kind === "submitted") navPublished += 1;
+          else if (res.kind === "error") vaultHadError.set(vk, true);
+        } catch (err) {
+          const msg = formatError(err);
+          vaultHadError.set(vk, true);
+          this.emit({
+            type: "nav_error",
+            vaultId: vault.vaultId,
+            error: msg,
+            timestampMs: this.currentNowMs(),
+          });
+          this.emit({
+            type: "worker_error",
+            worker: "nav-publisher",
+            vaultId: vault.vaultId,
+            error: msg,
+            timestampMs: this.currentNowMs(),
+          });
+          navPublications.push({ kind: "error", itemCount: 0, error: msg, vaultId: vault.vaultId });
+        }
+      }
+    }
+
+    // 2. SettleBatchWorker (tracks vaults whose stateUtxo was spent to avoid FeeCollector contention)
+    const stateUtxoSpentVaultKeys = new Set<string>();
+    if (this.enableSettler && !this.claimsOnly) {
       for (const vault of activeVaults) {
         if (opts.signal?.aborted) break;
         const vk = vault.vaultId.toLowerCase();
@@ -349,7 +442,8 @@ export class KeeperRunner {
             ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
           });
           settled.push({ ...res, vaultId: vault.vaultId });
-          if (res.kind === "error") vaultHadError.set(vk, true);
+          if (res.kind === "submitted") stateUtxoSpentVaultKeys.add(vk);
+          else if (res.kind === "error") vaultHadError.set(vk, true);
         } catch (err) {
           const msg = formatError(err);
           vaultHadError.set(vk, true);
@@ -365,6 +459,7 @@ export class KeeperRunner {
       }
     }
 
+    // 3. ClaimDeliveryWorker
     let claimsRan = false;
     let claimsAllFailed = false;
     const claimEligibleVaultKeys = new Set<string>(
@@ -420,7 +515,8 @@ export class KeeperRunner {
       }
     }
 
-    if (this.enableRecovery) {
+    // 4. ExpiryRecoveryWorker
+    if (this.enableRecovery && !this.claimsOnly) {
       for (const vault of activeVaults) {
         if (opts.signal?.aborted) break;
         const vk = vault.vaultId.toLowerCase();
@@ -447,6 +543,55 @@ export class KeeperRunner {
       }
     }
 
+    // 5. FeeCollectorWorker (skipped in claimsOnly mode or if SettleBatchWorker already spent stateUtxo!)
+    if (this.enableFeeCollector && !this.claimsOnly) {
+      for (const vault of activeVaults) {
+        if (opts.signal?.aborted) break;
+        if (vault.feeCollector?.enabled !== true) continue;
+        const vk = vault.vaultId.toLowerCase();
+        if (stateUtxoSpentVaultKeys.has(vk)) {
+          this.emit({
+            type: "fee_skipped",
+            vaultId: vault.vaultId,
+            reason: "state_utxo_spent_by_settler",
+            timestampMs: this.currentNowMs(),
+          });
+          feeCollections.push({
+            kind: "skipped",
+            itemCount: 0,
+            reason: "state_utxo_spent_by_settler",
+            vaultId: vault.vaultId,
+          });
+          continue;
+        }
+        try {
+          const res = await this.feeCollector.runVault(vault, {
+            ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+          });
+          feeCollections.push({ ...res, vaultId: vault.vaultId });
+          if (res.kind === "submitted") feesCollected += 1;
+          else if (res.kind === "error") vaultHadError.set(vk, true);
+        } catch (err) {
+          const msg = formatError(err);
+          vaultHadError.set(vk, true);
+          this.emit({
+            type: "fee_error",
+            vaultId: vault.vaultId,
+            error: msg,
+            timestampMs: this.currentNowMs(),
+          });
+          this.emit({
+            type: "worker_error",
+            worker: "fee-collector",
+            vaultId: vault.vaultId,
+            error: msg,
+            timestampMs: this.currentNowMs(),
+          });
+          feeCollections.push({ kind: "error", itemCount: 0, error: msg, vaultId: vault.vaultId });
+        }
+      }
+    }
+
     // M6: Compute circuit breaker cooldown deadlines from tick-end `endNow` (not tick-start `now`).
     // Do not penalize circuit state if this tick was intentionally aborted via stop()/signal.
     const endNow = this.currentNowMs();
@@ -454,20 +599,23 @@ export class KeeperRunner {
       return {
         timestampMs: endNow,
         circuitBreakerOpen: this.isCircuitOpen(endNow),
+        navPublished,
+        feesCollected,
+        navPublications,
         settled,
         claims,
         recoveries,
+        feeCollections,
         consecutiveFailures: this.getConsecutiveFailures(),
       };
     }
     let emittedVaultCircuitOpen = false;
+    const claimsOnlyMode = this.isClaimsOnlyMode();
 
     for (const vault of activeVaults) {
       const vk = vault.vaultId.toLowerCase();
       const vc = this.getVaultCircuit(vault.vaultId);
-      const failed =
-        (vaultHadError.get(vk) ?? false) ||
-        (!this.enableSettler && !this.enableRecovery && claimsAllFailed);
+      const failed = (vaultHadError.get(vk) ?? false) || (claimsOnlyMode && claimsAllFailed);
       if (failed) {
         vc.consecutiveFailures += 1;
         if (vc.consecutiveFailures >= this.maxConsecutiveFailures) {
@@ -512,9 +660,13 @@ export class KeeperRunner {
     return {
       timestampMs: endNow,
       circuitBreakerOpen: this.isCircuitOpen(endNow),
+      navPublished,
+      feesCollected,
+      navPublications,
       settled,
       claims,
       recoveries,
+      feeCollections,
       consecutiveFailures: this.getConsecutiveFailures(),
     };
   }

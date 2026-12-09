@@ -1,0 +1,29 @@
+{
+  "name": "@cvs/adapter-liqwid",
+  "version": "0.1.0",
+  "description": "Isolated CVS-3 Liqwid V2 qToken reference adapter (Plutus V3 adapter + valuation validators, v6 registry loader, ManagedVault tx builders)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "contracts/plutus.json"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@cvs/core": "0.1.0",
+    "@cvs/schemas": "0.1.0",
+    "@cvs/tx": "0.1.0"
+  },
+  "devDependencies": {
+    "@cvs/testing": "0.1.0"
+  },
+  "sideEffects": false
+}

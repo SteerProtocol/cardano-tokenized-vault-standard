@@ -1,20 +1,130 @@
-// Types for `@cvs/keeper` — CVS-WIRE-3 async batch settler, claim delivery bot, and expiry/escrow recovery worker.
+// Types for `@cvs/keeper` — CVS-WIRE-3 automated keeper suite:
+// PullOracleNavPublisher, SettleBatchWorker, ClaimDeliveryWorker, ExpiryRecoveryWorker, FeeCollectorWorker, and KeeperRunner.
 // STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
-import type { Address, ConfigDatum, Credential, Hash28, HexString } from "@cvs/core";
-import type { BasisCursor, ExpectedBasis, OutRefString } from "@cvs/client";
+import type { Address, ConfigDatum, Credential, Hash28, HexString, OutputReference } from "@cvs/core";
+import type {
+  BasisCursor,
+  ExpectedBasis,
+  NavBasisKind,
+  OutRefString,
+  PublishNavSnapshotAuth,
+  VaultConfigDto,
+  VaultStateDto,
+} from "@cvs/client";
 import type {
   CardanoNetworkId,
   Cip113TxContext,
   GlobalReferenceScripts,
+  PortfolioNavClaim,
   RoleAuthWitness,
   SlotConfig,
+  Utxo,
 } from "@cvs/tx";
-import type { OutputReference } from "@cvs/core";
 
-export type KeeperWorkerKind = "settler" | "claims" | "recovery" | "runner";
+export type KeeperWorkerKind =
+  | "nav-publisher"
+  | "settler"
+  | "claims"
+  | "recovery"
+  | "fee-collector"
+  | "runner";
+
+export interface ExternalNavPositionInput {
+  readonly slotIndex: number;
+  readonly protocolId: string;
+  readonly positionType: string;
+  readonly assetValue: bigint;
+  readonly debtValue: bigint;
+  readonly metadata?: Record<string, unknown>;
+}
+
+export interface ExternalNavCalculation {
+  readonly grossAssets: bigint;
+  readonly totalLiabilities: bigint;
+  readonly positions?: readonly ExternalNavPositionInput[];
+  readonly dependsOnUtxos?: readonly string[];
+  readonly provenance?: string;
+  readonly asOfSlot?: number;
+  readonly validFromMs?: bigint;
+  readonly validToMs?: bigint;
+}
+
+export type ExternalNavCalculator = (ctx: {
+  readonly vaultId: Hash28;
+  readonly config: VaultConfigDto;
+  readonly state: VaultStateDto;
+  readonly stateUtxo: Utxo;
+  readonly nowMs: bigint;
+}) => Promise<ExternalNavCalculation | null>;
+
+export type ValuationAttestor = (
+  claim: PortfolioNavClaim,
+  ctx: {
+    readonly vaultId: Hash28;
+    readonly mode: NavBasisKind;
+    readonly config: VaultConfigDto;
+  },
+) => Promise<HexString>;
+
+export interface VaultNavPublisherConfig {
+  readonly calculator: ExternalNavCalculator;
+  readonly attestor: ValuationAttestor;
+  readonly auth: PublishNavSnapshotAuth;
+  /** Elapsed TTL ratio in `(0, 1]` at which to proactively republish (default: `0.7`). */
+  readonly refreshThresholdRatio?: number;
+  /** Desired snapshot validity duration in ms (capped to `maxValuationAgeMs`). */
+  readonly ttlMs?: bigint;
+  /** Optional provenance override (default: `"pull_oracle"` / `"epoch_attested"`). */
+  readonly provenance?: string;
+  /** Enable/disable NAV publication for this vault (default: `true` when configured). */
+  readonly enabled?: boolean;
+}
+
+export type FeeCollectionMode = "ClaimUnderlying" | "ClaimFeeShares" | "CheckpointOnly";
+
+export interface VaultFeeCollectorConfig {
+  /** Default `false` for 100% backward compatibility with existing keeper configurations. */
+  readonly enabled?: boolean;
+  /** Preferred fee collection mode (default: `"ClaimUnderlying"`). */
+  readonly mode?: FeeCollectionMode;
+  /** Minimum accrued fee amount required before claiming (default: `1n`). */
+  readonly minFeeCollectAmount?: bigint;
+  /** Periodic `CheckpointNAV(None)` interval in ms for authorized ManagedVault checkpoints. */
+  readonly checkpointIntervalMs?: bigint;
+  /** Allow permissionless `CheckpointNAV(None)` safety downgrades on CB breach / Insolvency (default: `true`). */
+  readonly allowPermissionlessSafetyDowngrade?: boolean;
+  /** Optional per-vault maximum transaction fee cap in lovelace. */
+  readonly maxKeeperFeeLovelace?: bigint;
+  /** Optional minimum ADA lovelace attached to newly created fee outputs. */
+  readonly feeOutputLovelace?: bigint;
+}
 
 export type KeeperTelemetryEvent =
+  | {
+      readonly type: "nav_published";
+      readonly vaultId: Hash28;
+      readonly mode: NavBasisKind;
+      readonly basisKey: string;
+      readonly snapshotId: number;
+      readonly deduplicated: boolean;
+      readonly grossAssets: bigint;
+      readonly totalLiabilities: bigint;
+      readonly netEquity: bigint;
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "nav_skipped";
+      readonly vaultId: Hash28;
+      readonly reason: string;
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "nav_error";
+      readonly vaultId: Hash28;
+      readonly error: string;
+      readonly timestampMs: bigint;
+    }
   | {
       readonly type: "batch_settled";
       readonly vaultId: Hash28;
@@ -59,6 +169,35 @@ export type KeeperTelemetryEvent =
       readonly escrowRefs: readonly OutRefString[];
       readonly txHash: HexString;
       readonly itemCount: number;
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "fee_collected";
+      readonly vaultId: Hash28;
+      readonly txHash: HexString;
+      readonly mode: FeeCollectionMode;
+      readonly amount: bigint;
+      readonly feeShares?: bigint;
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "safety_checkpoint";
+      readonly vaultId: Hash28;
+      readonly txHash: HexString;
+      readonly reason: "insolvency" | "circuit_breaker";
+      readonly targetHealth: "Impaired" | "Insolvent" | "Closing";
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "fee_skipped";
+      readonly vaultId: Hash28;
+      readonly reason: string;
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "fee_error";
+      readonly vaultId: Hash28;
+      readonly error: string;
       readonly timestampMs: bigint;
     }
   | {
@@ -114,6 +253,8 @@ export interface VaultKeeperConfig {
   readonly nowMs?: () => bigint;
   readonly valuationRefScript?: OutputReference;
   readonly valuationOracleRefs?: readonly OutputReference[];
+  readonly navPublisher?: VaultNavPublisherConfig;
+  readonly feeCollector?: VaultFeeCollectorConfig;
 }
 
 export interface KeeperActionResult {
@@ -131,8 +272,12 @@ export interface VaultKeeperActionResult extends KeeperActionResult {
 export interface KeeperTickResult {
   readonly timestampMs: bigint;
   readonly circuitBreakerOpen: boolean;
+  readonly navPublished: number;
+  readonly feesCollected: number;
+  readonly navPublications: readonly VaultKeeperActionResult[];
   readonly settled: readonly VaultKeeperActionResult[];
   readonly claims: readonly KeeperActionResult[];
   readonly recoveries: readonly VaultKeeperActionResult[];
+  readonly feeCollections: readonly VaultKeeperActionResult[];
   readonly consecutiveFailures: number;
 }

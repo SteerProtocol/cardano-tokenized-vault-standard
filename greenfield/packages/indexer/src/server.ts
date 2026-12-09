@@ -1,20 +1,29 @@
-// Framework-agnostic OpenAPI v1 HTTP Router, In-Process `fetch` Handler, and Native `node:http` Server
-// for `@cvs/indexer` (CVS-ECOSYSTEM §6.3).
+// Thin facade over the modular Hono + `@hono/node-server` + Zod HTTP layer
+// preserving `createIndexerRouter`, `createFetchHandler`, and `createNodeHttpServer`
+// exports 1-to-1 for `@cvs/indexer` (CVS-ECOSYSTEM §6.3).
 
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type {
-  ListClaimsParams,
-  ListRequestsParams,
-  ListVaultsParams,
-  VaultReadRequest,
-} from "@cvs/client";
+import type { Server } from "node:http";
+import { createAdaptorServer } from "@hono/node-server";
+import type { Hono } from "hono";
 import type { CvsBlockIngestor } from "./ingestor.ts";
 import {
   CvsReadEngine,
   ReadEngineHttpError,
-  type HttpEngineResult,
   type ReadEngineOptions,
 } from "./read-engine.ts";
+import {
+  MAX_BODY_BYTES,
+  buildJsonHeaders,
+  createIndexerApp,
+  makeJsonWebResponse,
+  normalizeAndValidateUrl,
+  readStreamWithByteCap,
+  type IndexerAppOptions,
+} from "./http/app.ts";
+import type { InternalNavAuthConfig } from "./http/auth.ts";
+import type { NavCommitteeConfig } from "./http/routes/internal.ts";
+
+export type { InternalNavAuthConfig, NavCommitteeConfig };
 
 // ----------------------------------------------------------------------------
 // Framework-Agnostic Request / Response Types
@@ -25,7 +34,7 @@ export interface IndexerHttpRequest {
   /** Path with optional query string (e.g. `"/v1/vaults?status=active"`) or full URL. */
   readonly url: string;
   readonly headers?: Readonly<Record<string, string | undefined>>;
-  /** Parsed JSON object OR raw JSON string. */
+  /** Parsed JSON object, raw JSON string, or raw bytes. */
   readonly body?: unknown;
 }
 
@@ -38,123 +47,60 @@ export interface IndexerHttpResponse {
 export interface IndexerRouter {
   readonly engine: CvsReadEngine;
   readonly corsOrigin?: string;
+  readonly app?: Hono;
+  readonly fetch?: (request: Request) => Promise<Response>;
   handleRequest(req: IndexerHttpRequest): Promise<IndexerHttpResponse>;
 }
 
-export interface IndexerRouterOptions extends ReadEngineOptions {
-  /** Optional CORS `Access-Control-Allow-Origin` header value. */
-  readonly corsOrigin?: string;
-}
+export interface IndexerRouterOptions extends ReadEngineOptions, IndexerAppOptions {}
 
-const MAX_BODY_BYTES = 1_048_576; // 1 MiB safety cap
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder();
-
-function jsonResponse(
-  status: number,
-  body: unknown,
-  corsOrigin?: string,
-  extraHeaders?: Readonly<Record<string, string>>,
-): IndexerHttpResponse {
-  const headers: Record<string, string> = {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-    ...extraHeaders,
-  };
-  if (corsOrigin !== undefined) {
-    headers["access-control-allow-origin"] = corsOrigin;
-  }
-  return { status, headers, body };
-}
-
-function methodNotAllowedResponse(
-  allowed: readonly string[],
-  corsOrigin?: string,
-): IndexerHttpResponse {
-  return jsonResponse(
-    405,
-    {
-      error: "METHOD_NOT_ALLOWED",
-      message: `Method not allowed; expected ${allowed.join(", ")}`,
-      allowed,
-    },
-    corsOrigin,
-    { allow: allowed.join(", ") },
-  );
-}
-
-function parseOptionalIntParam(raw: string | null, name: string): number | undefined {
-  if (raw === null) return undefined;
-  if (!/^[0-9]+$/.test(raw)) {
-    throw new ReadEngineHttpError(400, "INVALID_QUERY_PARAM", `Invalid integer query param ${name}: ${raw}`);
-  }
-  const n = Number(raw);
-  if (!Number.isSafeInteger(n)) {
-    throw new ReadEngineHttpError(400, "INVALID_QUERY_PARAM", `Query param ${name} out of safe integer range`);
-  }
-  return n;
-}
-
-function parseJsonBody(raw: unknown): Record<string, unknown> {
-  if (raw === undefined || raw === null || raw === "") {
-    return {};
-  }
-  if (typeof raw === "string") {
-    if (utf8Encoder.encode(raw).byteLength > MAX_BODY_BYTES) {
-      throw new ReadEngineHttpError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB");
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new ReadEngineHttpError(400, "INVALID_JSON", "Request body is not valid JSON");
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new ReadEngineHttpError(400, "INVALID_JSON", "Request body must be a JSON object");
-    }
-    return parsed as Record<string, unknown>;
-  }
-  if (typeof raw === "object" && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
-  }
-  throw new ReadEngineHttpError(400, "INVALID_JSON", "Request body must be a JSON object");
-}
-
-function parseUrlParts(rawUrl: string): { readonly pathname: string; readonly searchParams: URLSearchParams } {
-  if (typeof rawUrl !== "string") {
-    throw new ReadEngineHttpError(400, "INVALID_URL", "Request URL must be a string");
-  }
-  try {
-    const full = rawUrl.startsWith("http://") || rawUrl.startsWith("https://")
-      ? new URL(rawUrl)
-      : new URL(rawUrl.startsWith("/") ? `http://indexer.local${rawUrl}` : `http://indexer.local/${rawUrl}`);
-    return {
-      pathname: full.pathname.replace(/\/+$/, "") || "/",
-      searchParams: full.searchParams,
-    };
-  } catch {
-    throw new ReadEngineHttpError(400, "INVALID_URL", `Malformed request URL: ${rawUrl}`);
-  }
-}
-
-function decodePathSegment(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    throw new ReadEngineHttpError(
-      400,
-      "INVALID_URL_ENCODING",
-      `Malformed percent-encoding in URL path segment: ${raw}`,
-    );
-  }
-}
 
 function isReadEngine(x: CvsReadEngine | CvsBlockIngestor): x is CvsReadEngine {
   return x instanceof CvsReadEngine;
 }
 
+function serializeDirectBody(raw: unknown): Uint8Array | undefined {
+  if (raw === undefined || raw === null || raw === "") {
+    return undefined;
+  }
+  if (typeof raw === "string") {
+    if (raw.length > MAX_BODY_BYTES) {
+      throw new ReadEngineHttpError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB");
+    }
+    const encoded = utf8Encoder.encode(raw);
+    if (encoded.byteLength > MAX_BODY_BYTES) {
+      throw new ReadEngineHttpError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB");
+    }
+    return encoded;
+  }
+  if (raw instanceof Uint8Array) {
+    if (raw.byteLength > MAX_BODY_BYTES) {
+      throw new ReadEngineHttpError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB");
+    }
+    return raw;
+  }
+  if (raw instanceof ArrayBuffer) {
+    if (raw.byteLength > MAX_BODY_BYTES) {
+      throw new ReadEngineHttpError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB");
+    }
+    return new Uint8Array(raw);
+  }
+  const encoded = utf8Encoder.encode(JSON.stringify(raw));
+  if (encoded.byteLength > MAX_BODY_BYTES) {
+    throw new ReadEngineHttpError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB");
+  }
+  return encoded;
+}
+
+function toArrayBufferCopy(bytes: Uint8Array): ArrayBuffer {
+  const ab = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(ab).set(bytes);
+  return ab;
+}
+
 // ----------------------------------------------------------------------------
-// Router Factory (ALL 10 Normative OpenAPI v1 Endpoints)
+// Router Factory (All 11 Normative OpenAPI v1 Endpoints via Hono)
 // ----------------------------------------------------------------------------
 
 export function createIndexerRouter(
@@ -163,182 +109,64 @@ export function createIndexerRouter(
 ): IndexerRouter {
   const engine = isReadEngine(indexer) ? indexer : new CvsReadEngine(indexer, opts);
   const corsOrigin = opts.corsOrigin;
+  const honoApp = createIndexerApp(engine, opts);
 
   async function handleRequest(req: IndexerHttpRequest): Promise<IndexerHttpResponse> {
     try {
       const method = req.method.toUpperCase();
-      const { pathname, searchParams } = parseUrlParts(req.url);
+      const { normalizedUrl } = normalizeAndValidateUrl(req.url);
+      const bodyBytes = serializeDirectBody(req.body);
 
-      if (method === "OPTIONS" && corsOrigin !== undefined) {
-        return {
-          status: 204,
-          headers: {
-            "access-control-allow-origin": corsOrigin,
-            "access-control-allow-methods": "GET, POST, OPTIONS",
-            "access-control-allow-headers": "content-type, accept, authorization",
-          },
-          body: null,
-        };
-      }
-
-      let result: HttpEngineResult | null = null;
-
-      // 1. GET /v1/health/live
-      if (pathname === "/v1/health/live") {
-        if (method !== "GET") {
-          return methodNotAllowedResponse(["GET"], corsOrigin);
-        }
-        result = engine.healthLive();
-      }
-
-      // 2. GET /v1/health/ready
-      else if (pathname === "/v1/health/ready") {
-        if (method !== "GET") {
-          return methodNotAllowedResponse(["GET"], corsOrigin);
-        }
-        result = engine.healthReady();
-      }
-
-      // 3. GET /v1/status
-      else if (pathname === "/v1/status") {
-        if (method !== "GET") {
-          return methodNotAllowedResponse(["GET"], corsOrigin);
-        }
-        result = engine.getStatus();
-      }
-
-      // 4. GET /v1/vaults
-      else if (pathname === "/v1/vaults") {
-        if (method !== "GET") {
-          return methodNotAllowedResponse(["GET"], corsOrigin);
-        }
-        const params: ListVaultsParams = {
-          ...(searchParams.has("factory") ? { factory: searchParams.get("factory")! } : {}),
-          ...(searchParams.has("underlying") ? { underlying: searchParams.get("underlying")! } : {}),
-          ...(searchParams.has("profile")
-            ? { profile: searchParams.get("profile") as ListVaultsParams["profile"] }
-            : {}),
-          ...(searchParams.has("status")
-            ? { status: searchParams.get("status") as ListVaultsParams["status"] }
-            : {}),
-          ...(searchParams.has("health")
-            ? { health: searchParams.get("health") as ListVaultsParams["health"] }
-            : {}),
-          ...(searchParams.has("modes") ? { modes: searchParams.get("modes")! } : {}),
-          ...(searchParams.has("cursor") ? { cursor: searchParams.get("cursor")! } : {}),
-          ...(searchParams.has("limit")
-            ? { limit: parseOptionalIntParam(searchParams.get("limit"), "limit") }
-            : {}),
-        };
-        result = engine.listVaults(params);
-      }
-
-      // 10. GET /v1/discover?share={policy}.{assetName}
-      else if (pathname === "/v1/discover") {
-        if (method !== "GET") {
-          return methodNotAllowedResponse(["GET"], corsOrigin);
-        }
-        result = engine.discoverByShare(searchParams.get("share"));
-      }
-
-      // Vault-scoped routes: /v1/vaults/{vaultId}[/read|/requests|/claims|/nav]
-      else if (pathname.startsWith("/v1/vaults/")) {
-        const rest = pathname.slice("/v1/vaults/".length);
-        const parts = rest.split("/");
-        const vaultId = decodePathSegment(parts[0] ?? "");
-
-        if (parts.length === 1) {
-          // 5. GET /v1/vaults/{vaultId}
-          if (method !== "GET") {
-            return methodNotAllowedResponse(["GET"], corsOrigin);
+      const headers = new Headers();
+      if (req.headers) {
+        for (const [k, v] of Object.entries(req.headers)) {
+          if (v !== undefined) {
+            headers.set(k, v);
           }
-          result = engine.getVault(vaultId);
-        } else if (parts.length === 2 && parts[1] === "read") {
-          // 6. POST /v1/vaults/{vaultId}/read
-          if (method !== "POST") {
-            return methodNotAllowedResponse(["POST"], corsOrigin);
-          }
-          const bodyObj = parseJsonBody(req.body) as VaultReadRequest;
-          result = engine.readVault(vaultId, bodyObj);
-        } else if (parts.length === 2 && parts[1] === "requests") {
-          // 7. GET /v1/vaults/{vaultId}/requests
-          if (method !== "GET") {
-            return methodNotAllowedResponse(["GET"], corsOrigin);
-          }
-          const params: ListRequestsParams = {
-            ...(searchParams.has("status")
-              ? { status: searchParams.get("status") as ListRequestsParams["status"] }
-              : {}),
-            ...(searchParams.has("controller")
-              ? { controller: searchParams.get("controller")! }
-              : {}),
-            ...(searchParams.has("receiver") ? { receiver: searchParams.get("receiver")! } : {}),
-            ...(searchParams.has("epochId") ? { epochId: searchParams.get("epochId")! } : {}),
-            ...(searchParams.has("kind")
-              ? { kind: searchParams.get("kind") as ListRequestsParams["kind"] }
-              : {}),
-            ...(searchParams.has("deliveryMode")
-              ? {
-                  deliveryMode: searchParams.get("deliveryMode") as ListRequestsParams["deliveryMode"],
-                }
-              : {}),
-            ...(searchParams.has("cursor") ? { cursor: searchParams.get("cursor")! } : {}),
-            ...(searchParams.has("limit")
-              ? { limit: parseOptionalIntParam(searchParams.get("limit"), "limit") }
-              : {}),
-          };
-          result = engine.listRequests(vaultId, params);
-        } else if (parts.length === 2 && parts[1] === "claims") {
-          // 8. GET /v1/vaults/{vaultId}/claims
-          if (method !== "GET") {
-            return methodNotAllowedResponse(["GET"], corsOrigin);
-          }
-          const params: ListClaimsParams = {
-            ...(searchParams.has("status")
-              ? { status: searchParams.get("status") as ListClaimsParams["status"] }
-              : {}),
-            ...(searchParams.has("receiver") ? { receiver: searchParams.get("receiver")! } : {}),
-            ...(searchParams.has("requestRef")
-              ? { requestRef: searchParams.get("requestRef")! }
-              : {}),
-            ...(searchParams.has("cursor") ? { cursor: searchParams.get("cursor")! } : {}),
-            ...(searchParams.has("limit")
-              ? { limit: parseOptionalIntParam(searchParams.get("limit"), "limit") }
-              : {}),
-          };
-          result = engine.listClaims(vaultId, params);
-        } else if (parts.length === 2 && parts[1] === "nav") {
-          // 9. GET /v1/vaults/{vaultId}/nav
-          if (method !== "GET") {
-            return methodNotAllowedResponse(["GET"], corsOrigin);
-          }
-          result = engine.getNav(vaultId);
         }
       }
 
-      if (result === null) {
-        return jsonResponse(
-          404,
-          { error: "NOT_FOUND", message: `Route not found: ${pathname}`, details: { path: pathname } },
-          corsOrigin,
-        );
+      const init: RequestInit = {
+        method,
+        headers,
+        ...(bodyBytes !== undefined && method !== "GET" && method !== "HEAD"
+          ? { body: toArrayBufferCopy(bodyBytes) }
+          : {}),
+      };
+
+      const res = await honoApp.fetch(new Request(normalizedUrl, init));
+      const resHeaders: Record<string, string> = {};
+      res.headers.forEach((v, k) => {
+        resHeaders[k.toLowerCase()] = v;
+      });
+
+      if (res.status === 204) {
+        return { status: 204, headers: resHeaders, body: null };
       }
-      return jsonResponse(result.status, result.body, corsOrigin);
+      const text = await res.text();
+      const parsedBody = text.length > 0 ? (JSON.parse(text) as unknown) : null;
+      return { status: res.status, headers: resHeaders, body: parsedBody };
     } catch (err) {
       if (err instanceof ReadEngineHttpError) {
-        return jsonResponse(err.status, { error: err.code, message: err.message }, corsOrigin);
+        return {
+          status: err.status,
+          headers: buildJsonHeaders(corsOrigin),
+          body: { error: err.code, message: err.message },
+        };
       }
-      return jsonResponse(
-        500,
-        { error: "INTERNAL_ERROR", message: "Internal server error" },
-        corsOrigin,
-      );
+      return {
+        status: 500,
+        headers: buildJsonHeaders(corsOrigin),
+        body: { error: "INTERNAL_ERROR", message: "Internal server error" },
+      };
     }
   }
 
   return {
     engine,
     ...(corsOrigin !== undefined ? { corsOrigin } : {}),
+    app: honoApp.app,
+    fetch: honoApp.fetch,
     handleRequest,
   };
 }
@@ -348,47 +176,11 @@ export function createIndexerRouter(
 // ----------------------------------------------------------------------------
 
 function makePayloadTooLargeFetchResponse(corsOrigin?: string): Response {
-  const out = jsonResponse(
+  return makeJsonWebResponse(
     413,
     { error: "PAYLOAD_TOO_LARGE", message: "Request body exceeds 1 MiB" },
     corsOrigin,
   );
-  return new Response(JSON.stringify(out.body), {
-    status: out.status,
-    headers: out.headers,
-  });
-}
-
-async function readStreamWithByteCap(
-  stream: ReadableStream<Uint8Array>,
-): Promise<Uint8Array | null> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value !== undefined) {
-        totalBytes += value.byteLength;
-        if (totalBytes > MAX_BODY_BYTES) {
-          chunks.length = 0;
-          await reader.cancel().catch(() => undefined);
-          return null;
-        }
-        chunks.push(value);
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const combined = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return combined;
 }
 
 export function createFetchHandler(router: IndexerRouter): typeof fetch {
@@ -413,55 +205,81 @@ export function createFetchHandler(router: IndexerRouter): typeof fetch {
       headers[k.toLowerCase()] = v;
     });
 
-    let bodyText: string | undefined;
+    let bodyBytes: Uint8Array | undefined;
     if (init?.body !== undefined && init.body !== null) {
       const rawBody = init.body;
       if (typeof rawBody === "string") {
-        if (utf8Encoder.encode(rawBody).byteLength > MAX_BODY_BYTES) {
+        if (rawBody.length > MAX_BODY_BYTES) {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
-        bodyText = rawBody;
+        const encoded = utf8Encoder.encode(rawBody);
+        if (encoded.byteLength > MAX_BODY_BYTES) {
+          return makePayloadTooLargeFetchResponse(router.corsOrigin);
+        }
+        if (encoded.byteLength > 0) {
+          bodyBytes = encoded;
+        }
       } else if (rawBody instanceof ArrayBuffer) {
         if (rawBody.byteLength > MAX_BODY_BYTES) {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
-        bodyText = utf8Decoder.decode(new Uint8Array(rawBody));
+        if (rawBody.byteLength > 0) {
+          bodyBytes = new Uint8Array(rawBody.slice(0));
+        }
       } else if (ArrayBuffer.isView(rawBody)) {
         if (rawBody.byteLength > MAX_BODY_BYTES) {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
-        bodyText = utf8Decoder.decode(
-          new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength),
-        );
+        if (rawBody.byteLength > 0) {
+          bodyBytes = new Uint8Array(
+            rawBody.buffer,
+            rawBody.byteOffset,
+            rawBody.byteLength,
+          ).slice();
+        }
       } else if (typeof Blob !== "undefined" && rawBody instanceof Blob) {
         if (rawBody.size > MAX_BODY_BYTES) {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
-        const t = await rawBody.text();
-        if (utf8Encoder.encode(t).byteLength > MAX_BODY_BYTES) {
+        const buf = await rawBody.arrayBuffer();
+        if (buf.byteLength > MAX_BODY_BYTES) {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
-        bodyText = t;
+        if (buf.byteLength > 0) {
+          bodyBytes = new Uint8Array(buf);
+        }
       } else if (rawBody instanceof URLSearchParams) {
         const s = rawBody.toString();
-        if (utf8Encoder.encode(s).byteLength > MAX_BODY_BYTES) {
+        if (s.length > MAX_BODY_BYTES) {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
-        bodyText = s;
+        const encoded = utf8Encoder.encode(s);
+        if (encoded.byteLength > MAX_BODY_BYTES) {
+          return makePayloadTooLargeFetchResponse(router.corsOrigin);
+        }
+        if (encoded.byteLength > 0) {
+          bodyBytes = encoded;
+        }
       } else if (typeof ReadableStream !== "undefined" && rawBody instanceof ReadableStream) {
         const bytes = await readStreamWithByteCap(rawBody as ReadableStream<Uint8Array>);
         if (bytes === null) {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
         if (bytes.byteLength > 0) {
-          bodyText = utf8Decoder.decode(bytes);
+          bodyBytes = bytes;
         }
       } else {
         const s = String(rawBody);
-        if (utf8Encoder.encode(s).byteLength > MAX_BODY_BYTES) {
+        if (s.length > MAX_BODY_BYTES) {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
-        bodyText = s;
+        const encoded = utf8Encoder.encode(s);
+        if (encoded.byteLength > MAX_BODY_BYTES) {
+          return makePayloadTooLargeFetchResponse(router.corsOrigin);
+        }
+        if (encoded.byteLength > 0) {
+          bodyBytes = encoded;
+        }
       }
     } else if (input instanceof Request && upperMethod !== "GET" && upperMethod !== "HEAD") {
       if (input.body !== null) {
@@ -470,7 +288,7 @@ export function createFetchHandler(router: IndexerRouter): typeof fetch {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
         if (bytes.byteLength > 0) {
-          bodyText = utf8Decoder.decode(bytes);
+          bodyBytes = bytes;
         }
       } else {
         const buf = await input.arrayBuffer();
@@ -478,7 +296,7 @@ export function createFetchHandler(router: IndexerRouter): typeof fetch {
           return makePayloadTooLargeFetchResponse(router.corsOrigin);
         }
         if (buf.byteLength > 0) {
-          bodyText = utf8Decoder.decode(new Uint8Array(buf));
+          bodyBytes = new Uint8Array(buf);
         }
       }
     }
@@ -487,7 +305,7 @@ export function createFetchHandler(router: IndexerRouter): typeof fetch {
       method: upperMethod,
       url,
       headers,
-      body: bodyText,
+      body: bodyBytes,
     });
 
     const payload = res.body === null ? null : JSON.stringify(res.body);
@@ -499,131 +317,12 @@ export function createFetchHandler(router: IndexerRouter): typeof fetch {
 }
 
 // ----------------------------------------------------------------------------
-// Native `node:http` Production Server
+// Production `node:http` Server via `@hono/node-server`
 // ----------------------------------------------------------------------------
 
-function readNodeRequestBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let overflowed = false;
-
-    const finishResolve = (value: string): void => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    const finishReject = (err: Error): void => {
-      if (settled) return;
-      settled = true;
-      reject(err);
-    };
-
-    const clHeader = req.headers["content-length"];
-    const clRaw = Array.isArray(clHeader) ? clHeader[0] : clHeader;
-    if (clRaw !== undefined) {
-      const clNum = Number(clRaw.trim());
-      if (Number.isFinite(clNum) && clNum > MAX_BODY_BYTES) {
-        overflowed = true;
-        req.pause();
-        finishReject(
-          new ReadEngineHttpError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB"),
-        );
-        return;
-      }
-    }
-
-    const chunks: Buffer[] = [];
-    let total = 0;
-
-    req.on("data", (chunk: Buffer | string) => {
-      if (overflowed || settled) return;
-      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-      total += buf.length;
-      if (total > MAX_BODY_BYTES) {
-        overflowed = true;
-        chunks.length = 0;
-        req.pause();
-        finishReject(
-          new ReadEngineHttpError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB"),
-        );
-        return;
-      }
-      chunks.push(buf);
-    });
-
-    req.on("end", () => {
-      if (overflowed || settled) return;
-      finishResolve(Buffer.concat(chunks).toString("utf8"));
-    });
-
-    req.on("aborted", () => {
-      finishReject(new ReadEngineHttpError(400, "REQUEST_ABORTED", "Request stream aborted"));
-    });
-
-    req.on("close", () => {
-      if (!settled && !req.complete) {
-        finishReject(
-          new ReadEngineHttpError(400, "REQUEST_ABORTED", "Request stream closed prematurely"),
-        );
-      }
-    });
-
-    req.on("error", (err: Error) => {
-      finishReject(err);
-    });
-  });
-}
-
 export function createNodeHttpServer(router: IndexerRouter): Server {
-  const corsOrigin = router.corsOrigin;
-  return createServer((req: IncomingMessage, res: ServerResponse) => {
-    void (async () => {
-      try {
-        const method = req.method ?? "GET";
-        const upperMethod = method.toUpperCase();
-        const url = req.url ?? "/";
-        const headers: Record<string, string | undefined> = {};
-        for (const [k, v] of Object.entries(req.headers)) {
-          headers[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : v;
-        }
-        const body =
-          upperMethod === "POST" || upperMethod === "PUT" || upperMethod === "PATCH"
-            ? await readNodeRequestBody(req)
-            : undefined;
-
-        const out = await router.handleRequest({ method: upperMethod, url, headers, body });
-        if (!res.headersSent) {
-          res.writeHead(out.status, out.headers);
-        }
-        if (!res.writableEnded) {
-          if (out.body === null) {
-            res.end();
-          } else {
-            res.end(JSON.stringify(out.body));
-          }
-        }
-      } catch (err) {
-        const isHttpErr = err instanceof ReadEngineHttpError;
-        const status = isHttpErr ? err.status : 500;
-        const code = isHttpErr ? err.code : "INTERNAL_ERROR";
-        const message = isHttpErr ? err.message : "Internal server error";
-        const errHeaders: Record<string, string> = {
-          "content-type": "application/json; charset=utf-8",
-          "cache-control": "no-store",
-        };
-        if (corsOrigin !== undefined) {
-          errHeaders["access-control-allow-origin"] = corsOrigin;
-        }
-        if (status === 413) {
-          errHeaders["connection"] = "close";
-        }
-        if (!res.headersSent) {
-          res.writeHead(status, errHeaders);
-        }
-        if (!res.writableEnded) {
-          res.end(JSON.stringify({ error: code, message }));
-        }
-      }
-    })();
-  });
+  const fetchFn = router.fetch ?? createFetchHandler(router);
+  return createAdaptorServer({
+    fetch: (request: Request) => fetchFn(request),
+  }) as Server;
 }

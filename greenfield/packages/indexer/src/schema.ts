@@ -1,4 +1,4 @@
-// CVS-WIRE-3 Normalized Relational Schema (14 normative tables, CVS-ECOSYSTEM §6.2)
+// CVS-WIRE-3 Normalized Relational Schema (16 normative tables, CVS-ECOSYSTEM §6.2 + O2 nav_snapshot_deps & spent_nav_dep_utxos)
 // and canonical address / credential / RoleAuth helpers.
 
 import {
@@ -36,6 +36,8 @@ export type RollbackTableName =
   | "cip113_custody_utxos"
   | "position_slots"
   | "nav_snapshots"
+  | "nav_snapshot_deps"
+  | "spent_nav_dep_utxos"
   | "metadata_cip68";
 
 export const TABLE_PRIMARY_KEYS: Readonly<Record<RollbackTableName, readonly string[]>> = {
@@ -50,6 +52,8 @@ export const TABLE_PRIMARY_KEYS: Readonly<Record<RollbackTableName, readonly str
   cip113_custody_utxos: ["utxo_ref"],
   position_slots: ["vault_id", "slot_id"],
   nav_snapshots: ["id"],
+  nav_snapshot_deps: ["snapshot_id", "utxo_ref"],
+  spent_nav_dep_utxos: ["utxo_ref"],
   metadata_cip68: ["vault_id"],
 };
 
@@ -67,11 +71,13 @@ export const ALL_SCHEMA_TABLE_NAMES = [
   "cip113_custody_utxos",
   "position_slots",
   "nav_snapshots",
+  "nav_snapshot_deps",
+  "spent_nav_dep_utxos",
   "metadata_cip68",
 ] as const;
 
 // ----------------------------------------------------------------------------
-// Normative 14-Table SQLite DDL (CVS-ECOSYSTEM §6.2)
+// Normative 16-Table SQLite DDL (CVS-ECOSYSTEM §6.2 + O2 nav_snapshot_deps & spent_nav_dep_utxos)
 // All 128-bit quantities are stored strictly as canonical base-10 TEXT strings.
 // ----------------------------------------------------------------------------
 
@@ -309,6 +315,7 @@ CREATE TABLE IF NOT EXISTS nav_snapshots (
   provenance TEXT NOT NULL CHECK (provenance IN ('direct', 'onchain_valuation', 'pull_oracle', 'epoch_attested')),
   positions_json TEXT,
   envelope_cbor TEXT,
+  invalidated_slot INTEGER,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_nav_snapshots_vault_nonce ON nav_snapshots(vault_id, strategy_nonce, id);
@@ -331,6 +338,21 @@ CREATE TABLE IF NOT EXISTS metadata_cip68 (
   cip25_fallback_json TEXT,
   updated_slot INTEGER NOT NULL
 );
+
+-- 15. nav_snapshot_deps
+CREATE TABLE IF NOT EXISTS nav_snapshot_deps (
+  snapshot_id INTEGER NOT NULL,
+  utxo_ref TEXT NOT NULL,
+  PRIMARY KEY (snapshot_id, utxo_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_nav_snapshot_deps_utxo ON nav_snapshot_deps(utxo_ref);
+
+-- 16. spent_nav_dep_utxos
+CREATE TABLE IF NOT EXISTS spent_nav_dep_utxos (
+  utxo_ref TEXT PRIMARY KEY,
+  spent_slot INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_spent_nav_dep_utxos_slot ON spent_nav_dep_utxos(spent_slot);
 `;
 
 // ----------------------------------------------------------------------------
@@ -534,7 +556,18 @@ export interface NavSnapshotRow {
   readonly provenance: "direct" | "onchain_valuation" | "pull_oracle" | "epoch_attested";
   readonly positions_json: string | null;
   readonly envelope_cbor: HexString | null;
+  readonly invalidated_slot: number | null;
   readonly created_at: string;
+}
+
+export interface NavSnapshotDepRow {
+  readonly snapshot_id: number;
+  readonly utxo_ref: string;
+}
+
+export interface SpentNavDepUtxoRow {
+  readonly utxo_ref: string;
+  readonly spent_slot: number;
 }
 
 export interface MetadataCip68Row {

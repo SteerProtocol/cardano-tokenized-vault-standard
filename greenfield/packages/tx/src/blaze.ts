@@ -24,6 +24,7 @@ import {
   type PlannedCertificate,
   type PlannedOutput,
   type ProtocolParameters,
+  type ReferenceScriptVersion,
   type SignedTx,
   type TxAdapter,
   type TxPlan,
@@ -168,7 +169,10 @@ export interface BlazeCoreBridge {
   credentialFromCvs?(cred: Credential): unknown;
   poolIdFromHex?(poolId: Hash28): unknown;
   drepFromString?(drep: string): unknown;
+  plutusV1ScriptFromHex?(cborHex: HexString): unknown;
+  plutusV2ScriptFromHex?(cborHex: HexString): unknown;
   plutusV3ScriptFromHex?(cborHex: HexString): unknown;
+  scriptFromHex?(cborHex: HexString, version: ReferenceScriptVersion): unknown;
   makeCertificate?(cert: PlannedCertificate): unknown;
   makeMetadata?(aux: Readonly<Record<number, unknown>>): unknown;
 }
@@ -208,8 +212,16 @@ export interface BlazeCoreModuleLike {
   readonly Credential?: {
     fromCore(core: { readonly hash: Hash28; readonly type: 0 | 1 }): unknown;
   };
+  readonly NativeScript?: {
+    fromCbor(cborHex: HexString): unknown;
+  };
+  readonly PlutusV1Script?: new (cborHex: HexString) => unknown;
+  readonly PlutusV2Script?: new (cborHex: HexString) => unknown;
   readonly PlutusV3Script?: new (cborHex: HexString) => unknown;
   readonly Script?: {
+    newNativeScript?(script: unknown): unknown;
+    newPlutusV1Script?(script: unknown): unknown;
+    newPlutusV2Script?(script: unknown): unknown;
     newPlutusV3Script(script: unknown): unknown;
   };
   readonly Metadata?: {
@@ -234,7 +246,7 @@ interface BlazeUnspentOutputLike {
     datum?(): {
       asInlineData?(): { toCbor(): HexString } | undefined;
     } | undefined;
-    scriptRef?(): { hash(): HexString } | undefined;
+    scriptRef?(): { hash(): HexString; language?(): number } | undefined;
   };
 }
 
@@ -319,6 +331,45 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
   const makeTxInput = (ref: OutputReference): unknown =>
     new Core.TransactionInput(Core.TransactionId(ref.transactionId), BigInt(ref.outputIndex));
 
+  function assertRefScriptVersion(
+    version: number,
+    context: string,
+  ): asserts version is ReferenceScriptVersion {
+    if (version !== 0 && version !== 1 && version !== 2 && version !== 3) {
+      throw new Error(
+        `${context}: unsupported referenceScriptVersion ${String(version)} (expected 0, 1, 2, or 3)`,
+      );
+    }
+  }
+
+  const plutusV1ScriptFromHex = (cborHex: HexString): unknown => {
+    if (!Core.PlutusV1Script) {
+      throw new Error("Blaze Core.PlutusV1Script is unavailable in provided Core module");
+    }
+    const scriptObj = new Core.PlutusV1Script(cborHex);
+    if (Core.Script) {
+      if (!Core.Script.newPlutusV1Script) {
+        throw new Error("Blaze Core.Script.newPlutusV1Script is unavailable in provided Core module");
+      }
+      return Core.Script.newPlutusV1Script(scriptObj);
+    }
+    return scriptObj;
+  };
+
+  const plutusV2ScriptFromHex = (cborHex: HexString): unknown => {
+    if (!Core.PlutusV2Script) {
+      throw new Error("Blaze Core.PlutusV2Script is unavailable in provided Core module");
+    }
+    const scriptObj = new Core.PlutusV2Script(cborHex);
+    if (Core.Script) {
+      if (!Core.Script.newPlutusV2Script) {
+        throw new Error("Blaze Core.Script.newPlutusV2Script is unavailable in provided Core module");
+      }
+      return Core.Script.newPlutusV2Script(scriptObj);
+    }
+    return scriptObj;
+  };
+
   const plutusV3ScriptFromHex = (cborHex: HexString): unknown => {
     if (!Core.PlutusV3Script) {
       throw new Error("Blaze Core.PlutusV3Script is unavailable in provided Core module");
@@ -327,10 +378,33 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
     return Core.Script ? Core.Script.newPlutusV3Script(scriptObj) : scriptObj;
   };
 
+  const scriptFromHex = (cborHex: HexString, version: ReferenceScriptVersion = 3): unknown => {
+    assertRefScriptVersion(version, "Blaze Core scriptFromHex");
+    if (version === 3) return plutusV3ScriptFromHex(cborHex);
+    if (version === 2) return plutusV2ScriptFromHex(cborHex);
+    if (version === 1) return plutusV1ScriptFromHex(cborHex);
+    if (!Core.NativeScript) {
+      throw new Error("Blaze Core.NativeScript is unavailable in provided Core module");
+    }
+    const nativeObj = Core.NativeScript.fromCbor(cborHex);
+    if (Core.Script) {
+      if (!Core.Script.newNativeScript) {
+        throw new Error("Blaze Core.Script.newNativeScript is unavailable in provided Core module");
+      }
+      return Core.Script.newNativeScript(nativeObj);
+    }
+    return nativeObj;
+  };
+
   const makeTxOutput = (out: PlannedOutput, networkId: CardanoNetworkId): unknown => {
     if (out.referenceScriptHash === null && out.referenceScriptCbor !== undefined) {
       throw new Error(
         "Blaze Core makeTxOutput: PlannedOutput sets referenceScriptCbor while referenceScriptHash is null",
+      );
+    }
+    if (out.referenceScriptHash === null && out.referenceScriptVersion !== undefined) {
+      throw new Error(
+        "Blaze Core makeTxOutput: PlannedOutput sets referenceScriptVersion while referenceScriptHash is null",
       );
     }
     const addr = Core.Address.fromBytes(encodeCardanoAddressHex(networkId, out.address));
@@ -349,8 +423,10 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
           `Blaze Core makeTxOutput: PlannedOutput with referenceScriptHash ${out.referenceScriptHash} is missing referenceScriptCbor`,
         );
       }
+      const version = out.referenceScriptVersion ?? 3;
+      assertRefScriptVersion(version, "Blaze Core makeTxOutput");
       const scriptBytes = hexToBytes(out.referenceScriptCbor);
-      const computedHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), scriptBytes]));
+      const computedHash = blake2b224Hex(concatBytes([new Uint8Array([version]), scriptBytes]));
       if (computedHash !== out.referenceScriptHash.toLowerCase()) {
         throw new Error(
           `Blaze Core makeTxOutput: referenceScriptCbor hash (${computedHash}) does not match referenceScriptHash (${out.referenceScriptHash.toLowerCase()})`,
@@ -359,7 +435,7 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
       if (!txOut.setScriptRef) {
         throw new Error("Blaze TransactionOutput.setScriptRef is unavailable in provided Core module");
       }
-      txOut.setScriptRef(plutusV3ScriptFromHex(out.referenceScriptCbor));
+      txOut.setScriptRef(scriptFromHex(out.referenceScriptCbor, version));
     }
     return txOut;
   };
@@ -420,11 +496,19 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
       }
       throw new Error(`Unsupported DRep string: ${drep}`);
     },
+    plutusV1ScriptFromHex,
+    plutusV2ScriptFromHex,
     plutusV3ScriptFromHex,
+    scriptFromHex,
     makeTxUnspentOutput: (utxo, networkId) => {
       if (utxo.referenceScriptHash === null && utxo.referenceScriptCbor !== undefined) {
         throw new Error(
           "Blaze Core makeTxUnspentOutput: Utxo sets referenceScriptCbor while referenceScriptHash is null",
+        );
+      }
+      if (utxo.referenceScriptHash === null && utxo.referenceScriptVersion !== undefined) {
+        throw new Error(
+          "Blaze Core makeTxUnspentOutput: Utxo sets referenceScriptVersion while referenceScriptHash is null",
         );
       }
       const addr = Core.Address.fromBytes(encodeCardanoAddressHex(networkId, utxo.address));
@@ -441,8 +525,10 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
             `Blaze Core makeTxUnspentOutput: Utxo with referenceScriptHash ${utxo.referenceScriptHash} has empty referenceScriptCbor`,
           );
         }
+        const version = utxo.referenceScriptVersion ?? 3;
+        assertRefScriptVersion(version, "Blaze Core makeTxUnspentOutput");
         const scriptBytes = hexToBytes(utxo.referenceScriptCbor);
-        const computedHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), scriptBytes]));
+        const computedHash = blake2b224Hex(concatBytes([new Uint8Array([version]), scriptBytes]));
         if (computedHash !== utxo.referenceScriptHash!.toLowerCase()) {
           throw new Error(
             `Blaze Core makeTxUnspentOutput: referenceScriptCbor hash (${computedHash}) does not match referenceScriptHash (${utxo.referenceScriptHash!.toLowerCase()})`,
@@ -453,7 +539,7 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
             "Blaze TransactionOutput.setScriptRef is unavailable in provided Core module",
           );
         }
-        out.setScriptRef(plutusV3ScriptFromHex(utxo.referenceScriptCbor));
+        out.setScriptRef(scriptFromHex(utxo.referenceScriptCbor, version));
       }
       return new Core.TransactionUnspentOutput(makeTxInput(utxo.ref), out);
     },
@@ -486,7 +572,13 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
       }
       const inlineCbor = out.datum?.()?.asInlineData?.()?.toCbor();
       const datum = inlineCbor ? decodePlutusData(hexToBytes(inlineCbor)) : null;
-      const refScriptHash = out.scriptRef?.()?.hash().toLowerCase() ?? null;
+      const scriptRef = out.scriptRef?.();
+      const refScriptHash = scriptRef?.hash().toLowerCase() ?? null;
+      const scriptLang = scriptRef?.language?.();
+      const referenceScriptVersion: ReferenceScriptVersion | undefined =
+        scriptLang === 0 || scriptLang === 1 || scriptLang === 2 || scriptLang === 3
+          ? scriptLang
+          : undefined;
       return {
         ref: {
           transactionId: String(inp.transactionId()).toLowerCase(),
@@ -496,6 +588,7 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
         value: { lovelace: amt.coin(), assets },
         datum,
         referenceScriptHash: refScriptHash,
+        ...(referenceScriptVersion !== undefined ? { referenceScriptVersion } : {}),
       };
     },
     makeMetadata: (aux) => {
@@ -852,31 +945,51 @@ export class BlazeTxAdapter implements TxAdapter {
           "BlazeTxAdapter: PlannedOutput specifies referenceScriptCbor while referenceScriptHash is null",
         );
       }
+      if (out.referenceScriptHash === null && out.referenceScriptVersion !== undefined) {
+        throw new Error(
+          "BlazeTxAdapter: PlannedOutput specifies referenceScriptVersion while referenceScriptHash is null",
+        );
+      }
       if (out.referenceScriptHash !== null) {
         if (out.referenceScriptCbor === undefined || out.referenceScriptCbor.length === 0) {
           throw new Error(
             `BlazeTxAdapter: PlannedOutput with referenceScriptHash ${out.referenceScriptHash} is missing referenceScriptCbor`,
           );
         }
+        const version: ReferenceScriptVersion = out.referenceScriptVersion ?? 3;
+        if (version !== 0 && version !== 1 && version !== 2 && version !== 3) {
+          throw new Error(
+            `BlazeTxAdapter: PlannedOutput unsupported referenceScriptVersion ${String(version)}`,
+          );
+        }
         const scriptBytes = hexToBytes(out.referenceScriptCbor);
-        const computedHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), scriptBytes]));
+        const computedHash = blake2b224Hex(concatBytes([new Uint8Array([version]), scriptBytes]));
         if (computedHash !== out.referenceScriptHash.toLowerCase()) {
           throw new Error(
             `BlazeTxAdapter: referenceScriptCbor hash (${computedHash}) does not match referenceScriptHash (${out.referenceScriptHash.toLowerCase()})`,
           );
         }
-        if (tx.addOutput && this.core.makeTxOutput) {
-          tx.addOutput(this.core.makeTxOutput(out, this.networkId));
-        } else if (
+        const deployScriptObj =
           out.datum === null &&
           Object.values(out.value.assets).every((q) => q === 0n) &&
           out.value.lovelace === 0n &&
-          tx.deployScript &&
-          this.core.plutusV3ScriptFromHex
-        ) {
+          tx.deployScript
+            ? this.core.scriptFromHex
+              ? this.core.scriptFromHex(out.referenceScriptCbor, version)
+              : version === 3 && this.core.plutusV3ScriptFromHex
+                ? this.core.plutusV3ScriptFromHex(out.referenceScriptCbor)
+                : version === 2 && this.core.plutusV2ScriptFromHex
+                  ? this.core.plutusV2ScriptFromHex(out.referenceScriptCbor)
+                  : version === 1 && this.core.plutusV1ScriptFromHex
+                    ? this.core.plutusV1ScriptFromHex(out.referenceScriptCbor)
+                    : undefined
+            : undefined;
+        if (tx.addOutput && this.core.makeTxOutput) {
+          tx.addOutput(this.core.makeTxOutput(out, this.networkId));
+        } else if (tx.deployScript && deployScriptObj !== undefined) {
           const addrHex = encodeCardanoAddressHex(this.networkId, out.address);
           const blazeAddr = this.core.addressFromHex(addrHex);
-          tx.deployScript(this.core.plutusV3ScriptFromHex(out.referenceScriptCbor), blazeAddr);
+          tx.deployScript(deployScriptObj, blazeAddr);
         } else {
           throw new Error(
             `BlazeTxAdapter: PlannedOutput carries referenceScriptHash ${out.referenceScriptHash} but neither tx.addOutput+core.makeTxOutput nor eligible tx.deployScript fallback is available`,
@@ -894,16 +1007,21 @@ export class BlazeTxAdapter implements TxAdapter {
       }
     }
 
-    // 6. Mints & Mint Redeemers (skip empty all-zero asset maps)
+    // 6. Mints & Mint Redeemers (normalize case-aliased names and skip empty all-zero asset maps)
     for (const m of plan.mints) {
-      const assetMap = new Map<unknown, bigint>();
+      const normalizedTotals = new Map<string, bigint>();
       for (const [nameHex, qty] of Object.entries(m.tokens)) {
+        const lowerName = nameHex.toLowerCase();
+        normalizedTotals.set(lowerName, (normalizedTotals.get(lowerName) ?? 0n) + qty);
+      }
+      const assetMap = new Map<unknown, bigint>();
+      for (const [lowerName, qty] of normalizedTotals.entries()) {
         if (qty !== 0n) {
-          assetMap.set(this.core.assetNameFromHex(nameHex), qty);
+          assetMap.set(this.core.assetNameFromHex(lowerName), qty);
         }
       }
       if (assetMap.size === 0) continue;
-      const policy = this.core.policyIdFromHex(m.policy);
+      const policy = this.core.policyIdFromHex(m.policy.toLowerCase());
       if (m.redeemer !== null) {
         tx.addMint(policy, assetMap, this.toBlazeDatum(m.redeemer));
       } else {

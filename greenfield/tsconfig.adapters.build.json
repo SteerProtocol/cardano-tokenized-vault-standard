@@ -1,0 +1,6 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./adapters/liqwid/tsconfig.build.json" }
+  ]
+}

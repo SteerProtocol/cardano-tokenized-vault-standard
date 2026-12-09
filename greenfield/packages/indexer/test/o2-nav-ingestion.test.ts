@@ -1,0 +1,1360 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it } from "node:test";
+import { CvsClient, CvsHttpError, type PublishNavSnapshotRequest } from "@cvs/client";
+import {
+  CVS_MAGIC_HEX,
+  CVS_WIRE_VERSION,
+  MODE_ASYNC_ENTRY,
+  MODE_ASYNC_EXIT,
+  MODE_SYNC_ENTRY,
+  MODE_SYNC_EXIT,
+  TOKEN_CONFIG_HEX,
+  TOKEN_STATE_HEX,
+  bytesToHex,
+  encodePlutusData,
+  pdList,
+  type Address,
+  type ConfigDatum,
+  type Hash28,
+  type Hash32,
+  type ModuleSet,
+  type StateDatum,
+} from "@cvs/core";
+import {
+  encodeConfigDatum,
+  encodeStateDatum,
+  encodeValuationEnvelope,
+} from "@cvs/schemas";
+import {
+  CARDANO_SLOT_CONFIGS,
+  assembleSignedValuationEnvelope,
+  computeNetworkDomain,
+  signEd25519Raw,
+  slotToPosixMs,
+  type PortfolioNavClaim,
+} from "@cvs/tx";
+import {
+  CvsBlockIngestor,
+  CvsIndexerDb,
+  createFetchHandler,
+  createIndexerRouter,
+} from "../src/index.ts";
+
+// ----------------------------------------------------------------------------
+// Fixtures
+// ----------------------------------------------------------------------------
+
+const SLOT_CFG = CARDANO_SLOT_CONFIGS.preprod;
+const NETWORK_MAGIC = 1;
+const NETWORK_DOMAIN = computeNetworkDomain(NETWORK_MAGIC);
+
+const FACTORY_POLICY: Hash28 = "f1".repeat(28);
+const VAULT_MANAGED: Hash28 = "c3".repeat(28);
+const VAULT_DIRECT: Hash28 = "b2".repeat(28);
+const VAL_VALIDATOR: Hash28 = "61".repeat(28);
+const ADAPTER_HASH: Hash28 = "62".repeat(28);
+const ADMIN_VKH: Hash28 = "41".repeat(28);
+const FEE_VKH: Hash28 = "53".repeat(28);
+const ALICE_VKH: Hash28 = "51".repeat(28);
+
+const MODULES: ModuleSet = {
+  stateGuard: "21".repeat(28),
+  requestGuard: "22".repeat(28),
+  claimScript: "23".repeat(28),
+  configGuard: "24".repeat(28),
+  metadataGuard: "25".repeat(28),
+  lifecycleLogic: "26".repeat(28),
+  adminLogic: "27".repeat(28),
+  syncLogic: "28".repeat(28),
+  batchLogic: "29".repeat(28),
+  managedLogic: "2a".repeat(28),
+  epochLogic: null,
+};
+
+const scriptAddr = (hash: Hash28): Address => ({
+  paymentCredential: { type: "Script", hash },
+  stakeCredential: null,
+});
+
+const feeAddr: Address = {
+  paymentCredential: { type: "VerificationKey", hash: FEE_VKH },
+  stakeCredential: null,
+};
+
+const aliceAddr: Address = {
+  paymentCredential: { type: "VerificationKey", hash: ALICE_VKH },
+  stakeCredential: null,
+};
+
+function makeManagedAndDirectFixture(): {
+  readonly db: CvsIndexerDb;
+  readonly ingestor: CvsBlockIngestor;
+  readonly slot0: number;
+  readonly t0Ms: bigint;
+} {
+  const db = new CvsIndexerDb(":memory:");
+  const ingestor = new CvsBlockIngestor({
+    db,
+    networkId: 0,
+    networkMagic: NETWORK_MAGIC,
+    slotConfig: SLOT_CFG,
+    trackedFactories: [FACTORY_POLICY],
+    trackAllVaults: true,
+  });
+
+  const slot0 = 200_000;
+  const t0Ms = slotToPosixMs(BigInt(slot0), SLOT_CFG);
+
+  const managedConfig: ConfigDatum = {
+    magic: CVS_MAGIC_HEX,
+    wireVersion: CVS_WIRE_VERSION,
+    vaultId: VAULT_MANAGED,
+    factoryPolicy: FACTORY_POLICY,
+    seed: { transactionId: "10".repeat(32), outputIndex: 0 },
+    configVersion: 1n,
+    terms: {
+      networkDomain: NETWORK_DOMAIN,
+      underlying: { kind: "Ada" },
+      underlyingCip113: null,
+      shareProfile: { kind: "Cip68Default", label: "6d435653" },
+      accountingProfile: {
+        kind: "ManagedVault",
+        valuationValidator: VAL_VALIDATOR,
+        maxValuationAgeMs: 300_000n,
+        maxNavDeviationBps: 500n,
+        allowedAdapters: [ADAPTER_HASH],
+      },
+      stakeRef: null,
+      virtualShares: 1n,
+      virtualAssets: 1n,
+      maxBacking: 1_000_000_000_000n,
+      fees: {
+        entryBps: 0n,
+        exitBps: 0n,
+        managementBps: 0n,
+        performanceBps: 0n,
+        feeRecipient: feeAddr,
+      },
+      settlers: { kind: "OpenAnySettler" },
+      executionModes: MODE_SYNC_ENTRY | MODE_SYNC_EXIT | MODE_ASYNC_ENTRY | MODE_ASYNC_EXIT,
+      maxBatch: 16,
+      maxRequestTtlMs: 86_400_000n,
+      maxTxValidityMs: 600_000n,
+      epochDrainTimeoutMs: 0n,
+      minPartialRemainder: 0n,
+      descriptorHash: null,
+    },
+    modules: MODULES,
+    governance: {
+      admin: { kind: "Key", vkh: ADMIN_VKH },
+      pauseAuthority: { kind: "Key", vkh: ADMIN_VKH },
+      manager: { kind: "Key", vkh: ADMIN_VKH },
+      metadataAuthority: { kind: "Key", vkh: ADMIN_VKH },
+      timelockDelayMs: 60_000n,
+      maxPauseDurationMs: 86_400_000n,
+      minReserveTopupLovelace: 2_000_000n,
+    },
+    pendingUpdate: null,
+    storageLovelace: 3_000_000n,
+  };
+
+  const managedState: StateDatum = {
+    magic: CVS_MAGIC_HEX,
+    wireVersion: CVS_WIRE_VERSION,
+    vaultId: VAULT_MANAGED,
+    configVersion: 1n,
+    sequence: 1n,
+    idleAssets: 1_000_000_000n,
+    economicSupply: 4_000_000_000n,
+    storageLovelace: 3_000_000n,
+    health: { kind: "Healthy" },
+    pause: null,
+    fees: {
+      owedFees: 0n,
+      feeMgmtRem: 0n,
+      lastFeeTimestamp: t0Ms,
+      hwmNum: 1n,
+      hwmDen: 1n,
+    },
+    managed: {
+      strategyNonce: 7n,
+      deployedValue: 3_000_000_000n,
+      liabilities: 0n,
+      navAnchorNum: 4_000_000_001n,
+      navAnchorDen: 4_000_000_001n,
+      positionSlots: [],
+    },
+    epoch: null,
+  };
+
+  const directConfig: ConfigDatum = {
+    ...managedConfig,
+    vaultId: VAULT_DIRECT,
+    seed: { transactionId: "11".repeat(32), outputIndex: 0 },
+    terms: {
+      ...managedConfig.terms,
+      shareProfile: { kind: "Cip68Default", label: "64435653" },
+      accountingProfile: { kind: "DirectCustody" },
+    },
+  };
+
+  const directState: StateDatum = {
+    ...managedState,
+    vaultId: VAULT_DIRECT,
+    managed: null,
+  };
+
+  ingestor.applyBlock({
+    slot: slot0,
+    blockHash: "b0".repeat(32),
+    height: 1,
+    transactions: [
+      {
+        txId: "a0".repeat(32),
+        inputs: [],
+        outputs: [
+          {
+            address: scriptAddr(MODULES.configGuard),
+            value: {
+              lovelace: 3_000_000n,
+              assets: {
+                [`${VAULT_MANAGED}.${TOKEN_CONFIG_HEX}`]: 1n,
+                [`${FACTORY_POLICY}.${VAULT_MANAGED}`]: 1n,
+              },
+            },
+            inlineDatumCbor: bytesToHex(encodePlutusData(encodeConfigDatum(managedConfig))),
+          },
+          {
+            address: scriptAddr(MODULES.stateGuard),
+            value: {
+              lovelace: 1_003_000_000n,
+              assets: { [`${VAULT_MANAGED}.${TOKEN_STATE_HEX}`]: 1n },
+            },
+            inlineDatumCbor: bytesToHex(encodePlutusData(encodeStateDatum(managedState))),
+          },
+          {
+            address: scriptAddr(MODULES.configGuard),
+            value: {
+              lovelace: 3_000_000n,
+              assets: {
+                [`${VAULT_DIRECT}.${TOKEN_CONFIG_HEX}`]: 1n,
+                [`${FACTORY_POLICY}.${VAULT_DIRECT}`]: 1n,
+              },
+            },
+            inlineDatumCbor: bytesToHex(encodePlutusData(encodeConfigDatum(directConfig))),
+          },
+          {
+            address: scriptAddr(MODULES.stateGuard),
+            value: {
+              lovelace: 1_003_000_000n,
+              assets: { [`${VAULT_DIRECT}.${TOKEN_STATE_HEX}`]: 1n },
+            },
+            inlineDatumCbor: bytesToHex(encodePlutusData(encodeStateDatum(directState))),
+          },
+        ],
+      },
+    ],
+  });
+
+  return { db, ingestor, slot0, t0Ms };
+}
+
+function makeEd25519Signer(): { readonly seed: Uint8Array; readonly pubKeyHex: string } {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" });
+  // Ed25519 SPKI ends with 32-byte raw public key; PKCS8 ends with 32-byte raw seed
+  const pubKeyBytes = new Uint8Array(spki.subarray(spki.length - 32));
+  const seed = new Uint8Array(pkcs8.subarray(pkcs8.length - 32));
+  return { seed, pubKeyHex: bytesToHex(pubKeyBytes) };
+}
+
+function buildUnsignedEnvelopeHex(claim: PortfolioNavClaim): string {
+  return bytesToHex(
+    encodePlutusData(
+      encodeValuationEnvelope({
+        magic: CVS_MAGIC_HEX,
+        wireVersion: CVS_WIRE_VERSION,
+        claims: [claim],
+        evidence: pdList([pdList([])]),
+      }),
+    ),
+  );
+}
+
+function buildMode2Request(
+  slot: number,
+  t0Ms: bigint,
+  overrides: Partial<PublishNavSnapshotRequest> = {},
+  claimOverrides: Partial<PortfolioNavClaim> = {},
+): PublishNavSnapshotRequest {
+  const validFrom = t0Ms - 10_000n;
+  const validTo = t0Ms + 250_000n;
+  const claim: PortfolioNavClaim = {
+    kind: "PortfolioNAV",
+    vaultId: VAULT_MANAGED,
+    denomAsset: { kind: "Ada" },
+    basis: { kind: "StrategyNonceExternal", strategyNonce: 7n },
+    validity: { validFrom, validTo },
+    grossAssets: 3_200_000_000n,
+    totalLiabilities: 100_000_000n,
+    netEquity: 3_100_000_000n,
+    ...claimOverrides,
+  };
+  return {
+    vaultId: VAULT_MANAGED,
+    basisKind: "STRATEGY_NONCE",
+    basisKey: "7",
+    strategyNonce: "7",
+    asOfSlot: slot,
+    validFrom: claim.validity.validFrom.toString(),
+    validTo: claim.validity.validTo.toString(),
+    grossAssets: claim.grossAssets.toString(),
+    totalLiabilities: claim.totalLiabilities.toString(),
+    netEquity: claim.netEquity.toString(),
+    provenance: "pull_oracle",
+    envelopeCbor: buildUnsignedEnvelopeHex(claim),
+    positions: [
+      {
+        slotIndex: 0,
+        protocolId: "liqwid-v2",
+        positionType: "supply",
+        assetValue: "3200000000",
+        debtValue: "100000000",
+        metadata: { market: "ADA" },
+      },
+    ],
+    ...overrides,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// O2 Test Suite
+// ----------------------------------------------------------------------------
+
+describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe External-UTxO Invalidation", () => {
+  it("fails closed when internalAuth is unconfigured, enforces Bearer & HMAC-SHA256 + clock skew, and supports CvsClient.publishNavSnapshot", async () => {
+    const { db, ingestor, slot0, t0Ms } = makeManagedAndDirectFixture();
+    try {
+      const payload = buildMode2Request(slot0, t0Ms);
+
+      // 1. Fail-closed when internalAuth omitted
+      const unconfiguredRouter = createIndexerRouter(ingestor);
+      const rUnconf = await unconfiguredRouter.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: { authorization: "Bearer anything" },
+        body: payload,
+      });
+      assert.equal(rUnconf.status, 401);
+      assert.equal((rUnconf.body as { error: string }).error, "UNAUTHORIZED");
+
+      // 2. Configured Bearer + HMAC-SHA256 (default secret + keyed secrets) + deterministic clock
+      const fixedNowSec = 1_765_000_000;
+      const router = createIndexerRouter(ingestor, {
+        corsOrigin: "https://app.steer.finance",
+        internalAuth: {
+          bearerTokens: ["secret-bearer-token-1"],
+          hmacSecret: "default-hmac-secret",
+          hmacKeys: { "keeper-prod-1": "keyed-hmac-secret-1" },
+          maxClockSkewSec: 60,
+          nowSec: () => fixedNowSec,
+        },
+      });
+      const client = new CvsClient({
+        baseUrl: "http://indexer.local",
+        fetchFn: createFetchHandler(router),
+      });
+
+      // CORS preflight OPTIONS runs before 405 and advertises X-CVS-* headers
+      const rCors = await router.handleRequest({
+        method: "OPTIONS",
+        url: "/v1/internal/nav-snapshots",
+      });
+      assert.equal(rCors.status, 204);
+      assert.ok(rCors.headers["access-control-allow-headers"]?.includes("x-cvs-signature"));
+      assert.ok(rCors.headers["access-control-allow-headers"]?.includes("x-cvs-timestamp"));
+      assert.ok(rCors.headers["access-control-allow-headers"]?.includes("x-cvs-key-id"));
+
+      // Multiple trailing slashes collapse cleanly
+      const rSlashes = await router.handleRequest({ method: "GET", url: "/v1/status///" });
+      assert.equal(rSlashes.status, 200);
+
+      // 405 Method Not Allowed on GET /v1/internal/nav-snapshots
+      const r405 = await router.handleRequest({ method: "GET", url: "/v1/internal/nav-snapshots" });
+      assert.equal(r405.status, 405);
+      assert.equal(r405.headers["allow"], "POST");
+
+      // Invalid bearer -> 401
+      await assert.rejects(
+        () => client.publishNavSnapshot(payload, { bearerToken: "wrong-token" }),
+        (err: unknown) => err instanceof CvsHttpError && err.status === 401,
+      );
+
+      // Expired HMAC timestamp (> 60s skew) -> 401
+      await assert.rejects(
+        () =>
+          client.publishNavSnapshot(payload, {
+            hmacSecret: "keyed-hmac-secret-1",
+            keyId: "keeper-prod-1",
+            timestampSec: fixedNowSec - 120,
+          }),
+        (err: unknown) => err instanceof CvsHttpError && err.status === 401,
+      );
+
+      // Unknown HMAC keyId -> 401
+      await assert.rejects(
+        () =>
+          client.publishNavSnapshot(payload, {
+            hmacSecret: "keyed-hmac-secret-1",
+            keyId: "unknown-key",
+            timestampSec: fixedNowSec,
+          }),
+        (err: unknown) => err instanceof CvsHttpError && err.status === 401,
+      );
+
+      // Tampered HMAC body after signing -> 401
+      const rawSignedBody = JSON.stringify(payload);
+      const bodyHash = createHash("sha256").update(rawSignedBody, "utf8").digest("hex");
+      const sig = createHmac("sha256", "default-hmac-secret")
+        .update(`POST\n/v1/internal/nav-snapshots\n${fixedNowSec}\n${bodyHash}`, "utf8")
+        .digest("hex");
+      const rTampered = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: {
+          "x-cvs-timestamp": String(fixedNowSec),
+          "x-cvs-signature": `sha256=${sig}`,
+        },
+        body: rawSignedBody.replace('"pull_oracle"', '"tampered_src"'),
+      });
+      assert.equal(rTampered.status, 401);
+
+      // Valid keyed HMAC-SHA256 via CvsClient.publishNavSnapshot -> 201 Created
+      const dep1 = `${"d1".repeat(32)}#0`;
+      const dep2 = `${"d2".repeat(32)}#1`;
+      const pub1 = await client.publishNavSnapshot(
+        { ...payload, dependsOnUtxos: [dep1] },
+        {
+          hmacSecret: "keyed-hmac-secret-1",
+          keyId: "keeper-prod-1",
+          timestampSec: fixedNowSec,
+        },
+      );
+      assert.equal(pub1.vaultId, VAULT_MANAGED);
+      assert.equal(pub1.deduplicated, false);
+      assert.equal(pub1.dependsOnUtxosCount, 1);
+
+      // Identical replay via Bearer auth with an additional dep UTxO -> 200 OK & merged deps
+      const rReplay = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: { authorization: "Bearer secret-bearer-token-1" },
+        body: { ...payload, dependsOnUtxos: [dep1, dep2] },
+      });
+      assert.equal(rReplay.status, 200);
+      const replayBody = rReplay.body as {
+        id: number;
+        deduplicated: boolean;
+        dependsOnUtxosCount: number;
+      };
+      assert.equal(replayBody.id, pub1.id);
+      assert.equal(replayBody.deduplicated, true);
+      assert.equal(replayBody.dependsOnUtxosCount, 2);
+
+      // Default HMAC secret (no keyId) works cleanly too
+      const pubDefault = await client.publishNavSnapshot(payload, {
+        hmacSecret: "default-hmac-secret",
+        timestampSec: fixedNowSec,
+      });
+      assert.equal(pubDefault.id, pub1.id);
+      assert.equal(pubDefault.deduplicated, true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("enforces mandatory ValuationEnvelope CBOR parity, vault checks, TTL ceiling, and Ed25519 committee verification", async () => {
+    const { db, ingestor, slot0, t0Ms } = makeManagedAndDirectFixture();
+    try {
+      const s0 = makeEd25519Signer();
+      const s1 = makeEd25519Signer();
+      const s2 = makeEd25519Signer();
+      const authHeaders = { authorization: "Bearer committee-token" };
+
+      const router = createIndexerRouter(ingestor, {
+        internalAuth: { bearerTokens: ["committee-token"] },
+        navCommittees: {
+          [VAULT_MANAGED]: {
+            threshold: 2,
+            committeePubKeys: [s0.pubKeyHex, s1.pubKeyHex, s2.pubKeyHex],
+          },
+        },
+        requireCommitteeVerification: true,
+      });
+
+      // Unknown vault -> 404 VAULT_NOT_FOUND
+      const r404 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(slot0, t0Ms, { vaultId: "00".repeat(28) }),
+      });
+      assert.equal(r404.status, 404);
+      assert.equal((r404.body as { error: string }).error, "VAULT_NOT_FOUND");
+
+      // DirectCustody vault -> 400 VAULT_NOT_MANAGED
+      const rDirect = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(slot0, t0Ms, { vaultId: VAULT_DIRECT }),
+      });
+      assert.equal(rDirect.status, 400);
+      assert.equal((rDirect.body as { error: string }).error, "VAULT_NOT_MANAGED");
+
+      // Malformed CBOR -> 400 INVALID_ENVELOPE_CBOR
+      const rBadCbor = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(slot0, t0Ms, { envelopeCbor: "deadbeef" }),
+      });
+      assert.equal(rBadCbor.status, 400);
+      assert.equal((rBadCbor.body as { error: string }).error, "INVALID_ENVELOPE_CBOR");
+
+      // Claim mismatch (DTO totals diverge from CBOR claim) -> 400 ENVELOPE_CLAIM_MISMATCH
+      const rMismatch = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(slot0, t0Ms, {
+          grossAssets: "9999000000",
+          totalLiabilities: "100000000",
+          netEquity: "9899000000",
+        }),
+      });
+      assert.equal(rMismatch.status, 400);
+      assert.equal((rMismatch.body as { error: string }).error, "ENVELOPE_CLAIM_MISMATCH");
+
+      // TTL exceeded (validTo - validFrom = 600_000 > maxValuationAgeMs = 300_000) -> 400 ENVELOPE_TTL_EXCEEDED
+      const rTtl = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(
+          slot0,
+          t0Ms,
+          {},
+          { validity: { validFrom: t0Ms, validTo: t0Ms + 600_000n } },
+        ),
+      });
+      assert.equal(rTtl.status, 400);
+      assert.equal((rTtl.body as { error: string }).error, "ENVELOPE_TTL_EXCEEDED");
+
+      // Unsigned envelope rejected by 2-of-3 committee -> 400 INVALID_ENVELOPE_SIGNATURE
+      const rUnsigned = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(slot0, t0Ms),
+      });
+      assert.equal(rUnsigned.status, 400);
+      assert.equal((rUnsigned.body as { error: string }).error, "INVALID_ENVELOPE_SIGNATURE");
+
+      // 1-of-3 signature (below threshold=2) -> 400 INVALID_ENVELOPE_SIGNATURE
+      const validFrom = t0Ms - 5_000n;
+      const validTo = t0Ms + 250_000n;
+      const signedClaim: PortfolioNavClaim = {
+        kind: "PortfolioNAV",
+        vaultId: VAULT_MANAGED,
+        denomAsset: { kind: "Ada" },
+        basis: { kind: "StrategyNonceExternal", strategyNonce: 7n },
+        validity: { validFrom, validTo },
+        grossAssets: 3_150_000_000n,
+        totalLiabilities: 50_000_000n,
+        netEquity: 3_100_000_000n,
+      };
+      const oneSigEnv = await assembleSignedValuationEnvelope({
+        networkDomain: NETWORK_DOMAIN,
+        claims: [signedClaim],
+        signers: [{ signerIndex: 0, sign: (d) => signEd25519Raw(d, s0.seed) }],
+      });
+      const rBelowThreshold = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(
+          slot0,
+          t0Ms,
+          { envelopeCbor: bytesToHex(encodePlutusData(encodeValuationEnvelope(oneSigEnv))) },
+          signedClaim,
+        ),
+      });
+      assert.equal(rBelowThreshold.status, 400);
+      assert.equal((rBelowThreshold.body as { error: string }).error, "INVALID_ENVELOPE_SIGNATURE");
+
+      // Valid 2-of-3 Ed25519 committee signatures -> 201 Created!
+      const twoSigEnv = await assembleSignedValuationEnvelope({
+        networkDomain: NETWORK_DOMAIN,
+        claims: [signedClaim],
+        signers: [
+          { signerIndex: 0, sign: (d) => signEd25519Raw(d, s0.seed) },
+          { signerIndex: 2, sign: (d) => signEd25519Raw(d, s2.seed) },
+        ],
+      });
+      const rSignedOk = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(
+          slot0,
+          t0Ms,
+          { envelopeCbor: bytesToHex(encodePlutusData(encodeValuationEnvelope(twoSigEnv))) },
+          signedClaim,
+        ),
+      });
+      assert.equal(rSignedOk.status, 201);
+      assert.equal((rSignedOk.body as { deduplicated: boolean }).deduplicated, false);
+
+      // Missing committee when requireCommitteeVerification=true -> 400 INVALID_ENVELOPE_SIGNATURE
+      const strictNoCommitteeRouter = createIndexerRouter(ingestor, {
+        internalAuth: { bearerTokens: ["committee-token"] },
+        requireCommitteeVerification: true,
+      });
+      const rNoCommittee = await strictNoCommitteeRouter.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(
+          slot0,
+          t0Ms,
+          { envelopeCbor: bytesToHex(encodePlutusData(encodeValuationEnvelope(twoSigEnv))) },
+          signedClaim,
+        ),
+      });
+      assert.equal(rNoCommittee.status, 400);
+      assert.equal((rNoCommittee.body as { error: string }).error, "INVALID_ENVELOPE_SIGNATURE");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("invalidates dependent NAV snapshots on external UTxO spend (without falling back to older snapshots) and restores + re-arms cleanly on rollback", async () => {
+    const { db, ingestor, slot0, t0Ms } = makeManagedAndDirectFixture();
+    try {
+      const router = createIndexerRouter(ingestor, {
+        internalAuth: { bearerTokens: ["inval-token"] },
+      });
+      const client = new CvsClient({
+        baseUrl: "http://indexer.local",
+        fetchFn: createFetchHandler(router),
+      });
+
+      const extPoolUtxo = `${"ee".repeat(32)}#2`;
+      const otherExtUtxo = `${"ef".repeat(32)}#0`;
+
+      // Seed an OLDER uninvalidated snapshot first (with NO deps) to prove invalidating the
+      // newer snapshot NEVER silently falls back to the older snapshot!
+      await client.publishNavSnapshot(
+        buildMode2Request(
+          slot0,
+          t0Ms,
+          { dependsOnUtxos: [] },
+          { grossAssets: 2_900_000_000n, totalLiabilities: 0n, netEquity: 2_900_000_000n },
+        ),
+        { bearerToken: "inval-token" },
+      );
+
+      // Publish the LATEST snapshot depending on `extPoolUtxo`
+      const latestReq = buildMode2Request(
+        slot0,
+        t0Ms,
+        { dependsOnUtxos: [extPoolUtxo] },
+        { grossAssets: 3_200_000_000n, totalLiabilities: 100_000_000n, netEquity: 3_100_000_000n },
+      );
+      const published = await client.publishNavSnapshot(latestReq, { bearerToken: "inval-token" });
+      assert.equal(published.deduplicated, false);
+      assert.equal(published.dependsOnUtxosCount, 1);
+      assert.ok(ingestor.getActiveNavDepUtxos().has(extPoolUtxo));
+
+      // Before external UTxO spend: fresh, non-null envelopeCbor, non-zero maxLimits
+      const beforeRead = await client.readVault(VAULT_MANAGED, {
+        asOfPosixMs: Number(t0Ms + 5_000n),
+        include: ["nav", "maxLimits", "context"],
+      });
+      assert.equal(beforeRead.nav?.staleness.isStale, false);
+      assert.equal(beforeRead.nav?.staleness.invalidatedAtSlot, undefined);
+      assert.equal(beforeRead.nav?.totals.netEquity, "4100000000"); // 1B idle + 3.1B external
+      assert.equal(beforeRead.context?.valuationEnvelopeCbor, latestReq.envelopeCbor);
+      assert.notEqual(beforeRead.maxLimits?.maxDeposit, "0");
+
+      // Block slot0 + 5 spends `extPoolUtxo` in an unrelated external DeFi transaction!
+      const spendSlot = slot0 + 5;
+      ingestor.applyBlock({
+        slot: spendSlot,
+        blockHash: "b5".repeat(32),
+        height: 2,
+        transactions: [
+          {
+            txId: "e5".repeat(32),
+            inputs: [extPoolUtxo],
+            outputs: [{ address: aliceAddr, value: { lovelace: 10_000_000n } }],
+          },
+        ],
+      });
+
+      // Latest snapshot is invalidated -> isStale=true, invalidatedAtSlot=spendSlot, envelope=null, maxLimits="0"
+      assert.equal(ingestor.getActiveNavDepUtxos().has(extPoolUtxo), false);
+      const afterSpendNav = await client.getNav(VAULT_MANAGED);
+      assert.equal(afterSpendNav.staleness.isStale, true);
+      assert.equal(afterSpendNav.staleness.invalidatedAtSlot, spendSlot);
+      // Confirm it did NOT fall back to the older 2.9B snapshot!
+      assert.equal(afterSpendNav.totals.netEquity, "4100000000");
+
+      const afterSpendRead = await client.readVault(VAULT_MANAGED, {
+        asOfPosixMs: Number(t0Ms + 10_000n),
+        include: ["nav", "maxLimits", "context"],
+      });
+      assert.equal(afterSpendRead.nav?.staleness.isStale, true);
+      assert.equal(afterSpendRead.nav?.staleness.invalidatedAtSlot, spendSlot);
+      assert.equal(afterSpendRead.context?.valuationEnvelopeCbor, null);
+      assert.equal(afterSpendRead.maxLimits?.maxDeposit, "0");
+      assert.equal(afterSpendRead.maxLimits?.maxMint, "0");
+      assert.equal(afterSpendRead.maxLimits?.maxWithdraw.effectiveSync, "0");
+      assert.equal(afterSpendRead.maxLimits?.maxRedeem.effectiveSync, "0");
+
+      // Also publish a post-fork snapshot at `spendSlot` depending on `otherExtUtxo` to verify
+      // orphan `nav_snapshot_deps` pruning on rollback!
+      const postForkPub = await client.publishNavSnapshot(
+        buildMode2Request(
+          spendSlot,
+          t0Ms,
+          { dependsOnUtxos: [otherExtUtxo] },
+          { grossAssets: 3_300_000_000n, totalLiabilities: 100_000_000n, netEquity: 3_200_000_000n },
+        ),
+        { bearerToken: "inval-token" },
+      );
+      assert.ok(ingestor.getActiveNavDepUtxos().has(otherExtUtxo));
+
+      // Chain reorg: roll back to `slot0`!
+      const rb = ingestor.rollbackToSlot(slot0);
+      assert.equal(rb.prunedNavSnapshots, 1);
+
+      // Orphan dep for pruned post-fork snapshot is deleted from SQLite & cache
+      const orphanDeps = db.sqlite
+        .prepare("SELECT COUNT(*) AS cnt FROM nav_snapshot_deps WHERE snapshot_id = ?")
+        .get(postForkPub.id) as { cnt: number };
+      assert.equal(orphanDeps.cnt, 0);
+      assert.equal(ingestor.getActiveNavDepUtxos().has(otherExtUtxo), false);
+
+      // Undo log restored `invalidated_slot = NULL` AND `rebuildCachesFromDb()` re-armed `extPoolUtxo`!
+      assert.ok(ingestor.getActiveNavDepUtxos().has(extPoolUtxo));
+      const afterRollbackRead = await client.readVault(VAULT_MANAGED, {
+        asOfPosixMs: Number(t0Ms + 10_000n),
+        include: ["nav", "maxLimits", "context"],
+      });
+      assert.equal(afterRollbackRead.nav?.staleness.isStale, false);
+      assert.equal(afterRollbackRead.nav?.staleness.invalidatedAtSlot, undefined);
+      assert.equal(afterRollbackRead.context?.valuationEnvelopeCbor, latestReq.envelopeCbor);
+      assert.notEqual(afterRollbackRead.maxLimits?.maxDeposit, "0");
+
+      // Re-armed dep UTxO triggers invalidation again on the new fork!
+      const forkSpendSlot = slot0 + 7;
+      ingestor.applyBlock({
+        slot: forkSpendSlot,
+        blockHash: "b7".repeat(32),
+        height: 2,
+        transactions: [
+          {
+            txId: "e7".repeat(32),
+            inputs: [extPoolUtxo],
+            outputs: [{ address: aliceAddr, value: { lovelace: 10_000_000n } }],
+          },
+        ],
+      });
+      const forkRead = await client.readVault(VAULT_MANAGED, {
+        asOfPosixMs: Number(t0Ms + 15_000n),
+        include: ["nav", "maxLimits"],
+      });
+      assert.equal(forkRead.nav?.staleness.isStale, true);
+      assert.equal(forkRead.nav?.staleness.invalidatedAtSlot, forkSpendSlot);
+      assert.equal(forkRead.maxLimits?.maxDeposit, "0");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("idempotently upgrades a pre-O2 SQLite database lacking nav_snapshots.invalidated_slot and nav_snapshot_deps", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cvs-o2-migrate-"));
+    const dbFile = join(dir, "legacy.sqlite");
+    try {
+      // Simulate a pre-O2 database with the old 14-table nav_snapshots DDL (no invalidated_slot)
+      const legacy = new DatabaseSync(dbFile);
+      legacy.exec(`
+        CREATE TABLE nav_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          vault_id TEXT NOT NULL,
+          basis_kind TEXT NOT NULL,
+          basis_key TEXT NOT NULL,
+          strategy_nonce TEXT NOT NULL,
+          as_of_slot INTEGER NOT NULL,
+          valid_from INTEGER,
+          valid_to INTEGER,
+          gross_assets TEXT NOT NULL,
+          total_liabilities TEXT NOT NULL,
+          net_equity TEXT NOT NULL,
+          idle_assets TEXT NOT NULL,
+          economic_supply TEXT NOT NULL,
+          provenance TEXT NOT NULL,
+          positions_json TEXT,
+          envelope_cbor TEXT,
+          created_at TEXT NOT NULL
+        );
+      `);
+      legacy.close();
+
+      // Opening with CvsIndexerDb upgrades idempotently
+      const upgraded = new CvsIndexerDb(dbFile);
+      try {
+        const cols = upgraded.sqlite
+          .prepare("PRAGMA table_info(nav_snapshots)")
+          .all() as { name: string }[];
+        assert.ok(cols.some((c) => c.name === "invalidated_slot"));
+        const depTable = upgraded.sqlite
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='nav_snapshot_deps'")
+          .get() as { name?: string } | undefined;
+        assert.equal(depTable?.name, "nav_snapshot_deps");
+      } finally {
+        upgraded.close();
+      }
+
+      // Opening a second time remains idempotent
+      const reopened = new CvsIndexerDb(dbFile);
+      reopened.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces Round-1 O2 remediation invariants (H1, H2, H3, H4, H5, M1, M2, M4, L3)", async () => {
+    const { db, ingestor, slot0, t0Ms } = makeManagedAndDirectFixture();
+    try {
+      const fixedNowSec = 1_765_000_000;
+      const router = createIndexerRouter(ingestor, {
+        internalAuth: {
+          bearerTokens: ["r1-bearer"],
+          hmacSecret: "r1-default-secret",
+          hmacKeys: { "keeper-1": "r1-keyed-secret" },
+          maxClockSkewSec: 60,
+          nowSec: () => fixedNowSec,
+        },
+      });
+      const authHeaders = { authorization: "Bearer r1-bearer" };
+
+      // [H1] basisKey aliasing dedup ("7" vs "strategy_nonce:7") & canonical CBOR enforcement
+      const basePayload = buildMode2Request(slot0, t0Ms);
+      const rAlias1 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...basePayload, basisKey: "strategy_nonce:7" },
+      });
+      assert.equal(rAlias1.status, 201);
+      const bAlias1 = rAlias1.body as { id: number; basisKey: string; deduplicated: boolean };
+      assert.equal(bAlias1.basisKey, "7");
+      assert.equal(bAlias1.deduplicated, false);
+
+      const rAlias2 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...basePayload, basisKey: "7" },
+      });
+      assert.equal(rAlias2.status, 200);
+      const bAlias2 = rAlias2.body as { id: number; basisKey: string; deduplicated: boolean };
+      assert.equal(bAlias2.id, bAlias1.id);
+      assert.equal(bAlias2.deduplicated, true);
+
+      // Non-canonical CBOR (definite-length array encoding of the exact same ValuationEnvelope) -> 400 INVALID_ENVELOPE_CBOR
+      const nonCanonicalEnvHex = bytesToHex(
+        encodePlutusData(
+          encodeValuationEnvelope({
+            magic: CVS_MAGIC_HEX,
+            wireVersion: CVS_WIRE_VERSION,
+            claims: [
+              {
+                kind: "PortfolioNAV",
+                vaultId: VAULT_MANAGED,
+                denomAsset: { kind: "Ada" },
+                basis: { kind: "StrategyNonceExternal", strategyNonce: 7n },
+                validity: { validFrom: t0Ms - 10_000n, validTo: t0Ms + 250_000n },
+                grossAssets: 3_200_000_000n,
+                totalLiabilities: 100_000_000n,
+                netEquity: 3_100_000_000n,
+              },
+            ],
+            evidence: pdList([pdList([])]),
+          }),
+          { definiteArrays: true },
+        ),
+      );
+      assert.notEqual(nonCanonicalEnvHex, basePayload.envelopeCbor);
+      const rNonCanon = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...basePayload, envelopeCbor: nonCanonicalEnvHex },
+      });
+      assert.equal(rNonCanon.status, 400);
+      assert.equal((rNonCanon.body as { error: string }).error, "INVALID_ENVELOPE_CBOR");
+
+      // [H5] Duplicate PortfolioNAV claims for the same vaultId -> 400 ENVELOPE_CLAIM_MISMATCH
+      const dupClaim: PortfolioNavClaim = {
+        kind: "PortfolioNAV",
+        vaultId: VAULT_MANAGED,
+        denomAsset: { kind: "Ada" },
+        basis: { kind: "StrategyNonceExternal", strategyNonce: 7n },
+        validity: { validFrom: t0Ms - 10_000n, validTo: t0Ms + 250_000n },
+        grossAssets: 3_200_000_000n,
+        totalLiabilities: 100_000_000n,
+        netEquity: 3_100_000_000n,
+      };
+      const dupEnvHex = bytesToHex(
+        encodePlutusData(
+          encodeValuationEnvelope({
+            magic: CVS_MAGIC_HEX,
+            wireVersion: CVS_WIRE_VERSION,
+            claims: [dupClaim, { ...dupClaim, grossAssets: 3_300_000_000n, netEquity: 3_200_000_000n }],
+            evidence: pdList([pdList([]), pdList([])]),
+          }),
+        ),
+      );
+      const rDupClaims = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...basePayload, envelopeCbor: dupEnvHex },
+      });
+      assert.equal(rDupClaims.status, 400);
+      assert.equal((rDupClaims.body as { error: string }).error, "ENVELOPE_CLAIM_MISMATCH");
+
+      // [H3] Future asOfSlot (> indexed tip) rejected with 400 INVALID_NAV_SNAPSHOT
+      const rFutureSlot = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...basePayload, asOfSlot: slot0 + 1 },
+      });
+      assert.equal(rFutureSlot.status, 400);
+      assert.equal((rFutureSlot.body as { error: string }).error, "INVALID_NAV_SNAPSHOT");
+
+      // [L3] Strict provenance enum & basisKind parity
+      const rBadProv1 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...basePayload, provenance: "epoch_attested" },
+      });
+      assert.equal(rBadProv1.status, 400);
+      assert.equal((rBadProv1.body as { error: string }).error, "INVALID_NAV_SNAPSHOT");
+
+      const rBadProv2 = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...basePayload, provenance: "custom_oracle" as unknown as "pull_oracle" },
+      });
+      assert.equal(rBadProv2.status, 400);
+      assert.equal((rBadProv2.body as { error: string }).error, "INVALID_NAV_SNAPSHOT");
+
+      const epochClaim: PortfolioNavClaim = {
+        kind: "PortfolioNAV",
+        vaultId: VAULT_MANAGED,
+        denomAsset: { kind: "Ada" },
+        basis: { kind: "EpochAttested", epochId: 2n, sealedSeq: 1n, strategyNonce: 7n },
+        validity: { validFrom: t0Ms - 5_000n, validTo: t0Ms + 250_000n },
+        grossAssets: 3_100_000_000n,
+        totalLiabilities: 0n,
+        netEquity: 3_100_000_000n,
+      };
+      const epochEnvHex = buildUnsignedEnvelopeHex(epochClaim);
+      const rEpochMismatch = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: {
+          ...basePayload,
+          basisKind: "EPOCH_ID",
+          basisKey: "2:1:7",
+          validFrom: epochClaim.validity.validFrom.toString(),
+          validTo: epochClaim.validity.validTo.toString(),
+          grossAssets: "3100000000",
+          totalLiabilities: "0",
+          netEquity: "3100000000",
+          provenance: "pull_oracle",
+          envelopeCbor: epochEnvHex,
+        },
+      });
+      assert.equal(rEpochMismatch.status, 400);
+      assert.equal((rEpochMismatch.body as { error: string }).error, "INVALID_NAV_SNAPSHOT");
+
+      const rEpochOk = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: {
+          ...basePayload,
+          basisKind: "EPOCH_ID",
+          basisKey: "2:1:7",
+          validFrom: epochClaim.validity.validFrom.toString(),
+          validTo: epochClaim.validity.validTo.toString(),
+          grossAssets: "3100000000",
+          totalLiabilities: "0",
+          netEquity: "3100000000",
+          provenance: "epoch_attested",
+          envelopeCbor: epochEnvHex,
+        },
+      });
+      assert.equal(rEpochOk.status, 201);
+
+      // [M4] Uniform "Invalid HMAC credentials" (no keyId reflection/enumeration) + auth before body buffering
+      const probeKeyId = "secret-probe-key-id-never-reflect";
+      const validSigFormat = `sha256=${"ab".repeat(32)}`;
+      const rUnknownKey = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: {
+          "x-cvs-timestamp": String(fixedNowSec),
+          "x-cvs-signature": validSigFormat,
+          "x-cvs-key-id": probeKeyId,
+        },
+        body: basePayload,
+      });
+      assert.equal(rUnknownKey.status, 401);
+      assert.equal((rUnknownKey.body as { message: string }).message, "Invalid HMAC credentials");
+      assert.equal(JSON.stringify(rUnknownKey.body).includes(probeKeyId), false);
+
+      const rLongKey = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: {
+          "x-cvs-timestamp": String(fixedNowSec),
+          "x-cvs-signature": validSigFormat,
+          "x-cvs-key-id": "k".repeat(200),
+        },
+        body: basePayload,
+      });
+      assert.equal(rLongKey.status, 401);
+      assert.equal((rLongKey.body as { message: string }).message, "Invalid HMAC credentials");
+
+      const rBadSigKnownKey = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: {
+          "x-cvs-timestamp": String(fixedNowSec),
+          "x-cvs-signature": validSigFormat,
+          "x-cvs-key-id": "keeper-1",
+        },
+        body: basePayload,
+      });
+      assert.equal(rBadSigKnownKey.status, 401);
+      assert.equal((rBadSigKnownKey.body as { message: string }).message, "Invalid HMAC credentials");
+
+      // Auth fails BEFORE reading streaming body when unauthenticated or bad bearer
+      let streamPulled = false;
+      const hostileStream = new ReadableStream<Uint8Array>(
+        {
+          pull() {
+            streamPulled = true;
+            throw new Error("Body stream should NOT be read before auth!");
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const noCredReq = new Request("http://indexer.local/v1/internal/nav-snapshots", {
+        method: "POST",
+        body: hostileStream,
+        duplex: "half",
+      } as RequestInit);
+      const rNoCredStream = await router.fetch!(noCredReq);
+      assert.equal(rNoCredStream.status, 401);
+      assert.equal(noCredReq.bodyUsed, false);
+      assert.equal(streamPulled, false);
+
+      const hostileStream2 = new ReadableStream<Uint8Array>(
+        {
+          pull() {
+            streamPulled = true;
+            throw new Error("Body stream should NOT be read on invalid bearer!");
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const badBearerReq = new Request("http://indexer.local/v1/internal/nav-snapshots", {
+        method: "POST",
+        headers: { authorization: "Bearer wrong-token" },
+        body: hostileStream2,
+        duplex: "half",
+      } as RequestInit);
+      const rBadBearerStream = await router.fetch!(badBearerReq);
+      assert.equal(rBadBearerStream.status, 401);
+      assert.equal(badBearerReq.bodyUsed, false);
+      assert.equal(streamPulled, false);
+
+      // [M1] createFetchHandler preserves raw non-UTF-8 Uint8Array body bytes verbatim for HMAC verification
+      const rawNonUtf8 = new Uint8Array([0xff, 0xfe, 0x80, 0x00, 0xc3, 0x28]);
+      const nonUtf8Hash = createHash("sha256").update(rawNonUtf8).digest("hex");
+      const nonUtf8Sig = createHmac("sha256", "r1-default-secret")
+        .update(`POST\n/v1/internal/nav-snapshots\n${fixedNowSec}\n${nonUtf8Hash}`, "utf8")
+        .digest("hex");
+      const fetchHandler = createFetchHandler(router);
+      const rRawBytes = await fetchHandler("http://indexer.local/v1/internal/nav-snapshots", {
+        method: "POST",
+        headers: {
+          "x-cvs-timestamp": String(fixedNowSec),
+          "x-cvs-signature": `sha256=${nonUtf8Sig}`,
+        },
+        body: rawNonUtf8,
+      });
+      // Must pass HMAC verification (NOT 401!) and fail JSON parsing with 400 INVALID_JSON!
+      assert.equal(rRawBytes.status, 400);
+      const rawBytesBody = (await rRawBytes.json()) as { error: string };
+      assert.equal(rawBytesBody.error, "INVALID_JSON");
+
+      // [M2] Path-prefixed reverse-proxied baseUrl HMAC signing + HMAC/Bearer precedence
+      const seenHeaders: Record<string, string>[] = [];
+      const proxyFetch: typeof fetch = async (input, init) => {
+        const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        assert.ok(rawUrl.startsWith("https://proxy.example.com/cvs-prefix/v1/internal/nav-snapshots"));
+        const strippedUrl = rawUrl.replace("https://proxy.example.com/cvs-prefix", "http://indexer.local");
+        const hdrs: Record<string, string> = {};
+        new Headers(init?.headers).forEach((v, k) => {
+          hdrs[k.toLowerCase()] = v;
+        });
+        seenHeaders.push(hdrs);
+        return fetchHandler(strippedUrl, init);
+      };
+      const proxiedClient = new CvsClient({
+        baseUrl: "https://proxy.example.com/cvs-prefix",
+        fetchFn: proxyFetch,
+      });
+      const rProxied = await proxiedClient.publishNavSnapshot(basePayload, {
+        hmacSecret: "r1-keyed-secret",
+        keyId: "keeper-1",
+        bearerToken: "r1-bearer", // must NOT be sent alongside HMAC headers!
+        timestampSec: fixedNowSec,
+      });
+      assert.equal(rProxied.id, bAlias1.id);
+      assert.equal(rProxied.deduplicated, true);
+      assert.equal(seenHeaders[0]!["authorization"], undefined);
+      assert.ok(seenHeaders[0]!["x-cvs-signature"]?.startsWith("sha256="));
+
+      // [H4] positions -> markedBySlot reflection (both by explicit slotId and by slotIndex)
+      const slotA: Hash32 = "11".repeat(32);
+      const slotB: Hash32 = "22".repeat(32);
+      const slot1 = slot0 + 1;
+      const stateWith2Slots: StateDatum = {
+        magic: CVS_MAGIC_HEX,
+        wireVersion: CVS_WIRE_VERSION,
+        vaultId: VAULT_MANAGED,
+        configVersion: 1n,
+        sequence: 2n,
+        idleAssets: 1_000_000_000n,
+        economicSupply: 4_000_000_000n,
+        storageLovelace: 3_000_000n,
+        health: { kind: "Healthy" },
+        pause: null,
+        fees: {
+          owedFees: 0n,
+          feeMgmtRem: 0n,
+          lastFeeTimestamp: t0Ms,
+          hwmNum: 1n,
+          hwmDen: 1n,
+        },
+        managed: {
+          strategyNonce: 8n,
+          deployedValue: 3_000_000_000n,
+          liabilities: 0n,
+          navAnchorNum: 4_000_000_001n,
+          navAnchorDen: 4_000_000_001n,
+          positionSlots: [
+            { slotId: slotB, adapterHash: ADAPTER_HASH, deployedPrincipal: 1_000_000_000n, deadlinePosixMs: null },
+            { slotId: slotA, adapterHash: ADAPTER_HASH, deployedPrincipal: 2_000_000_000n, deadlinePosixMs: null },
+          ],
+        },
+        epoch: null,
+      };
+      ingestor.applyBlock({
+        slot: slot1,
+        blockHash: "b1".repeat(32),
+        height: 2,
+        transactions: [
+          {
+            txId: "a1".repeat(32),
+            inputs: [`${"a0".repeat(32)}#1`],
+            outputs: [
+              {
+                address: scriptAddr(MODULES.stateGuard),
+                value: {
+                  lovelace: 1_003_000_000n,
+                  assets: { [`${VAULT_MANAGED}.${TOKEN_STATE_HEX}`]: 1n },
+                },
+                inlineDatumCbor: bytesToHex(encodePlutusData(encodeStateDatum(stateWith2Slots))),
+              },
+            ],
+          },
+        ],
+      });
+
+      const posPayload = buildMode2Request(
+        slot1,
+        t0Ms,
+        {
+          basisKey: "8",
+          strategyNonce: "8",
+          positions: [
+            {
+              // Mapped by slotIndex=0 -> open position_slots ordered by slot_id ASC -> slotA!
+              slotIndex: 0,
+              protocolId: "liqwid-v2",
+              positionType: "supply",
+              assetValue: "2150000000",
+              debtValue: "50000000",
+            },
+            {
+              // Mapped by explicit slotId -> slotB!
+              slotId: slotB,
+              slotIndex: 99,
+              protocolId: "minswap-v2",
+              positionType: "lp",
+              assetValue: "1050000000",
+              debtValue: "50000000",
+            },
+          ],
+        },
+        { basis: { kind: "StrategyNonceExternal", strategyNonce: 8n } },
+      );
+      const rPos = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: posPayload,
+      });
+      assert.equal(rPos.status, 201);
+
+      const client = new CvsClient({ baseUrl: "http://indexer.local", fetchFn: fetchHandler });
+      const navAfterPos = await client.getNav(VAULT_MANAGED);
+      assert.equal(navAfterPos.positions.length, 2);
+      assert.equal(navAfterPos.positions[0]!.slotId, slotA);
+      assert.equal(navAfterPos.positions[0]!.markedValue, "2100000000"); // 2.15B - 0.05B
+      assert.equal(navAfterPos.positions[1]!.slotId, slotB);
+      assert.equal(navAfterPos.positions[1]!.markedValue, "1000000000"); // 1.05B - 0.05B
+
+      const detailAfterPos = await client.getVault(VAULT_MANAGED);
+      assert.equal(detailAfterPos.nav.positions[0]!.markedValue, "2100000000");
+      assert.equal(detailAfterPos.nav.positions[1]!.markedValue, "1000000000");
+
+      const readAfterPos = await client.readVault(VAULT_MANAGED, { include: ["nav"] });
+      assert.equal(readAfterPos.nav?.positions[0]!.markedValue, "2100000000");
+      assert.equal(readAfterPos.nav?.positions[1]!.markedValue, "1000000000");
+
+      // [H2] + [H3] Already-spent external UTxO race + reorg recovery + backdated asOfSlot clamp
+      const racedExtUtxo = `${"f9".repeat(32)}#0`;
+      const rSnapBeforeSpend = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: buildMode2Request(
+          slot1,
+          t0Ms,
+          { basisKey: "8", strategyNonce: "8", dependsOnUtxos: [racedExtUtxo] },
+          {
+            basis: { kind: "StrategyNonceExternal", strategyNonce: 8n },
+            grossAssets: 3_120_000_000n,
+            totalLiabilities: 20_000_000n,
+            netEquity: 3_100_000_000n,
+          },
+        ),
+      });
+      assert.equal(rSnapBeforeSpend.status, 201);
+      const snapBeforeId = (rSnapBeforeSpend.body as { id: number }).id;
+
+      // Block slot1 + 5 spends racedExtUtxo -> invalidates snapBeforeId AND records spent_nav_dep_utxos
+      const spendSlot = slot1 + 5;
+      ingestor.applyBlock({
+        slot: spendSlot,
+        blockHash: "b6".repeat(32),
+        height: 3,
+        transactions: [
+          {
+            txId: "e6".repeat(32),
+            inputs: [racedExtUtxo],
+            outputs: [{ address: aliceAddr, value: { lovelace: 5_000_000n } }],
+          },
+        ],
+      });
+      const spentRow = db.sqlite
+        .prepare("SELECT spent_slot FROM spent_nav_dep_utxos WHERE utxo_ref = ?")
+        .get(racedExtUtxo) as { spent_slot: number } | undefined;
+      assert.equal(spentRow?.spent_slot, spendSlot);
+
+      // Delayed racing snapshot arrives with backdated asOfSlot = slot0 (< spendSlot) referencing already-spent racedExtUtxo!
+      const racingPayload = buildMode2Request(
+        slot0, // backdated!
+        t0Ms,
+        { basisKey: "8", strategyNonce: "8", dependsOnUtxos: [racedExtUtxo] },
+        {
+          basis: { kind: "StrategyNonceExternal", strategyNonce: 8n },
+          grossAssets: 3_180_000_000n,
+          totalLiabilities: 30_000_000n,
+          netEquity: 3_150_000_000n,
+        },
+      );
+      const rRacing = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: racingPayload,
+      });
+      assert.equal(rRacing.status, 201);
+      // [H3] Backdated asOfSlot clamped to tipSlot (spendSlot)!
+      assert.equal((rRacing.body as { asOfSlot: number }).asOfSlot, spendSlot);
+      // [H2] Immediately marked invalidated at spendSlot & NOT added to activeNavDepUtxos!
+      assert.equal(ingestor.getActiveNavDepUtxos().has(racedExtUtxo), false);
+      const navAfterRace = await client.getNav(VAULT_MANAGED);
+      assert.equal(navAfterRace.staleness.isStale, true);
+      assert.equal(navAfterRace.staleness.invalidatedAtSlot, spendSlot);
+
+      // Replaying an already-invalidated snapshot NEVER un-invalidates it or adds deps to activeNavDepUtxos
+      const rReplayInvalid = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: { ...racingPayload, dependsOnUtxos: [racedExtUtxo, `${"fa".repeat(32)}#1`] },
+      });
+      assert.equal(rReplayInvalid.status, 200);
+      assert.equal(ingestor.getActiveNavDepUtxos().has(`${"fa".repeat(32)}#1`), false);
+
+      // Reorg back to slot1: prunes the clamped racing snapshot, deletes spent_nav_dep_utxos, and restores snapBeforeId!
+      const rb = ingestor.rollbackToSlot(slot1);
+      assert.ok(rb.prunedNavSnapshots >= 1);
+      const spentAfterRb = db.sqlite
+        .prepare("SELECT spent_slot FROM spent_nav_dep_utxos WHERE utxo_ref = ?")
+        .get(racedExtUtxo) as { spent_slot: number } | undefined;
+      assert.equal(spentAfterRb, undefined);
+      const snapRowAfterRb = db.sqlite
+        .prepare("SELECT invalidated_slot FROM nav_snapshots WHERE id = ?")
+        .get(snapBeforeId) as { invalidated_slot: number | null };
+      assert.equal(snapRowAfterRb.invalidated_slot, null);
+      assert.ok(ingestor.getActiveNavDepUtxos().has(racedExtUtxo));
+    } finally {
+      db.close();
+    }
+  });
+});

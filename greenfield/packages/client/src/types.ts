@@ -16,6 +16,9 @@ export type DecimalString = string;
 /** Canonical Cardano output reference string: `"<64-char lowercase txId>#<outputIndex>"`. */
 export type OutRefString = string;
 
+/** 28-byte (56-char lowercase hex) vault minting policy ID. */
+export type VaultId = Hash28;
+
 /** Coherent atomic chain/vault state basis cursor (CVS-ECOSYSTEM §6.3). */
 export interface BasisCursor {
   readonly slot: number;
@@ -313,6 +316,7 @@ export interface NavStalenessDto {
   readonly ageMs: number;
   readonly maxValuationAgeMs: number | null;
   readonly isStale: boolean;
+  readonly invalidatedAtSlot?: number | null;
 }
 
 export interface NavSharePriceDto {
@@ -575,4 +579,61 @@ export interface DiscoverVaultDto {
   readonly stateUtxo: UtxoRefDto | null;
   readonly metadata: VaultMetadataDto | null;
   readonly basis: BasisCursor;
+}
+
+/** External NAV basis discriminator for `POST /v1/internal/nav-snapshots`. */
+export type NavBasisKind = "STRATEGY_NONCE" | "EPOCH_ID";
+
+/** Authentication credentials for `CvsClient.publishNavSnapshot`. */
+export interface PublishNavSnapshotAuth {
+  readonly bearerToken?: string;
+  readonly hmacSecret?: string;
+  readonly keyId?: string;
+  readonly timestampSec?: number;
+  /** Optional canonical path override for HMAC signing (defaults to `"/v1/internal/nav-snapshots"`). */
+  readonly canonicalPath?: string;
+}
+
+/** Marked external position breakdown item attached to an ingested NAV snapshot. */
+export interface PublishNavSnapshotPosition {
+  readonly slotId?: Hash32;
+  readonly slotIndex: number;
+  readonly protocolId: string;
+  readonly positionType: string;
+  readonly assetValue: DecimalString;
+  readonly debtValue: DecimalString;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+/** Strict valuation provenance accepted by `POST /v1/internal/nav-snapshots`. */
+export type PublishNavProvenance = "pull_oracle" | "epoch_attested";
+
+/** Request body for `POST /v1/internal/nav-snapshots`. */
+export interface PublishNavSnapshotRequest {
+  readonly vaultId: VaultId;
+  readonly basisKind: NavBasisKind;
+  readonly basisKey: string;
+  readonly strategyNonce?: DecimalString;
+  readonly asOfSlot: number;
+  readonly validFrom: DecimalString;
+  readonly validTo: DecimalString;
+  readonly grossAssets: DecimalString;
+  readonly totalLiabilities: DecimalString;
+  readonly netEquity: DecimalString;
+  readonly provenance: PublishNavProvenance;
+  readonly envelopeCbor: HexString;
+  readonly positions?: readonly PublishNavSnapshotPosition[];
+  readonly dependsOnUtxos?: readonly OutRefString[];
+}
+
+/** Response body for `POST /v1/internal/nav-snapshots` (`201 Created` or `200 OK` on replay). */
+export interface PublishNavSnapshotResponse {
+  readonly id: number;
+  readonly vaultId: VaultId;
+  readonly basisKind: NavBasisKind;
+  readonly basisKey: string;
+  readonly asOfSlot: number;
+  readonly deduplicated: boolean;
+  readonly dependsOnUtxosCount: number;
+  readonly createdAt: string;
 }

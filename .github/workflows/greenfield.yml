@@ -79,9 +79,9 @@ jobs:
           ruby -ryaml -e '
             doc = YAML.load_file("greenfield/specs/openapi/cvs-api-v1.yaml")
             abort("Expected openapi 3.1.0, got #{doc["openapi"].inspect}") unless doc["openapi"] == "3.1.0"
-            abort("Expected 10 paths, got #{doc["paths"]&.size.inspect}") unless doc["paths"].is_a?(Hash) && doc["paths"].size == 10
+            abort("Expected 11 paths, got #{doc["paths"]&.size.inspect}") unless doc["paths"].is_a?(Hash) && doc["paths"].size == 11
             schemas = doc.dig("components", "schemas")
-            abort("Expected 71 schemas, got #{schemas&.size.inspect}") unless schemas.is_a?(Hash) && schemas.size == 71
+            abort("Expected 76 schemas, got #{schemas&.size.inspect}") unless schemas.is_a?(Hash) && schemas.size == 76
             refs = []
             walk = ->(node) {
               case node
@@ -102,3 +102,63 @@ jobs:
             puts "Validated OpenAPI #{doc["openapi"]}: #{doc["paths"].size} paths, #{schemas.size} schemas, #{refs.size} $refs, #{missing.size} broken"
             abort("Broken $refs: #{missing.inspect}") unless missing.empty?
           '
+
+  ci-adapters:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "greenfield/package-lock.json"
+
+      - uses: aiken-lang/setup-aiken@6c34dba56aaf48922bdb18943d5de25608297650 # v1
+        with:
+          version: v1.1.22
+
+      - name: Install workspace dependencies via lockfile
+        run: npm --prefix greenfield ci --ignore-scripts --no-audit --no-fund
+
+      - name: Liqwid adapter Aiken check, silent-trace build, blueprint freshness, and size gate (< 16,000 B)
+        run: |
+          aiken check greenfield/adapters/liqwid/contracts
+          aiken build --trace-level silent greenfield/adapters/liqwid/contracts
+          git diff --exit-code greenfield/adapters/liqwid/contracts/plutus.json
+          node -e '
+            const fs = require("node:fs");
+            const bp = JSON.parse(fs.readFileSync("greenfield/adapters/liqwid/contracts/plutus.json", "utf8"));
+            const MAX_BYTES = 16000;
+            const sizes = new Map();
+            for (const v of bp.validators) {
+              const name = v.title.split(".").slice(0, 2).join(".");
+              const bytes = v.compiledCode.length / 2;
+              sizes.set(name, Math.max(sizes.get(name) ?? 0, bytes));
+            }
+            let failed = false;
+            for (const [name, bytes] of [...sizes.entries()].sort((a, b) => b[1] - a[1])) {
+              const ok = bytes < MAX_BYTES;
+              console.log(`${ok ? "OK  " : "FAIL"} ${String(bytes).padStart(6)} B  ${name}`);
+              if (!ok) failed = true;
+            }
+            console.log(`Checked ${sizes.size} adapter validators (${bp.validators.length} handlers) against < ${MAX_BYTES} B ceiling.`);
+            if (sizes.size === 0 || failed) process.exit(1);
+          '
+
+      - name: Build core + adapter packages and typecheck adapters
+        working-directory: greenfield
+        run: |
+          npm run build
+          npm run build:adapters
+          npm run typecheck:adapters
+
+      - name: Biome lint adapters
+        run: npm --prefix greenfield run lint:adapters
+
+      - name: Run adapter test suites (compiled dist/ and dev src/)
+        working-directory: greenfield
+        run: |
+          npm run test:adapters:dist
+          npm run test:adapters

@@ -7,6 +7,7 @@ import {
   bytesToHex,
   compareBytes,
   compareOutRef,
+  concatBytes,
   encodePlutusDataHex,
   hexToBytes,
   pdConstr,
@@ -26,6 +27,7 @@ import {
   applyPullOracleValuation,
   applyUplcParams,
   applyVaultMint,
+  hashPlutusScript,
   hashPlutusV3Script,
   loadCvsBlueprint,
   moduleSetFromBlueprint,
@@ -34,6 +36,7 @@ import {
   wrapCborByteString,
   type AppliedScript,
   type CvsBlueprintIndex,
+  type PlutusScriptVersion,
 } from "@cvs/schemas";
 import {
   CARDANO_SLOT_CONFIGS,
@@ -54,6 +57,7 @@ import {
   type MockEd25519Keypair,
   type PlannedCertificate,
   type ProtocolParameters,
+  type ReferenceScriptVersion,
   type SignedTx,
   type SlotConfig,
   type TxAdapter,
@@ -188,10 +192,22 @@ function datumsEqual(a: PlutusData | null, b: PlutusData | null): boolean {
   return encodePlutusDataHex(a) === encodePlutusDataHex(b);
 }
 
+function hashReferenceScript(version: ReferenceScriptVersion, bytes: Uint8Array): Hash28 {
+  if (version === 0) {
+    return blake2b224Hex(concatBytes([new Uint8Array([0]), bytes]));
+  }
+  return hashPlutusScript(version, bytes);
+}
+
 function utxosMatchForLedger(stored: Utxo, supplied: Utxo): boolean {
   const hashA = stored.referenceScriptHash?.toLowerCase() ?? null;
   const hashB = supplied.referenceScriptHash?.toLowerCase() ?? null;
   if (hashA !== hashB) return false;
+  if (hashA !== null) {
+    const verA = stored.referenceScriptVersion ?? 3;
+    const verB = supplied.referenceScriptVersion ?? 3;
+    if (verA !== verB) return false;
+  }
   const cborA = stored.referenceScriptCbor?.toLowerCase() ?? null;
   const cborB = supplied.referenceScriptCbor?.toLowerCase() ?? null;
   if (cborA !== null && cborB !== null && cborA !== cborB) return false;
@@ -216,14 +232,23 @@ function certificateDedupKey(cert: PlannedCertificate): string {
   }
 }
 
-function extractPlutusV3RefScriptCborHex(innerCborHex: HexString): HexString | undefined {
+function extractRefScriptPayload(
+  innerCborHex: HexString,
+): { readonly version: ReferenceScriptVersion; readonly cborHex: HexString } | undefined {
   try {
     const innerBytes = hexToBytes(innerCborHex);
-    // Post-Alonzo #6.24 script_ref payload is a 2-element CBOR array `[3, bstr(scriptBytes)]` -> 0x82 0x03 <bstr>
-    if (innerBytes.length < 3 || innerBytes[0] !== 0x82 || innerBytes[1] !== 0x03) {
+    // Post-Alonzo #6.24 script_ref payload is a 2-element CBOR array `[version, payload]` -> 0x82 <0..3> <payload>
+    if (innerBytes.length < 3 || innerBytes[0] !== 0x82) {
       return undefined;
     }
-    return bytesToHex(unwrapCborByteString(innerBytes.subarray(2)));
+    const ver = innerBytes[1]!;
+    if (ver === 0) {
+      return { version: 0, cborHex: bytesToHex(innerBytes.subarray(2)) };
+    }
+    if (ver === 1 || ver === 2 || ver === 3) {
+      return { version: ver, cborHex: bytesToHex(unwrapCborByteString(innerBytes.subarray(2))) };
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -247,6 +272,7 @@ export class CvsBlueprintRig {
   readonly globalRefScripts: GlobalReferenceScripts;
   readonly refScriptUtxos: Utxo[];
   readonly scriptsByHash: Map<Hash28, AppliedScript>;
+  readonly scriptVersionsByHash: Map<Hash28, PlutusScriptVersion>;
   readonly cip113: Cip113MockRig;
   private nextCustomRefIdx = 100;
   private readonly refTxId: HexString;
@@ -263,6 +289,7 @@ export class CvsBlueprintRig {
     this.modules = moduleSetFromBlueprint(this.blueprint);
     this.registryGuardHash = requireValidatorHash(this.blueprint, "factory.registry_guard");
     this.scriptsByHash = new Map();
+    this.scriptVersionsByHash = new Map();
     this.refScriptUtxos = [];
 
     let idx = 0;
@@ -428,16 +455,23 @@ export class CvsBlueprintRig {
     };
   }
 
-  private publishScriptUtxo(script: AppliedScript, outputIndex: number): Utxo {
+  private publishScriptUtxo(
+    script: AppliedScript,
+    outputIndex: number,
+    version: PlutusScriptVersion = 3,
+    ownerAddress: Address = REF_PUBLISHER_ADDR,
+  ): Utxo {
     const hash = script.hash.toLowerCase();
     this.scriptsByHash.set(hash, script);
+    this.scriptVersionsByHash.set(hash, version);
     const utxo: Utxo = {
       ref: { transactionId: this.refTxId, outputIndex },
-      address: REF_PUBLISHER_ADDR,
+      address: ownerAddress,
       value: mkValue(20_000_000n),
       datum: null,
       referenceScriptHash: hash,
       referenceScriptCbor: script.compiledCodeHex,
+      referenceScriptVersion: version,
     };
     this.refScriptUtxos.push(utxo);
     return utxo;
@@ -452,15 +486,51 @@ export class CvsBlueprintRig {
     return moduleSetFromBlueprint(this.blueprint, opts);
   }
 
-  /** Publish an additional Plutus V3 script (e.g. per-vault `cip113_issuance`) as a reference-script UTxO. */
-  publishScriptRef(script: AppliedScript): Utxo {
-    return this.publishScriptUtxo(script, this.nextCustomRefIdx++);
+  /**
+   * Publish an additional Plutus script (V1/V2/V3) as a reference-script UTxO.
+   * Accepts either a pre-computed `AppliedScript` or raw single-CBOR compiled code hex.
+   */
+  publishScriptRef(
+    scriptOrCborHex: AppliedScript | HexString,
+    version: PlutusScriptVersion = 3,
+    ownerAddress: Address = REF_PUBLISHER_ADDR,
+  ): Utxo {
+    let script: AppliedScript;
+    if (typeof scriptOrCborHex === "string") {
+      const normHex = scriptOrCborHex.toLowerCase();
+      const compiledBytes = hexToBytes(normHex);
+      script = {
+        compiledCodeHex: normHex,
+        compiledBytes,
+        sizeBytes: compiledBytes.length,
+        hash: hashPlutusScript(version, compiledBytes),
+      };
+    } else {
+      const computed = hashPlutusScript(version, scriptOrCborHex.compiledBytes);
+      if (computed !== scriptOrCborHex.hash.toLowerCase()) {
+        throw new Error(
+          `CvsBlueprintRig.publishScriptRef: Plutus V${version} hash mismatch ` +
+            `(declared ${scriptOrCborHex.hash.toLowerCase()}, computed ${computed})`,
+        );
+      }
+      script = scriptOrCborHex;
+    }
+    return this.publishScriptUtxo(script, this.nextCustomRefIdx++, version, ownerAddress);
+  }
+
+  /**
+   * Publish a Plutus V2 script (single-CBOR compiled code hex, e.g. real Mainnet DeFi scripts)
+   * as a reference-script UTxO in one line.
+   */
+  publishV2ScriptRef(cborHex: HexString, ownerAddress: Address = REF_PUBLISHER_ADDR): Utxo {
+    return this.publishScriptRef(cborHex, 2, ownerAddress);
   }
 
   /** Instantiate `vault_mint(seed)` via pure-TS `@cvs/schemas` UPLC parameterization and register it. */
   instantiateVaultMint(seed: OutputReference): AppliedScript {
     const applied = applyVaultMint(this.blueprint, seed);
     this.scriptsByHash.set(applied.hash.toLowerCase(), applied);
+    this.scriptVersionsByHash.set(applied.hash.toLowerCase(), 3);
     return applied;
   }
 
@@ -468,6 +538,7 @@ export class CvsBlueprintRig {
   instantiateFactoryMint(factorySeed: OutputReference): AppliedScript {
     const applied = applyFactoryMint(this.blueprint, factorySeed, this.registryGuardHash);
     this.scriptsByHash.set(applied.hash.toLowerCase(), applied);
+    this.scriptVersionsByHash.set(applied.hash.toLowerCase(), 3);
     return applied;
   }
 
@@ -475,6 +546,7 @@ export class CvsBlueprintRig {
   instantiateCip113Issuance(vaultId: Hash28): AppliedScript {
     const applied = applyCip113Issuance(this.blueprint, vaultId);
     this.scriptsByHash.set(applied.hash.toLowerCase(), applied);
+    this.scriptVersionsByHash.set(applied.hash.toLowerCase(), 3);
     return applied;
   }
 
@@ -485,6 +557,7 @@ export class CvsBlueprintRig {
   ): AppliedScript {
     const applied = applyPullOracleValuation(this.blueprint, threshold, committeePubKeys);
     this.scriptsByHash.set(applied.hash.toLowerCase(), applied);
+    this.scriptVersionsByHash.set(applied.hash.toLowerCase(), 3);
     return applied;
   }
 }
@@ -529,7 +602,10 @@ export class UplcTxAdapter implements TxAdapter {
 
   private readonly utxosByRef = new Map<string, Utxo>();
   private readonly keypairs = new Map<Hash28, MockEd25519Keypair>();
-  private readonly extraScripts = new Map<Hash28, HexString>();
+  private readonly extraScripts = new Map<
+    Hash28,
+    { readonly cborHex: HexString; readonly version: PlutusScriptVersion }
+  >();
   private readonly submittedTxBodyHashes = new Set<Hash32>();
   private readonly registeredStakeCredentials = new Set<string>();
   private syncedRigRefCount = 0;
@@ -582,20 +658,24 @@ export class UplcTxAdapter implements TxAdapter {
     return this.utxosByRef.get(outRefKey(ref));
   }
 
-  registerScript(hash: Hash28, compiledCodeHex: HexString): void {
+  registerScript(
+    hash: Hash28,
+    compiledCodeHex: HexString,
+    version: PlutusScriptVersion = 3,
+  ): void {
     const expectedHash = hash.toLowerCase();
     const normHex = compiledCodeHex.toLowerCase();
-    const computedHash = hashPlutusV3Script(hexToBytes(normHex));
+    const computedHash = hashPlutusScript(version, hexToBytes(normHex));
     if (computedHash !== expectedHash) {
       throw new Error(
-        `UplcTxAdapter.registerScript: Plutus V3 script hash mismatch: declared ${expectedHash}, computed ${computedHash}`,
+        `UplcTxAdapter.registerScript: Plutus V${version} script hash mismatch: declared ${expectedHash}, computed ${computedHash}`,
       );
     }
-    this.extraScripts.set(expectedHash, normHex);
+    this.extraScripts.set(expectedHash, { cborHex: normHex, version });
   }
 
-  registerAppliedScript(script: AppliedScript): void {
-    this.registerScript(script.hash, script.compiledCodeHex);
+  registerAppliedScript(script: AppliedScript, version: PlutusScriptVersion = 3): void {
+    this.registerScript(script.hash, script.compiledCodeHex, version);
   }
 
   /** Returns true if the given 28-byte stake credential hash is currently registered in tracked ledger state. */
@@ -630,9 +710,20 @@ export class UplcTxAdapter implements TxAdapter {
     return out;
   }
 
-  private lookupScriptHex(hash: Hash28): HexString | undefined {
+  private lookupScript(
+    hash: Hash28,
+  ): { readonly cborHex: HexString; readonly version: PlutusScriptVersion } | undefined {
     const norm = hash.toLowerCase();
-    return this.extraScripts.get(norm) ?? this.rig.scriptsByHash.get(norm)?.compiledCodeHex;
+    const extra = this.extraScripts.get(norm);
+    if (extra) return extra;
+    const rigScript = this.rig.scriptsByHash.get(norm);
+    if (rigScript) {
+      return {
+        cborHex: rigScript.compiledCodeHex,
+        version: this.rig.scriptVersionsByHash.get(norm) ?? 3,
+      };
+    }
+    return undefined;
   }
 
   async buildAndEvaluate(plan: TxPlan): Promise<EvaluatedTx> {
@@ -838,24 +929,30 @@ export class UplcTxAdapter implements TxAdapter {
       }
     }
 
-    // Assemble witnessSet.plutusV3Scripts:
+    // Assemble witnessSet Plutus V1/V2/V3 script sets (map keys 3, 6, 7):
     // include explicit `plan.providedScripts` (excluding any already satisfied by `referenceInputs`)
-    // plus any required script NOT satisfied by `referenceInputs`.
-    const witnessScriptHexSet = new Set<HexString>();
+    // plus any required script NOT satisfied by `referenceInputs`, routed to its exact language version.
+    const witnessV1HexSet = new Set<HexString>();
+    const witnessV2HexSet = new Set<HexString>();
+    const witnessV3HexSet = new Set<HexString>();
     for (const s of plan.providedScripts ?? []) {
       const normHex = s.toLowerCase();
       const sHash = hashPlutusV3Script(hexToBytes(normHex));
       if (refProvidedScriptHashes.has(sHash)) continue;
-      witnessScriptHexSet.add(normHex);
+      witnessV3HexSet.add(normHex);
     }
     for (const hash of requiredScriptHashes) {
       if (refProvidedScriptHashes.has(hash)) continue;
-      const scriptHex = this.lookupScriptHex(hash);
-      if (scriptHex) {
-        witnessScriptHexSet.add(scriptHex);
+      const found = this.lookupScript(hash);
+      if (found) {
+        if (found.version === 1) witnessV1HexSet.add(found.cborHex);
+        else if (found.version === 2) witnessV2HexSet.add(found.cborHex);
+        else witnessV3HexSet.add(found.cborHex);
       }
     }
-    const witnessPlutusV3Scripts = [...witnessScriptHexSet].map(hexToBytes);
+    const witnessPlutusV1Scripts = [...witnessV1HexSet].map(hexToBytes);
+    const witnessPlutusV2Scripts = [...witnessV2HexSet].map(hexToBytes);
+    const witnessPlutusV3Scripts = [...witnessV3HexSet].map(hexToBytes);
 
     // Assemble Conway redeemers in canonical tag/index order (Pass 1 placeholder ExUnits)
     const initialRedeemers: ConwayRedeemerEncodeInput[] = [];
@@ -917,26 +1014,43 @@ export class UplcTxAdapter implements TxAdapter {
           `UplcTxAdapter.buildAndEvaluate [${plan.intent}]: output specifies referenceScriptCbor without referenceScriptHash`,
         );
       }
-      let referenceScript: { readonly version: 3; readonly bytes: Uint8Array } | null = null;
+      if (o.referenceScriptHash === null && o.referenceScriptVersion !== undefined) {
+        throw new Error(
+          `UplcTxAdapter.buildAndEvaluate [${plan.intent}]: output specifies referenceScriptVersion without referenceScriptHash`,
+        );
+      }
+      let referenceScript: {
+        readonly version: ReferenceScriptVersion;
+        readonly bytes: Uint8Array;
+      } | null = null;
       if (o.referenceScriptHash !== null) {
         const expectedRefHash = o.referenceScriptHash.toLowerCase();
         const explicitRefCbor = o.referenceScriptCbor?.toLowerCase();
-        const refScriptHex = explicitRefCbor ?? this.lookupScriptHex(expectedRefHash);
+        const lookedUp =
+          explicitRefCbor === undefined ? this.lookupScript(expectedRefHash) : undefined;
+        const refScriptHex = explicitRefCbor ?? lookedUp?.cborHex;
         if (!refScriptHex) {
           throw new Error(
             `UplcTxAdapter.buildAndEvaluate [${plan.intent}]: output declares referenceScriptHash ` +
               `${o.referenceScriptHash} without registered script CBOR`,
           );
         }
+        const refVersion: ReferenceScriptVersion =
+          o.referenceScriptVersion ?? lookedUp?.version ?? 3;
+        if (refVersion !== 0 && refVersion !== 1 && refVersion !== 2 && refVersion !== 3) {
+          throw new Error(
+            `UplcTxAdapter.buildAndEvaluate [${plan.intent}]: unsupported referenceScriptVersion ${String(refVersion)}`,
+          );
+        }
         const refScriptBytes = hexToBytes(refScriptHex);
-        const computedRefHash = hashPlutusV3Script(refScriptBytes);
+        const computedRefHash = hashReferenceScript(refVersion, refScriptBytes);
         if (computedRefHash !== expectedRefHash) {
           throw new Error(
             `UplcTxAdapter.buildAndEvaluate [${plan.intent}]: output referenceScriptCbor hash mismatch ` +
               `(declared ${expectedRefHash}, computed ${computedRefHash})`,
           );
         }
-        referenceScript = { version: 3, bytes: refScriptBytes };
+        referenceScript = { version: refVersion, bytes: refScriptBytes };
       }
       return {
         address: o.address,
@@ -994,11 +1108,13 @@ export class UplcTxAdapter implements TxAdapter {
       donationLovelace: plan.donationLovelace > 0n ? plan.donationLovelace : null,
     };
 
-    // Pass 1: encode Conway CBOR & execute REAL Plutus V3 UPLC via `aiken tx simulate`
+    // Pass 1: encode Conway CBOR & execute REAL Plutus UPLC via `aiken tx simulate`
     const pass1 = encodeConwayTransaction({
       body: bodyInput,
       witnessSet: {
         redeemers: initialRedeemers,
+        ...(witnessPlutusV1Scripts.length > 0 ? { plutusV1Scripts: witnessPlutusV1Scripts } : {}),
+        ...(witnessPlutusV2Scripts.length > 0 ? { plutusV2Scripts: witnessPlutusV2Scripts } : {}),
         plutusV3Scripts: witnessPlutusV3Scripts,
       },
       isValid: true,
@@ -1051,6 +1167,8 @@ export class UplcTxAdapter implements TxAdapter {
       body: bodyInput,
       witnessSet: {
         redeemers: finalRedeemers,
+        ...(witnessPlutusV1Scripts.length > 0 ? { plutusV1Scripts: witnessPlutusV1Scripts } : {}),
+        ...(witnessPlutusV2Scripts.length > 0 ? { plutusV2Scripts: witnessPlutusV2Scripts } : {}),
         plutusV3Scripts: witnessPlutusV3Scripts,
       },
       isValid: true,
@@ -1239,30 +1357,50 @@ export class UplcTxAdapter implements TxAdapter {
       }
     }
 
-    // Stage all produced outputs & newly discovered Plutus V3 reference scripts BEFORE mutating state.
-    const stagedExtraScripts = new Map<Hash28, HexString>();
+    // Stage all produced outputs & newly discovered reference scripts BEFORE mutating state.
+    const stagedExtraScripts = new Map<
+      Hash28,
+      { readonly cborHex: HexString; readonly version: PlutusScriptVersion }
+    >();
     const produced: Utxo[] = decoded.body.outputs.map((out, outputIndex) => {
       let referenceScriptCbor: HexString | undefined;
+      let referenceScriptVersion: ReferenceScriptVersion | undefined;
       if (out.referenceScriptHash !== null) {
         const expectedHash = out.referenceScriptHash.toLowerCase();
-        if (out.referenceScript?.version === 3) {
-          referenceScriptCbor =
-            extractPlutusV3RefScriptCborHex(out.referenceScript.cborHex)?.toLowerCase() ??
-            this.lookupScriptHex(expectedHash)?.toLowerCase();
-        } else if (out.referenceScript === null) {
-          referenceScriptCbor = this.lookupScriptHex(expectedHash)?.toLowerCase();
+        if (out.referenceScript !== null) {
+          referenceScriptVersion = out.referenceScript.version;
+          const extracted = extractRefScriptPayload(out.referenceScript.cborHex);
+          if (extracted && extracted.version === out.referenceScript.version) {
+            referenceScriptCbor = extracted.cborHex.toLowerCase();
+          } else {
+            const lookedUp = this.lookupScript(expectedHash);
+            if (lookedUp && lookedUp.version === out.referenceScript.version) {
+              referenceScriptCbor = lookedUp.cborHex.toLowerCase();
+            }
+          }
+        } else {
+          const lookedUp = this.lookupScript(expectedHash);
+          if (lookedUp) {
+            referenceScriptCbor = lookedUp.cborHex.toLowerCase();
+            referenceScriptVersion = lookedUp.version;
+          }
         }
 
         if (referenceScriptCbor !== undefined) {
-          const computedHash = hashPlutusV3Script(hexToBytes(referenceScriptCbor));
+          const version: ReferenceScriptVersion = referenceScriptVersion ?? 3;
+          const computedHash = hashReferenceScript(version, hexToBytes(referenceScriptCbor));
           if (computedHash !== expectedHash) {
             throw new Error(
-              `UplcTxAdapter.applySignedTxToLedger: output[${outputIndex}] Plutus V3 referenceScript hash mismatch ` +
+              `UplcTxAdapter.applySignedTxToLedger: output[${outputIndex}] referenceScript (v${version}) hash mismatch ` +
                 `(declared ${expectedHash}, computed ${computedHash})`,
             );
           }
-          if (!this.lookupScriptHex(expectedHash) && !stagedExtraScripts.has(expectedHash)) {
-            stagedExtraScripts.set(expectedHash, referenceScriptCbor);
+          if (
+            (version === 1 || version === 2 || version === 3) &&
+            !this.lookupScript(expectedHash) &&
+            !stagedExtraScripts.has(expectedHash)
+          ) {
+            stagedExtraScripts.set(expectedHash, { cborHex: referenceScriptCbor, version });
           }
         }
       }
@@ -1273,6 +1411,7 @@ export class UplcTxAdapter implements TxAdapter {
         datum: out.inlineDatum,
         referenceScriptHash: out.referenceScriptHash,
         ...(referenceScriptCbor !== undefined ? { referenceScriptCbor } : {}),
+        ...(referenceScriptVersion !== undefined ? { referenceScriptVersion } : {}),
       };
     });
 
@@ -1302,8 +1441,8 @@ export class UplcTxAdapter implements TxAdapter {
     for (const key of spentKeys) {
       this.utxosByRef.delete(key);
     }
-    for (const [hash, cborHex] of stagedExtraScripts) {
-      this.extraScripts.set(hash, cborHex);
+    for (const [hash, entry] of stagedExtraScripts) {
+      this.extraScripts.set(hash, entry);
     }
     for (const u of produced) {
       this.utxosByRef.set(outRefKey(u.ref), u);

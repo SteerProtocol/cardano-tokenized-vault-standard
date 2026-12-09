@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "adapters/*"
   ],
   "scripts": {
     "test": "node --conditions=development --test 'packages/*/test/*.test.ts'",
@@ -12,7 +13,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -b tsconfig.build.json",
     "build:clean": "tsc -b --clean tsconfig.build.json",
-    "lint": "biome lint packages"
+    "lint": "biome lint packages",
+    "build:adapters": "tsc -b tsconfig.adapters.build.json",
+    "typecheck:adapters": "tsc -p tsconfig.adapters.json --noEmit",
+    "lint:adapters": "biome lint adapters",
+    "test:adapters": "node --conditions=development --test 'adapters/*/test/*.test.ts'",
+    "test:adapters:dist": "node --test 'adapters/*/test/*.test.ts'"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",

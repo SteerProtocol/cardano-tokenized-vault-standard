@@ -13,6 +13,7 @@ import {
   PAUSE_ENTRY,
   PAUSE_EXIT,
   accrueFees,
+  bytesToHex,
   evalPause,
   navWithinCircuitBreaker,
   owedFeesOf,
@@ -21,6 +22,7 @@ import {
   quoteRedeem,
   quoteWithdraw,
   ratchetHwmOnReentry,
+  utf8ToBytes,
   validPosixMs,
   validSQty,
   validUQty,
@@ -52,6 +54,9 @@ import type {
   OutRefString,
   PaginatedResponse,
   PauseStateDto,
+  PublishNavSnapshotAuth,
+  PublishNavSnapshotRequest,
+  PublishNavSnapshotResponse,
   RequestDto,
   SyncPreviewOp,
   SyncQuoteItem,
@@ -119,6 +124,37 @@ export function parseSQty(raw: unknown): bigint {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toArrayBufferCopy(bytes: Uint8Array): ArrayBuffer {
+  const ab = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(ab).set(bytes);
+  return ab;
+}
+
+async function webCryptoSha256Hex(bytes: Uint8Array): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error("WebCrypto SubtleCrypto is unavailable for SHA-256 hashing");
+  }
+  const digest = await subtle.digest("SHA-256", toArrayBufferCopy(bytes));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+async function webCryptoHmacSha256Hex(secret: string, message: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error("WebCrypto SubtleCrypto is unavailable for HMAC-SHA256 signing");
+  }
+  const key = await subtle.importKey(
+    "raw",
+    toArrayBufferCopy(utf8ToBytes(secret)),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await subtle.sign("HMAC", key, toArrayBufferCopy(utf8ToBytes(message)));
+  return bytesToHex(new Uint8Array(sig));
 }
 
 function validateBaseUrl(baseUrl: string): string {
@@ -664,23 +700,40 @@ export class CvsClient {
 
   private async requestJson<T>(
     path: string,
-    init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+    init: {
+      method?: string;
+      body?: unknown;
+      rawBody?: string;
+      extraHeaders?: Readonly<Record<string, string>>;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<T> {
     const headers = new Headers();
     headers.set("accept", "application/json");
-    if (init.body !== undefined) {
+    if (init.body !== undefined || init.rawBody !== undefined) {
       headers.set("content-type", "application/json");
     }
     this.defaultHeaders.forEach((value, key) => {
       headers.set(key, value);
     });
+    if (init.extraHeaders !== undefined) {
+      for (const [key, value] of Object.entries(init.extraHeaders)) {
+        headers.set(key, value);
+      }
+    }
 
     const signal = this.resolveSignal(init.signal);
     const fn = this.fetchFn;
+    const payload =
+      init.rawBody !== undefined
+        ? init.rawBody
+        : init.body !== undefined
+          ? JSON.stringify(init.body)
+          : undefined;
     const res = await fn(`${this.baseUrl}${path}`, {
       method: init.method ?? "GET",
       headers,
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      body: payload,
       ...(signal !== undefined ? { signal } : {}),
     });
 
@@ -924,6 +977,67 @@ export class CvsClient {
     const name = validateShareAssetNameHex(shareAssetNameHex);
     const qs = new URLSearchParams({ share: `${policy}.${name}` });
     return this.requestJson<DiscoverVaultDto>(`/v1/discover?${qs.toString()}`, {
+      signal: opts.signal,
+    });
+  }
+
+  /**
+   * 11. `POST /v1/internal/nav-snapshots`
+   * Authenticated internal NAV snapshot publication using pure WebCrypto HMAC-SHA256
+   * (`X-CVS-Timestamp`, `X-CVS-Signature`, optional `X-CVS-Key-Id`) or Bearer token.
+   */
+  async publishNavSnapshot(
+    request: PublishNavSnapshotRequest,
+    auth: PublishNavSnapshotAuth,
+    opts: RequestOptions = {},
+  ): Promise<PublishNavSnapshotResponse> {
+    if (!isRecord(request)) {
+      throw new Error("Invalid publishNavSnapshot request: expected an object");
+    }
+    const normalizedVaultId = validateVaultId(request.vaultId);
+    const hasBearer = typeof auth?.bearerToken === "string" && auth.bearerToken.length > 0;
+    const hasHmac = typeof auth?.hmacSecret === "string" && auth.hmacSecret.length > 0;
+    if (!hasBearer && !hasHmac) {
+      throw new Error("publishNavSnapshot requires auth.bearerToken or auth.hmacSecret");
+    }
+
+    const payloadObj: PublishNavSnapshotRequest = {
+      ...request,
+      vaultId: normalizedVaultId,
+    };
+    const rawBody = JSON.stringify(payloadObj);
+    const path = "/v1/internal/nav-snapshots";
+    const extraHeaders: Record<string, string> = {};
+
+    if (hasHmac) {
+      const ts =
+        auth.timestampSec !== undefined ? auth.timestampSec : Math.floor(Date.now() / 1000);
+      if (!Number.isSafeInteger(ts) || ts < 0) {
+        throw new Error(`Invalid publishNavSnapshot auth.timestampSec: ${String(ts)}`);
+      }
+      const rawCanonicalPath = auth.canonicalPath ?? path;
+      if (typeof rawCanonicalPath !== "string" || !rawCanonicalPath.startsWith("/")) {
+        throw new Error(
+          `Invalid publishNavSnapshot auth.canonicalPath (expected leading "/"): ${String(rawCanonicalPath)}`,
+        );
+      }
+      const pathname = rawCanonicalPath.replace(/\/+$/, "") || "/";
+      const bodyHashHex = await webCryptoSha256Hex(utf8ToBytes(rawBody));
+      const canonical = `POST\n${pathname}\n${String(ts)}\n${bodyHashHex}`;
+      const sigHex = await webCryptoHmacSha256Hex(auth.hmacSecret!, canonical);
+      extraHeaders["x-cvs-timestamp"] = String(ts);
+      extraHeaders["x-cvs-signature"] = `sha256=${sigHex}`;
+      if (auth.keyId !== undefined && auth.keyId.length > 0) {
+        extraHeaders["x-cvs-key-id"] = auth.keyId;
+      }
+    } else if (hasBearer) {
+      extraHeaders["authorization"] = `Bearer ${auth.bearerToken!}`;
+    }
+
+    return this.requestJson<PublishNavSnapshotResponse>(path, {
+      method: "POST",
+      rawBody,
+      extraHeaders,
       signal: opts.signal,
     });
   }

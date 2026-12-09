@@ -14,7 +14,6 @@ import {
   PAUSE_ASYNC_REQUEST,
   PAUSE_ENTRY,
   PAUSE_EXIT,
-  TOKEN_STATE_HEX,
   accrueFees,
   compareOutRef,
   decodePlutusData,
@@ -32,7 +31,6 @@ import {
   type Hash28,
   type RequestDatum,
   type RequestKind,
-  type RoleAuth,
   type ValuationEnvelope,
 } from "@cvs/core";
 import {
@@ -48,10 +46,8 @@ import {
   addressesEqual,
   assetKey,
   buildSettleBatchTx,
-  companionCustodyAddress,
   decodeConwayTransaction,
   hexEq,
-  mkValue,
   shareAssetOf,
   snapValidityRangeToSlots,
   validPlbAddress,
@@ -73,7 +69,6 @@ import type {
 import {
   assertKeeperWalletEconomics,
   assertValidKeeperWalletConfig,
-  assetsEqual,
   buildCompanionCustodyUtxos,
   buildRequestEscrowUtxo,
   buildStateUtxoFromRead,
@@ -82,6 +77,9 @@ import {
   collectVaultCip113Protocols,
   decodeOrReconstructStateDatum,
   dedupHashes,
+  enrichManagedCompanionCustody,
+  enrichManagedStateUtxo,
+  extractMatchingPortfolioNav,
   floorPosixMsToSlotStart,
   formatError,
   isKeeperOwnedAddress,
@@ -93,8 +91,10 @@ import {
   parsePosixMs,
   parseRoleAuth,
   parseValueMap,
+  refreshPinnedExpectedBasis,
   safeNowMs,
   utxoHasPolicy,
+  witnessMatchesRoleAuth,
 } from "./utils.ts";
 
 const MIN_BRANCH_B_FUNDED_CLAIM_ADA = 3_400_000n;
@@ -128,30 +128,6 @@ interface SimulatedCandidate {
   readonly settlerFee: bigint;
   readonly usesUnderlyingEscrow: boolean;
   readonly usesShareEscrow: boolean;
-}
-
-function witnessMatchesRoleAuth(w: RoleAuthWitness, allowed: readonly RoleAuth[]): boolean {
-  for (const a of allowed) {
-    if (w.kind === "Key" && a.kind === "Key" && hexEq(w.vkh, a.vkh)) {
-      return true;
-    }
-    if (
-      w.kind === "WithdrawScript" &&
-      a.kind === "WithdrawScript" &&
-      hexEq(w.scriptHash, a.scriptHash)
-    ) {
-      return true;
-    }
-    if (w.kind === "CapabilityNft" && a.kind === "CapabilityNft") {
-      const targetKey = assetKey(a.policy, a.name).toLowerCase();
-      for (const [k, qty] of Object.entries(w.nftUtxo.value.assets)) {
-        if (qty >= 1n && k.toLowerCase() === targetKey) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
 }
 
 function resolveEffectiveSettlerAuth(
@@ -191,23 +167,6 @@ function resolveEffectiveSettlerAuth(
   return { ok: false };
 }
 
-function refreshPinnedExpectedBasis(
-  pinnedKeys: readonly (keyof BasisCursor)[],
-  prev: ExpectedBasis | undefined,
-  current: BasisCursor,
-): { readonly next: ExpectedBasis; readonly progressed: boolean } {
-  const next: Record<string, unknown> = {};
-  let progressed = false;
-  for (const k of pinnedKeys) {
-    const curVal = current[k];
-    next[k] = curVal;
-    if (prev?.[k] !== curVal) {
-      progressed = true;
-    }
-  }
-  return { next: next as ExpectedBasis, progressed };
-}
-
 function normalizeRequestKind(raw: string): RequestKind | null {
   if (raw === "deposit" || raw === "DepositExactGross") return "DepositExactGross";
   if (raw === "redeem" || raw === "RedeemExactShares") return "RedeemExactShares";
@@ -218,20 +177,6 @@ function normalizeDeliveryMode(raw: string): DeliveryMode | null {
   if (raw === "funded_claim" || raw === "FundedClaim") return "FundedClaim";
   if (raw === "direct_delivery" || raw === "DirectDelivery") return "DirectDelivery";
   return null;
-}
-
-function extractMatchingPortfolioNav(
-  envelope: ValuationEnvelope,
-  vaultId: Hash28,
-  underlying: Asset,
-): Extract<ValuationEnvelope["claims"][number], { readonly kind: "PortfolioNAV" }> | null {
-  const matched = envelope.claims.filter(
-    (c): c is Extract<ValuationEnvelope["claims"][number], { readonly kind: "PortfolioNAV" }> =>
-      c.kind === "PortfolioNAV" &&
-      hexEq(c.vaultId, vaultId) &&
-      assetsEqual(c.denomAsset, underlying),
-  );
-  return matched.length === 1 ? matched[0]! : null;
 }
 
 export class SettleBatchWorker {
@@ -396,37 +341,11 @@ export class SettleBatchWorker {
         }
 
         const terms = config.terms;
-        let stateUtxo = buildStateUtxoFromRead(readRes, config, state);
-        if (terms.accountingProfile.kind === "ManagedVault") {
-          try {
-            const liveStateUtxos = await this.adapter.getUtxosAt(stateUtxo.address);
-            const liveState = liveStateUtxos.find(
-              (u) => compareOutRef(u.ref, stateUtxo.ref) === 0,
-            );
-            if (liveState) {
-              const stateBeaconKey = assetKey(config.vaultId, TOKEN_STATE_HEX).toLowerCase();
-              const underlyingKey =
-                terms.underlying.kind === "NativeAsset"
-                  ? assetKey(terms.underlying.policy, terms.underlying.name).toLowerCase()
-                  : null;
-              const mergedAssets: Record<string, bigint> = { ...stateUtxo.value.assets };
-              for (const [k, qty] of Object.entries(liveState.value.assets)) {
-                if (qty <= 0n) continue;
-                const lk = k.toLowerCase();
-                if (lk === stateBeaconKey || (underlyingKey !== null && lk === underlyingKey)) {
-                  continue;
-                }
-                mergedAssets[lk] = qty;
-              }
-              stateUtxo = {
-                ...stateUtxo,
-                value: mkValue(stateUtxo.value.lovelace, mergedAssets),
-              };
-            }
-          } catch {
-            // Fall back to reconstructed stateUtxo if live lookup is unavailable
-          }
-        }
+        const stateUtxo = await enrichManagedStateUtxo(
+          this.adapter,
+          config,
+          buildStateUtxoFromRead(readRes, config, state),
+        );
 
         const configRef = parseOutRef(readRes.context.configUtxo.utxoRef);
         const currentSlotMs = floorPosixMsToSlotStart(now, this.wallet.slotConfig);
@@ -1035,43 +954,11 @@ export class SettleBatchWorker {
             }
           }
           // M3: Enrich ManagedVault companion custody UTxOs with live non-underlying Tier-1 receipts (`custody.ak:226`)
-          if (terms.accountingProfile.kind === "ManagedVault") {
-            try {
-              const liveCustodyUtxos = await this.adapter.getUtxosAt(
-                companionCustodyAddress(
-                  terms.underlyingCip113.programmableLogicBase,
-                  vault.vaultId,
-                ),
-              );
-              const liveByRef = new Map<string, Utxo>();
-              for (const u of liveCustodyUtxos) {
-                liveByRef.set(outRefKey(u.ref), u);
-              }
-              const underlyingKey =
-                terms.underlying.kind === "NativeAsset"
-                  ? assetKey(terms.underlying.policy, terms.underlying.name).toLowerCase()
-                  : null;
-              companionCustodyInputs = companionCustodyInputs.map((u) => {
-                const live = liveByRef.get(outRefKey(u.ref));
-                if (!live) return u;
-                const mergedAssets: Record<string, bigint> = { ...u.value.assets };
-                for (const [k, qty] of Object.entries(live.value.assets)) {
-                  if (qty <= 0n) continue;
-                  const lk = k.toLowerCase();
-                  if (underlyingKey !== null && lk === underlyingKey) continue;
-                  mergedAssets[lk] = qty;
-                }
-                const mergedLovelace =
-                  live.value.lovelace > u.value.lovelace ? live.value.lovelace : u.value.lovelace;
-                return {
-                  ...u,
-                  value: mkValue(mergedLovelace, mergedAssets),
-                };
-              });
-            } catch {
-              // Fall back to indexer-reconstructed companionCustodyInputs if live lookup is unavailable
-            }
-          }
+          companionCustodyInputs = await enrichManagedCompanionCustody(
+            this.adapter,
+            config,
+            companionCustodyInputs,
+          );
         }
 
         const globalRefs = mergeGlobalRefs(vault.globalRefs, readRes.context.referenceScripts);

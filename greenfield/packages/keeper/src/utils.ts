@@ -4,11 +4,14 @@
 import {
   CVS_MAGIC_HEX,
   CVS_WIRE_VERSION,
+  MAX_VALUATION_CLAIMS,
   TOKEN_STATE_HEX,
   bytesToHex,
+  compareOutRef,
   decodePlutusData,
   hexToBytes,
   validPosixMs,
+  validSQty,
   validUQty,
   validUQtyPos,
   type Address,
@@ -24,10 +27,23 @@ import {
   type RecoveryHeader,
   type RoleAuth,
   type StateDatum,
+  type ValuationEnvelope,
 } from "@cvs/core";
-import { parseUQty, type Cip113CustodyUtxoDto, type DecimalString, type FeeStateDto, type HealthStateDto, type OutRefString, type PauseStateDto, type VaultReadResponse } from "@cvs/client";
+import {
+  parseUQty,
+  type BasisCursor,
+  type Cip113CustodyUtxoDto,
+  type DecimalString,
+  type ExpectedBasis,
+  type FeeStateDto,
+  type HealthStateDto,
+  type OutRefString,
+  type PauseStateDto,
+  type VaultReadResponse,
+} from "@cvs/client";
 import {
   decodeStateDatum,
+  decodeValuationEnvelope,
   encodeClaimEscrowDatum,
   encodeRequestEscrowDatum,
   encodeStateDatum,
@@ -43,12 +59,16 @@ import {
   posixMsToSlot,
   requestEscrowAddress,
   slotToPosixMs,
+  snapValidityRangeToSlots,
   type Cip113AssetContext,
   type GlobalReferenceScripts,
+  type PortfolioNavClaim,
   type RoleAuthWitness,
   type SlotConfig,
   type TransactionApproval,
+  type TxAdapter,
   type Utxo,
+  type ValuationTxInput,
   type Value,
 } from "@cvs/tx";
 import type { KeeperWalletConfig, VaultKeeperConfig } from "./types.ts";
@@ -851,4 +871,339 @@ export function assertKeeperWalletEconomics(
       `Keeper economic gate (${label}): net lovelace delta (${lovelaceDelta}) below minimum (${policy.minLovelaceDelta})`,
     );
   }
+}
+
+/**
+ * Check whether a keeper `RoleAuthWitness` satisfies any entry in an allowed `RoleAuth` list.
+ */
+export function witnessMatchesRoleAuth(
+  w: RoleAuthWitness,
+  allowed: readonly RoleAuth[],
+): boolean {
+  for (const a of allowed) {
+    if (w.kind === "Key" && a.kind === "Key" && hexEq(w.vkh, a.vkh)) {
+      return true;
+    }
+    if (
+      w.kind === "WithdrawScript" &&
+      a.kind === "WithdrawScript" &&
+      hexEq(w.scriptHash, a.scriptHash)
+    ) {
+      return true;
+    }
+    if (w.kind === "CapabilityNft" && a.kind === "CapabilityNft") {
+      const targetKey = assetKey(a.policy, a.name).toLowerCase();
+      for (const [k, qty] of Object.entries(w.nftUtxo.value.assets)) {
+        if (qty >= 1n && k.toLowerCase() === targetKey) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Refresh ONLY the pinned keys of `expectedBasis` from a `409 BASIS_MISMATCH` `currentBasis`,
+ * reporting whether at least one pinned field progressed.
+ */
+export function refreshPinnedExpectedBasis(
+  pinnedKeys: readonly (keyof BasisCursor)[],
+  prev: ExpectedBasis | undefined,
+  current: BasisCursor,
+): { readonly next: ExpectedBasis; readonly progressed: boolean } {
+  const next: Record<string, unknown> = {};
+  let progressed = false;
+  for (const k of pinnedKeys) {
+    const curVal = current[k];
+    next[k] = curVal;
+    if (prev?.[k] !== curVal) {
+      progressed = true;
+    }
+  }
+  return { next: next as ExpectedBasis, progressed };
+}
+
+/**
+ * Extract the unique `PortfolioNAV` claim matching `(vaultId, underlying)` from a `ValuationEnvelope`.
+ * Returns `null` if zero or multiple claims match.
+ */
+export function extractMatchingPortfolioNav(
+  envelope: ValuationEnvelope,
+  vaultId: Hash28,
+  underlying: Asset,
+): PortfolioNavClaim | null {
+  const matched = envelope.claims.filter(
+    (c): c is PortfolioNavClaim =>
+      c.kind === "PortfolioNAV" &&
+      hexEq(c.vaultId, vaultId) &&
+      assetsEqual(c.denomAsset, underlying),
+  );
+  return matched.length === 1 ? matched[0]! : null;
+}
+
+/**
+ * Enrich a `ManagedVault` state UTxO with live non-beacon, non-underlying Tier-1 receipt tokens
+ * from `adapter.getUtxosAt(stateUtxo.address)`. Falls back gracefully to `stateUtxo` if unavailable.
+ */
+export async function enrichManagedStateUtxo(
+  adapter: TxAdapter,
+  config: ConfigDatum,
+  stateUtxo: Utxo,
+): Promise<Utxo> {
+  const terms = config.terms;
+  if (terms.accountingProfile.kind !== "ManagedVault") {
+    return stateUtxo;
+  }
+  try {
+    const liveStateUtxos = await adapter.getUtxosAt(stateUtxo.address);
+    const liveState = liveStateUtxos.find((u) => compareOutRef(u.ref, stateUtxo.ref) === 0);
+    if (!liveState) return stateUtxo;
+
+    const stateBeaconKey = assetKey(config.vaultId, TOKEN_STATE_HEX).toLowerCase();
+    const underlyingKey =
+      terms.underlying.kind === "NativeAsset"
+        ? assetKey(terms.underlying.policy, terms.underlying.name).toLowerCase()
+        : null;
+    const mergedAssets: Record<string, bigint> = { ...stateUtxo.value.assets };
+    for (const [k, qty] of Object.entries(liveState.value.assets)) {
+      if (qty <= 0n) continue;
+      const lk = k.toLowerCase();
+      if (lk === stateBeaconKey || (underlyingKey !== null && lk === underlyingKey)) {
+        continue;
+      }
+      mergedAssets[lk] = qty;
+    }
+    return {
+      ...stateUtxo,
+      value: mkValue(stateUtxo.value.lovelace, mergedAssets),
+    };
+  } catch {
+    return stateUtxo;
+  }
+}
+
+/**
+ * Enrich `ManagedVault` CIP-113 companion custody UTxOs with live non-underlying Tier-1 receipt tokens
+ * (`custody.ak:226`). Falls back gracefully to the input list if live lookup is unavailable.
+ */
+export async function enrichManagedCompanionCustody(
+  adapter: TxAdapter,
+  config: ConfigDatum,
+  companionCustodyInputs: readonly Utxo[],
+): Promise<Utxo[]> {
+  const terms = config.terms;
+  if (
+    terms.accountingProfile.kind !== "ManagedVault" ||
+    terms.underlyingCip113 === null ||
+    companionCustodyInputs.length === 0
+  ) {
+    return [...companionCustodyInputs];
+  }
+  try {
+    const liveCustodyUtxos = await adapter.getUtxosAt(
+      companionCustodyAddress(terms.underlyingCip113.programmableLogicBase, config.vaultId),
+    );
+    const liveByRef = new Map<string, Utxo>();
+    for (const u of liveCustodyUtxos) {
+      liveByRef.set(outRefKey(u.ref), u);
+    }
+    const underlyingKey =
+      terms.underlying.kind === "NativeAsset"
+        ? assetKey(terms.underlying.policy, terms.underlying.name).toLowerCase()
+        : null;
+    return companionCustodyInputs.map((u) => {
+      const live = liveByRef.get(outRefKey(u.ref));
+      if (!live) return u;
+      const mergedAssets: Record<string, bigint> = { ...u.value.assets };
+      for (const [k, qty] of Object.entries(live.value.assets)) {
+        if (qty <= 0n) continue;
+        const lk = k.toLowerCase();
+        if (underlyingKey !== null && lk === underlyingKey) continue;
+        mergedAssets[lk] = qty;
+      }
+      const mergedLovelace =
+        live.value.lovelace > u.value.lovelace ? live.value.lovelace : u.value.lovelace;
+      return {
+        ...u,
+        value: mkValue(mergedLovelace, mergedAssets),
+      };
+    });
+  } catch {
+    return [...companionCustodyInputs];
+  }
+}
+
+/** Resolve a keeper `RoleAuthWitness` matching a single governance `RoleAuth` (including `signerAddress` key fallback). */
+export function resolveRoleWitness(
+  role: RoleAuth | null,
+  wallet: KeeperWalletConfig,
+): RoleAuthWitness | null {
+  if (role === null) return null;
+  for (const w of normalizeAuthList(wallet.auth)) {
+    if (witnessMatchesRoleAuth(w, [role])) return w;
+  }
+  if (
+    role.kind === "Key" &&
+    wallet.signerAddress.paymentCredential.type === "VerificationKey" &&
+    hexEq(wallet.signerAddress.paymentCredential.hash, role.vkh)
+  ) {
+    return { kind: "Key", vkh: role.vkh };
+  }
+  return null;
+}
+
+const DEFAULT_KEEPER_VALIDITY_WINDOW_MS = 120_000n;
+
+/** Compute a slot-snapped validity range respecting `maxTxValidityMs` and optional upper cap. */
+export function computeSnappedValidityWindow(
+  config: ConfigDatum,
+  state: StateDatum,
+  vault: VaultKeeperConfig,
+  currentSlotMs: bigint,
+  slotConfig: SlotConfig,
+  maxUpperCap?: bigint,
+): ReturnType<typeof snapValidityRangeToSlots> | null {
+  const { terms } = config;
+  let windowMs =
+    vault.validityWindowMs ??
+    (terms.maxTxValidityMs > 0n && terms.maxTxValidityMs < DEFAULT_KEEPER_VALIDITY_WINDOW_MS
+      ? terms.maxTxValidityMs
+      : DEFAULT_KEEPER_VALIDITY_WINDOW_MS);
+  if (
+    terms.fees.managementBps > 0n &&
+    state.fees !== null &&
+    terms.maxTxValidityMs > 0n &&
+    windowMs > terms.maxTxValidityMs
+  ) {
+    windowMs = terms.maxTxValidityMs;
+  }
+  let rawUpper = currentSlotMs + windowMs;
+  if (maxUpperCap !== undefined && maxUpperCap < rawUpper) rawUpper = maxUpperCap;
+  if (currentSlotMs >= rawUpper) return null;
+  try {
+    return snapValidityRangeToSlots(currentSlotMs, rawUpper, slotConfig);
+  } catch {
+    return null;
+  }
+}
+
+export interface ParsedManagedValuation {
+  readonly valuation: ValuationTxInput;
+  readonly e0: bigint;
+  readonly deployedNext: bigint;
+  readonly liabilitiesNext: bigint;
+  readonly snapped: ReturnType<typeof snapValidityRangeToSlots>;
+}
+
+/** Decode and validate a ManagedVault `ValuationEnvelope` from `VaultReadResponse.context` (Modes 1/2/3). */
+export function parseManagedValuationFromRead(
+  readRes: VaultReadResponse,
+  vault: VaultKeeperConfig,
+  state: StateDatum,
+  stateUtxo: Utxo,
+  currentSlotMs: bigint,
+  slotConfig: SlotConfig,
+): { readonly ok: true; readonly data: ParsedManagedValuation } | { readonly ok: false; readonly reason: string } {
+  const { config } = vault;
+  const terms = config.terms;
+  if (terms.accountingProfile.kind !== "ManagedVault" || state.managed === null) {
+    return { ok: false, reason: "missing_managed_state" };
+  }
+  const envCbor = readRes.context?.valuationEnvelopeCbor;
+  if (!envCbor || envCbor.length === 0) return { ok: false, reason: "missing_valuation_envelope" };
+  let envelope: ValuationEnvelope;
+  try {
+    envelope = decodeValuationEnvelope(decodePlutusData(hexToBytes(envCbor)));
+  } catch {
+    return { ok: false, reason: "invalid_valuation_envelope" };
+  }
+  if (
+    !hexEq(envelope.magic, CVS_MAGIC_HEX) ||
+    envelope.wireVersion !== CVS_WIRE_VERSION ||
+    envelope.claims.length < 1 ||
+    envelope.claims.length > MAX_VALUATION_CLAIMS
+  ) {
+    return { ok: false, reason: "invalid_valuation_envelope" };
+  }
+  const navClaim = extractMatchingPortfolioNav(envelope, vault.vaultId, terms.underlying);
+  if (
+    !navClaim ||
+    !validPosixMs(navClaim.validity.validFrom) ||
+    !validPosixMs(navClaim.validity.validTo) ||
+    navClaim.validity.validFrom >= navClaim.validity.validTo ||
+    !validUQty(navClaim.grossAssets) ||
+    !validUQty(navClaim.totalLiabilities) ||
+    !validSQty(navClaim.netEquity) ||
+    navClaim.netEquity !== navClaim.grossAssets - navClaim.totalLiabilities
+  ) {
+    return { ok: false, reason: "invalid_valuation_envelope" };
+  }
+  const ap = terms.accountingProfile;
+  if (navClaim.validity.validTo - navClaim.validity.validFrom > ap.maxValuationAgeMs) {
+    return { ok: false, reason: "valuation_age_exceeds_limit" };
+  }
+  if (navClaim.validity.validFrom > currentSlotMs) {
+    return { ok: false, reason: "valuation_not_yet_valid" };
+  }
+
+  let e0: bigint;
+  let deployedNext: bigint;
+  if (navClaim.basis.kind === "OnChainSnapshot") {
+    if (compareOutRef(navClaim.basis.stateRef, stateUtxo.ref) !== 0) {
+      return { ok: false, reason: "valuation_state_ref_mismatch" };
+    }
+    e0 = navClaim.netEquity;
+    deployedNext = navClaim.grossAssets - state.idleAssets;
+  } else if (navClaim.basis.kind === "StrategyNonceExternal") {
+    if (navClaim.basis.strategyNonce !== state.managed.strategyNonce) {
+      return { ok: false, reason: "valuation_strategy_nonce_mismatch" };
+    }
+    e0 = state.idleAssets + navClaim.netEquity;
+    deployedNext = navClaim.grossAssets;
+  } else {
+    const ep = state.epoch;
+    if (
+      ep === null ||
+      (ep.phase !== "EpochSealed" && ep.phase !== "EpochRealizing") ||
+      ep.sealedSequence === null ||
+      navClaim.basis.epochId !== ep.epochId ||
+      navClaim.basis.sealedSeq !== ep.sealedSequence ||
+      navClaim.basis.strategyNonce !== state.managed.strategyNonce
+    ) {
+      return { ok: false, reason: "valuation_epoch_basis_mismatch" };
+    }
+    e0 = state.idleAssets + navClaim.netEquity;
+    deployedNext = navClaim.grossAssets;
+  }
+
+  const snapped = computeSnappedValidityWindow(
+    config,
+    state,
+    vault,
+    currentSlotMs,
+    slotConfig,
+    navClaim.validity.validTo,
+  );
+  if (!snapped) return { ok: false, reason: "valuation_window_expired" };
+
+  const ctxValRef = readRes.context?.referenceScripts["valuationValidator"];
+  const valRefScript =
+    vault.valuationRefScript ??
+    (typeof ctxValRef === "string" && ctxValRef.length > 0 ? parseOutRef(ctxValRef) : undefined);
+
+  return {
+    ok: true,
+    data: {
+      valuation: {
+        envelope,
+        ...(valRefScript !== undefined ? { refScript: valRefScript } : {}),
+        ...(vault.valuationOracleRefs !== undefined ? { oracleRefs: vault.valuationOracleRefs } : {}),
+      },
+      e0,
+      deployedNext,
+      liabilitiesNext: navClaim.totalLiabilities,
+      snapped,
+    },
+  };
 }

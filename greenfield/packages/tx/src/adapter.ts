@@ -35,6 +35,8 @@ import {
 
 export type { Value };
 
+export type ReferenceScriptVersion = 0 | 1 | 2 | 3;
+
 export interface Utxo {
   readonly ref: OutputReference;
   readonly address: Address;
@@ -42,6 +44,7 @@ export interface Utxo {
   readonly datum: PlutusData | null;
   readonly referenceScriptHash: Hash28 | null;
   readonly referenceScriptCbor?: HexString;
+  readonly referenceScriptVersion?: ReferenceScriptVersion;
 }
 
 export interface PlannedOutput {
@@ -50,6 +53,7 @@ export interface PlannedOutput {
   readonly datum: PlutusData | null;
   readonly referenceScriptHash: Hash28 | null;
   readonly referenceScriptCbor?: HexString;
+  readonly referenceScriptVersion?: ReferenceScriptVersion;
 }
 
 export interface PlannedWithdrawal {
@@ -487,14 +491,27 @@ export class InMemoryMockTxAdapter implements TxAdapter {
               `InMemoryMockTxAdapter.buildAndEvaluate: output[${idx}] specifies referenceScriptCbor while referenceScriptHash is null`,
             );
           }
+          if (o.referenceScriptHash === null && o.referenceScriptVersion !== undefined) {
+            throw new Error(
+              `InMemoryMockTxAdapter.buildAndEvaluate: output[${idx}] specifies referenceScriptVersion while referenceScriptHash is null`,
+            );
+          }
           if (o.referenceScriptHash !== null) {
             if (o.referenceScriptCbor === undefined || o.referenceScriptCbor.length === 0) {
               throw new Error(
                 `InMemoryMockTxAdapter.buildAndEvaluate: output[${idx}] has referenceScriptHash ${o.referenceScriptHash} but is missing referenceScriptCbor`,
               );
             }
+            const version: ReferenceScriptVersion = o.referenceScriptVersion ?? 3;
+            if (version !== 0 && version !== 1 && version !== 2 && version !== 3) {
+              throw new Error(
+                `InMemoryMockTxAdapter.buildAndEvaluate: output[${idx}] unsupported referenceScriptVersion ${String(version)}`,
+              );
+            }
             const scriptBytes = hexToBytes(o.referenceScriptCbor);
-            const computedHash = blake2b224Hex(concatBytes([new Uint8Array([0x03]), scriptBytes]));
+            const computedHash = blake2b224Hex(
+              concatBytes([new Uint8Array([version]), scriptBytes]),
+            );
             if (computedHash !== o.referenceScriptHash.toLowerCase()) {
               throw new Error(
                 `InMemoryMockTxAdapter.buildAndEvaluate: output[${idx}] referenceScriptCbor hash (${computedHash}) does not match referenceScriptHash (${o.referenceScriptHash.toLowerCase()})`,
@@ -504,7 +521,7 @@ export class InMemoryMockTxAdapter implements TxAdapter {
               address: o.address,
               value: o.value,
               datum: o.datum,
-              referenceScript: { version: 3 as const, bytes: scriptBytes },
+              referenceScript: { version, bytes: scriptBytes },
             };
           }
           return {

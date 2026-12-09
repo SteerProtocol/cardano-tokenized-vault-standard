@@ -977,6 +977,10 @@ export class CvsReadEngine {
         ? Number(cfgDto.accountingProfile.maxValuationAgeMs)
         : 300_000;
 
+    const posRows = this.ingestor.db.sqlite
+      .prepare("SELECT * FROM position_slots WHERE vault_id = ? AND status = 'open' ORDER BY slot_id ASC")
+      .all(vault.vault_id) as unknown as PositionSlotRow[];
+
     let provenance: NavProvenance;
     let asOfSlot: number;
     let deployedValue: bigint;
@@ -995,11 +999,35 @@ export class CvsReadEngine {
 
       if (snap.positions_json) {
         const parsedPos = JSON.parse(snap.positions_json) as {
-          slotId: string;
-          markedValue: string;
+          slotId?: unknown;
+          slotIndex?: unknown;
+          markedValue?: unknown;
+          assetValue?: unknown;
+          debtValue?: unknown;
         }[];
         for (const p of parsedPos) {
-          markedBySlot.set(p.slotId.toLowerCase(), p.markedValue);
+          let resolvedMarked: string | null = null;
+          if (typeof p.markedValue === "string") {
+            resolvedMarked = p.markedValue;
+          } else if (typeof p.assetValue === "string" && typeof p.debtValue === "string") {
+            try {
+              resolvedMarked = (BigInt(p.assetValue) - BigInt(p.debtValue)).toString();
+            } catch {
+              resolvedMarked = null;
+            }
+          }
+          if (resolvedMarked === null) continue;
+
+          if (typeof p.slotId === "string" && p.slotId.length > 0) {
+            markedBySlot.set(p.slotId.toLowerCase(), resolvedMarked);
+          } else if (
+            typeof p.slotIndex === "number" &&
+            Number.isSafeInteger(p.slotIndex) &&
+            p.slotIndex >= 0 &&
+            p.slotIndex < posRows.length
+          ) {
+            markedBySlot.set(posRows[p.slotIndex]!.slot_id.toLowerCase(), resolvedMarked);
+          }
         }
       }
 
@@ -1031,7 +1059,11 @@ export class CvsReadEngine {
         snap.basis_kind === "onchain_snapshot" &&
         (basis.stateRef === null || snap.basis_key.toLowerCase() !== basis.stateRef.toLowerCase());
 
+      const isInvalidated =
+        snap.invalidated_slot !== null && snap.invalidated_slot !== undefined;
+
       isStale =
+        isInvalidated ||
         (snap.valid_from !== null && asOfPosixMs < snap.valid_from) ||
         (snap.valid_to !== null && asOfPosixMs > snap.valid_to) ||
         (snap.valid_from !== null &&
@@ -1060,15 +1092,11 @@ export class CvsReadEngine {
       envelopeCbor = null;
     }
 
-    const posRows = this.ingestor.db.sqlite
-      .prepare("SELECT * FROM position_slots WHERE vault_id = ? AND status = 'open' ORDER BY slot_id ASC")
-      .all(vault.vault_id) as unknown as PositionSlotRow[];
-
     const positions: NavPositionDto[] = posRows.map((p) => ({
       slotId: p.slot_id,
       adapterHash: p.adapter_hash,
       deployedPrincipal: p.deployed_principal,
-      markedValue: markedBySlot.get(p.slot_id) ?? p.deployed_principal,
+      markedValue: markedBySlot.get(p.slot_id.toLowerCase()) ?? p.deployed_principal,
       deadlinePosixMs: p.deadline_posix_ms,
     }));
 
@@ -1086,6 +1114,9 @@ export class CvsReadEngine {
           ageMs,
           maxValuationAgeMs: maxAgeMs,
           isStale,
+          ...(snap !== null && snap.invalidated_slot !== null && snap.invalidated_slot !== undefined
+            ? { invalidatedAtSlot: snap.invalidated_slot }
+            : {}),
         },
         totals: {
           idleAssets: liveIdle.toString(),

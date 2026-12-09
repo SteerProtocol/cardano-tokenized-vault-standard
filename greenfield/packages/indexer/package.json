@@ -20,7 +20,10 @@
     "@cvs/client": "0.1.0",
     "@cvs/core": "0.1.0",
     "@cvs/schemas": "0.1.0",
-    "@cvs/tx": "0.1.0"
+    "@cvs/tx": "0.1.0",
+    "@hono/node-server": "^1.13.8",
+    "hono": "^4.7.4",
+    "zod": "^3.24.2"
   },
   "sideEffects": false
 }

@@ -3,7 +3,7 @@
 // STRICT: Zero Node globals, zero WASM.
 
 import {
-  CVS_MAGIC_HEX, CVS_WIRE_VERSION, PAUSE_STRATEGY, TOKEN_STATE_HEX,
+  CVS_MAGIC_HEX, CVS_WIRE_VERSION, PAUSE_STRATEGY, TOKEN_CONFIG_HEX, TOKEN_STATE_HEX,
   accrueFees, calcClaimFeeShares, evalPause, navWithinCircuitBreaker, owedFeesOf, pdConstr,
   validPosixMs, validSQty, validUQty, validUQtyPos,
   type AccountingProfile, type Address, type Asset, type ConfigDatum, type Credential,
@@ -16,7 +16,7 @@ import {
   encodeStateDatum, encodeVaultWithdrawRedeemer, type ManagedAction,
 } from "@cvs/schemas";
 import {
-  addAssetToValue, assetKey, mergeValues, mkValue,
+  addAssetToValue, assetKey, mergeValues, mkValue, valueOfAsset,
   type GlobalReferenceScripts, type PlannedMint, type PlannedOutput, type PlannedWithdrawal,
   type SpendRedeemerEntry, type TxPlan, type Utxo, type Value,
 } from "../adapter.ts";
@@ -34,6 +34,8 @@ import {
 } from "../builders.ts";
 
 const MAX_POSITION_SLOTS = 16;
+const HASH28_HEX_RE = /^[0-9a-fA-F]{56}$/;
+const ASSET_NAME_HEX_RE = /^(?:[0-9a-fA-F]{2}){0,32}$/;
 const RECEIPT_ASSET_KEY_RE = /^[0-9a-fA-F]{56}\.(?:[0-9a-fA-F]{2}){0,32}$/;
 type ManagedProfile = Extract<AccountingProfile, { readonly kind: "ManagedVault" }>;
 
@@ -54,6 +56,7 @@ export interface ManagedCommonParams {
   readonly extraSpendRedeemers?: readonly SpendRedeemerEntry[];
   readonly extraOutputs?: readonly PlannedOutput[];
   readonly extraReferenceInputs?: readonly OutputReference[];
+  readonly extraMints?: readonly PlannedMint[];
 }
 
 export interface ManagedStrategyCommonParams extends ManagedCommonParams {
@@ -68,6 +71,7 @@ export interface AllocateTxParams extends ManagedStrategyCommonParams {
   readonly newSlot?: PositionSlot | null;
   readonly adapterOutputAddress: Address;
   readonly adapterOutputLovelace?: bigint;
+  readonly adapterOutputValue?: Value;
   readonly adapterOutputDatum?: PlutusData | null;
   readonly addedStorageLovelace?: bigint;
 }
@@ -193,6 +197,60 @@ function applyStateReceiptDelta(
   return { lovelace: baseVal.lovelace, assets };
 }
 
+function validateAdapterOutputValue(
+  val: Value,
+  vaultId: Hash28,
+  underlying: Asset,
+  amount: bigint,
+  label: string,
+): Value {
+  if (val.lovelace <= 0n) {
+    throw new Error(`${label} adapterOutputValue.lovelace (${val.lovelace}) must be > 0`);
+  }
+  const stateKey = assetKey(vaultId, TOKEN_STATE_HEX).toLowerCase();
+  const configKey = assetKey(vaultId, TOKEN_CONFIG_HEX).toLowerCase();
+  const map = new Map<string, bigint>();
+  for (const [k, q] of Object.entries(val.assets)) {
+    if (!RECEIPT_ASSET_KEY_RE.test(k)) {
+      throw new Error(
+        `${label} adapterOutputValue asset key "${k}" must match strict <56-hex>.<0..64-even-hex> format`,
+      );
+    }
+    if (q < 0n) {
+      throw new Error(`${label} adapterOutputValue asset ${k} quantity (${q}) must be >= 0`);
+    }
+    const lk = k.toLowerCase();
+    if (lk === stateKey) {
+      throw new Error(`${label} adapterOutputValue must not contain STATE beacon (${k})`);
+    }
+    if (lk === configKey) {
+      throw new Error(`${label} adapterOutputValue must not contain CONFIG beacon (${k})`);
+    }
+    if (q === 0n) continue;
+    map.set(lk, (map.get(lk) ?? 0n) + q);
+  }
+  const assets: Record<string, bigint> = {};
+  for (const [k, q] of map.entries()) {
+    if (q !== 0n) assets[k] = q;
+  }
+  const normalized: Value = { lovelace: val.lovelace, assets };
+  const normUnderlying: Asset =
+    underlying.kind === "Ada"
+      ? underlying
+      : {
+          kind: "NativeAsset",
+          policy: underlying.policy.toLowerCase(),
+          name: underlying.name.toLowerCase(),
+        };
+  const underlyingQty = valueOfAsset(normalized, normUnderlying);
+  if (underlyingQty < amount) {
+    throw new Error(
+      `${label} adapterOutputValue underlying balance (${underlyingQty}) is less than allocate amount (${amount})`,
+    );
+  }
+  return normalized;
+}
+
 function healthEquals(a: HealthState, b: HealthState): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === "Closing" && b.kind === "Closing") {
@@ -264,7 +322,63 @@ function finalizeManagedPlan(spec: {
     { inputRef: p.stateUtxo.ref, redeemer: encodeGuardRedeemer({ kind: "DelegateToLogic", logicScript: managedLogic }) },
   ];
   const requiredSigners: Hash28[] = [];
-  const mints: PlannedMint[] = spec.mints ?? [];
+  const managedMints: readonly PlannedMint[] = spec.mints ?? [];
+  const mints: PlannedMint[] = [...managedMints];
+  if (p.extraMints && p.extraMints.length > 0) {
+    const shareAsset = shareAssetOf(config.vaultId, terms.shareProfile);
+    const sharePolicy = shareAsset.kind === "NativeAsset" ? shareAsset.policy : config.vaultId;
+    const seenPolicies = new Set<string>(managedMints.map((m) => m.policy.toLowerCase()));
+    for (const em of p.extraMints) {
+      if (!HASH28_HEX_RE.test(em.policy)) {
+        throw new Error(
+          `${spec.intent}: extraMints policy "${em.policy}" must be a 56-char hex string`,
+        );
+      }
+      const pol = em.policy.toLowerCase();
+      if (hexEq(pol, config.vaultId)) {
+        throw new Error(
+          `${spec.intent}: extraMints policy ${em.policy} collides with vaultId ${config.vaultId}`,
+        );
+      }
+      if (hexEq(pol, sharePolicy)) {
+        throw new Error(
+          `${spec.intent}: extraMints policy ${em.policy} collides with sharePolicy ${sharePolicy}`,
+        );
+      }
+      if (seenPolicies.has(pol)) {
+        throw new Error(
+          `${spec.intent}: duplicate mint policy collision in extraMints (${em.policy})`,
+        );
+      }
+      const tokenTotals = new Map<string, bigint>();
+      for (const [rawName, qty] of Object.entries(em.tokens)) {
+        if (!ASSET_NAME_HEX_RE.test(rawName)) {
+          throw new Error(
+            `${spec.intent}: extraMints token name "${rawName}" for policy ${pol} must match 0..32-byte even hex`,
+          );
+        }
+        const normName = rawName.toLowerCase();
+        tokenTotals.set(normName, (tokenTotals.get(normName) ?? 0n) + qty);
+      }
+      const normalizedTokens: Record<string, bigint> = {};
+      for (const [normName, totalQty] of tokenTotals.entries()) {
+        if (totalQty !== 0n) {
+          normalizedTokens[normName] = totalQty;
+        }
+      }
+      if (Object.keys(normalizedTokens).length === 0) {
+        throw new Error(
+          `${spec.intent}: extraMints policy ${pol} has no non-zero net token quantities`,
+        );
+      }
+      seenPolicies.add(pol);
+      mints.push({
+        policy: pol,
+        tokens: normalizedTokens,
+        redeemer: em.redeemer,
+      });
+    }
+  }
 
   addWithdrawalDedup(spec.withdrawals, {
     credential: { type: "Script", hash: managedLogic },
@@ -320,7 +434,7 @@ function finalizeManagedPlan(spec: {
     inputs, spendRedeemers, withdrawals: spec.withdrawals, refInputs: spec.refInputs, globalRefs: p.globalRefs,
     underlyingCip113: terms.underlyingCip113,
     underlyingPolicy: terms.underlying.kind === "NativeAsset" ? terms.underlying.policy : null,
-    shareProfile: terms.shareProfile, mintedOrBurnedShares: mints.length > 0, cip113: p.cip113,
+    shareProfile: terms.shareProfile, mintedOrBurnedShares: managedMints.length > 0, cip113: p.cip113,
   });
 
   return {
@@ -367,6 +481,11 @@ export function buildAllocateTx(p: AllocateTxParams): TxPlan {
   ) {
     throw new Error(
       "Managed.Allocate: adapterOutputAddress must be a valid CIP-113 PLB address (not Enterprise PLB or vault custody alias)",
+    );
+  }
+  if (p.adapterOutputValue !== undefined && p.adapterOutputLovelace !== undefined) {
+    throw new Error(
+      "Managed.Allocate: adapterOutputValue and adapterOutputLovelace are mutually exclusive",
     );
   }
   if (p.adapterOutputLovelace !== undefined && p.adapterOutputLovelace <= 0n) {
@@ -419,9 +538,22 @@ export function buildAllocateTx(p: AllocateTxParams): TxPlan {
     "Managed.Allocate",
   );
 
-  const adapterOutVal = terms.underlying.kind === "Ada"
-    ? mkValue(p.adapterOutputLovelace !== undefined && p.adapterOutputLovelace > p.amount ? p.adapterOutputLovelace : p.amount)
-    : addAssetToValue(mkValue(p.adapterOutputLovelace ?? 2_000_000n), terms.underlying, p.amount);
+  const adapterOutVal =
+    p.adapterOutputValue !== undefined
+      ? validateAdapterOutputValue(
+          p.adapterOutputValue,
+          config.vaultId,
+          terms.underlying,
+          p.amount,
+          "Managed.Allocate",
+        )
+      : terms.underlying.kind === "Ada"
+        ? mkValue(
+            p.adapterOutputLovelace !== undefined && p.adapterOutputLovelace > p.amount
+              ? p.adapterOutputLovelace
+              : p.amount,
+          )
+        : addAssetToValue(mkValue(p.adapterOutputLovelace ?? 2_000_000n), terms.underlying, p.amount);
 
   return finalizeManagedPlan({
     intent: "Managed.Allocate", p, managedLogic, nextState, nextStateVal,

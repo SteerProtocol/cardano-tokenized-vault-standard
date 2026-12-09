@@ -162,7 +162,19 @@ export interface IngestNavSnapshotInput {
   readonly economicSupply?: bigint | string;
   readonly provenance: "direct" | "onchain_valuation" | "pull_oracle" | "epoch_attested";
   readonly positions?: readonly NavSnapshotPositionInput[] | null;
+  /** Optional pre-serialized positions JSON (used by `POST /v1/internal/nav-snapshots`). */
+  readonly rawPositionsJson?: string | null;
   readonly envelopeCbor?: HexString | null;
+  /** External UTxO refs (`<64-hex>#<index>`) whose spend invalidates this snapshot. */
+  readonly dependsOnUtxos?: readonly string[];
+}
+
+export interface IngestNavSnapshotResult {
+  readonly id: number;
+  readonly asOfSlot: number;
+  readonly deduplicated: boolean;
+  readonly dependsOnUtxosCount: number;
+  readonly createdAt: string;
 }
 
 export interface CvsBlockIngestorOptions {
@@ -217,6 +229,24 @@ interface IndexedRequestEscrow {
 
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const DEP_UTXO_REF_RE = /^[0-9a-fA-F]{64}#(0|[1-9][0-9]*)$/;
+
+function normalizeDepUtxos(refs: readonly string[] | undefined): string[] {
+  if (!refs || refs.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of refs) {
+    if (typeof raw !== "string" || !DEP_UTXO_REF_RE.test(raw)) {
+      throw new Error(`Invalid dependsOnUtxos reference (expected "<64-hex>#<index>"): ${String(raw)}`);
+    }
+    const norm = raw.toLowerCase();
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
 
 function clampSafeInt(value: bigint): number {
   if (value > MAX_SAFE_BIGINT) return Number.MAX_SAFE_INTEGER;
@@ -393,6 +423,7 @@ export class CvsBlockIngestor {
   private historicalGuards!: HistoricalGuardsIndex;
   private shareAssetIndex = new Map<string, ShareAssetTrackInfo[]>();
   private valuationValidatorToVaults = new Map<Hash28, Set<Hash28>>();
+  private activeNavDepUtxos = new Set<string>();
   private observedChainTip: ChainTip | null = null;
 
   constructor(opts: CvsBlockIngestorOptions) {
@@ -488,6 +519,23 @@ export class CvsBlockIngestor {
       this.registryGuards,
       this.extraReceiptPlBasesByVault,
     );
+
+    this.activeNavDepUtxos = new Set<string>();
+    const activeDepRows = this.db.sqlite
+      .prepare(
+        `SELECT DISTINCT d.utxo_ref
+         FROM nav_snapshot_deps d
+         INNER JOIN nav_snapshots s ON s.id = d.snapshot_id
+         WHERE s.invalidated_slot IS NULL`,
+      )
+      .all() as { utxo_ref: string }[];
+    for (const dep of activeDepRows) {
+      this.activeNavDepUtxos.add(dep.utxo_ref.toLowerCase());
+    }
+  }
+
+  getActiveNavDepUtxos(): ReadonlySet<string> {
+    return this.activeNavDepUtxos;
   }
 
   getTrackedFactories(): readonly Hash28[] {
@@ -580,68 +628,241 @@ export class CvsBlockIngestor {
 
   /**
    * Ingest an off-chain or on-chain NAV snapshot (Mode 1 `onchain_valuation`, Mode 2 `pull_oracle`,
-   * or Mode 3 `epoch_attested`).
+   * or Mode 3 `epoch_attested`), atomically persisting any external UTxO dependencies in
+   * `nav_snapshot_deps` and registering them in `activeNavDepUtxos`.
    * For Mode 2 & Mode 3, stores raw external-only `PortfolioNAV` claim values so read endpoints
    * dynamically compose `live_idle_assets + claim.net_equity` (CVS-ECOSYSTEM §6.2 & §6.3.2).
    * Automatically pruned whenever `rollbackToSlot(targetSlot)` runs with `as_of_slot > targetSlot`.
    */
   ingestNavSnapshot(input: IngestNavSnapshotInput): number {
+    return this.insertNavSnapshotRow(input, false).id;
+  }
+
+  /**
+   * Idempotent NAV snapshot ingestion used by `POST /v1/internal/nav-snapshots`.
+   * Replays with identical `(vaultId, basisKind, basisKey, envelopeCbor)` return
+   * `{ deduplicated: true }` while atomically merging any newly supplied `dependsOnUtxos`.
+   */
+  ingestNavSnapshotIdempotent(input: IngestNavSnapshotInput): IngestNavSnapshotResult {
+    return this.insertNavSnapshotRow(input, true);
+  }
+
+  private findMaxSpentDepSlot(depRefs: readonly string[]): number | null {
+    if (depRefs.length === 0) return null;
+    let maxSlot: number | null = null;
+    const consider = (slot: number | null | undefined): void => {
+      if (typeof slot === "number" && Number.isSafeInteger(slot)) {
+        if (maxSlot === null || slot > maxSlot) {
+          maxSlot = slot;
+        }
+      }
+    };
+    const spentDepStmt = this.db.sqlite.prepare(
+      "SELECT spent_slot FROM spent_nav_dep_utxos WHERE utxo_ref = ?",
+    );
+    const custodyStmt = this.db.sqlite.prepare(
+      "SELECT spent_slot FROM cip113_custody_utxos WHERE utxo_ref = ? AND spent_slot IS NOT NULL",
+    );
+    const shareStmt = this.db.sqlite.prepare(
+      "SELECT MAX(spent_slot) AS spent_slot FROM share_utxos WHERE utxo_ref = ? AND spent_slot IS NOT NULL",
+    );
+    const reqStmt = this.db.sqlite.prepare(
+      "SELECT resolved_slot AS spent_slot FROM requests WHERE request_ref = ? AND status != 'open' AND resolved_slot IS NOT NULL",
+    );
+    const claimStmt = this.db.sqlite.prepare(
+      "SELECT delivered_slot AS spent_slot FROM claims WHERE claim_ref = ? AND status != 'unclaimed' AND delivered_slot IS NOT NULL",
+    );
+    const posSlotStmt = this.db.sqlite.prepare(
+      "SELECT closed_slot AS spent_slot FROM position_slots WHERE slot_utxo_ref = ? AND status = 'closed' AND closed_slot IS NOT NULL",
+    );
+
+    for (const ref of depRefs) {
+      consider((spentDepStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
+      consider((custodyStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
+      consider((shareStmt.get(ref) as { spent_slot?: number | null } | undefined)?.spent_slot);
+      consider((reqStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
+      consider((claimStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
+      consider((posSlotStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
+    }
+    return maxSlot;
+  }
+
+  private getBlockHashForSlot(slot: number): Hash32 {
+    const row = this.db.sqlite
+      .prepare("SELECT block_hash FROM block_cursors WHERE slot = ?")
+      .get(slot) as { block_hash: Hash32 } | undefined;
+    return row?.block_hash ?? "00".repeat(32);
+  }
+
+  private pruneInactiveNavDepUtxos(candidateRefs: Iterable<string>): void {
+    const stillActiveStmt = this.db.sqlite.prepare(
+      `SELECT 1 AS ok
+       FROM nav_snapshot_deps d
+       INNER JOIN nav_snapshots s ON s.id = d.snapshot_id
+       WHERE d.utxo_ref = ? AND s.invalidated_slot IS NULL
+       LIMIT 1`,
+    );
+    for (const ref of candidateRefs) {
+      const row = stillActiveStmt.get(ref) as { ok?: number } | undefined;
+      if (!row) {
+        this.activeNavDepUtxos.delete(ref);
+      }
+    }
+  }
+
+  private insertNavSnapshotRow(
+    input: IngestNavSnapshotInput,
+    deduplicate: boolean,
+  ): IngestNavSnapshotResult {
     const vid = input.vaultId.toLowerCase();
-    const state = this.db.sqlite
-      .prepare("SELECT idle_assets, economic_supply, slot FROM vault_states WHERE vault_id = ? AND is_current = 1")
-      .get(vid) as { idle_assets: string; economic_supply: string; slot: number } | undefined;
+    const normalizedDeps = normalizeDepUtxos(input.dependsOnUtxos);
+    const normalizedEnvelope = input.envelopeCbor ? input.envelopeCbor.toLowerCase() : null;
 
-    const effectiveAsOfSlot = Math.max(input.asOfSlot, state?.slot ?? 0);
-
-    const idleAssets =
-      input.idleAssets !== undefined
-        ? toBigIntQty(input.idleAssets).toString()
-        : (state?.idle_assets ?? "0");
-    const economicSupply =
-      input.economicSupply !== undefined
-        ? toBigIntQty(input.economicSupply).toString()
-        : (state?.economic_supply ?? "0");
-
-    const positionsJson =
-      input.positions !== undefined && input.positions !== null
-        ? JSON.stringify(
-            input.positions.map((p) => ({
-              slotId: p.slotId.toLowerCase(),
-              adapterHash: p.adapterHash.toLowerCase(),
-              deployedPrincipal: toBigIntQty(p.deployedPrincipal).toString(),
-              markedValue: toBigIntQty(p.markedValue).toString(),
-              deadlinePosixMs: p.deadlinePosixMs ?? null,
-            })),
+    return this.db.transaction(() => {
+      if (deduplicate && normalizedEnvelope !== null) {
+        const existing = this.db.sqlite
+          .prepare(
+            `SELECT id, as_of_slot, invalidated_slot, created_at
+             FROM nav_snapshots
+             WHERE vault_id = ? AND basis_kind = ? AND basis_key = ? AND envelope_cbor = ?
+             ORDER BY id DESC LIMIT 1`,
           )
-        : null;
+          .get(vid, input.basisKind, input.basisKey, normalizedEnvelope) as
+          | {
+              id: number;
+              as_of_slot: number;
+              invalidated_slot: number | null;
+              created_at: string;
+            }
+          | undefined;
 
-    const info = this.db.sqlite
-      .prepare(
-        `INSERT INTO nav_snapshots (
-           vault_id, basis_kind, basis_key, strategy_nonce, as_of_slot,
-           valid_from, valid_to, gross_assets, total_liabilities, net_equity,
-           idle_assets, economic_supply, provenance, positions_json, envelope_cbor, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        vid,
-        input.basisKind,
-        input.basisKey,
-        toBigIntQty(input.strategyNonce).toString(),
-        effectiveAsOfSlot,
-        input.validFrom ?? null,
-        input.validTo ?? null,
-        toBigIntQty(input.grossAssets).toString(),
-        toBigIntQty(input.totalLiabilities).toString(),
-        toBigIntQty(input.netEquity).toString(),
-        idleAssets,
-        economicSupply,
-        input.provenance,
-        positionsJson,
-        input.envelopeCbor ? input.envelopeCbor.toLowerCase() : null,
-        new Date().toISOString(),
-      );
-    return Number(info.lastInsertRowid);
+        if (existing) {
+          if (normalizedDeps.length > 0) {
+            const depStmt = this.db.sqlite.prepare(
+              "INSERT OR IGNORE INTO nav_snapshot_deps (snapshot_id, utxo_ref) VALUES (?, ?)",
+            );
+            for (const depRef of normalizedDeps) {
+              depStmt.run(existing.id, depRef);
+            }
+            if (existing.invalidated_slot === null) {
+              const alreadySpentSlot = this.findMaxSpentDepSlot(normalizedDeps);
+              if (alreadySpentSlot !== null) {
+                this.db.loggedUpdate(
+                  alreadySpentSlot,
+                  this.getBlockHashForSlot(alreadySpentSlot),
+                  "nav_snapshots",
+                  { id: existing.id },
+                  { invalidated_slot: alreadySpentSlot },
+                );
+                const allExistingDeps = this.db.sqlite
+                  .prepare("SELECT utxo_ref FROM nav_snapshot_deps WHERE snapshot_id = ?")
+                  .all(existing.id) as { utxo_ref: string }[];
+                this.pruneInactiveNavDepUtxos(allExistingDeps.map((d) => d.utxo_ref.toLowerCase()));
+              } else {
+                for (const depRef of normalizedDeps) {
+                  this.activeNavDepUtxos.add(depRef);
+                }
+              }
+            }
+          }
+          const cntRow = this.db.sqlite
+            .prepare("SELECT COUNT(*) AS cnt FROM nav_snapshot_deps WHERE snapshot_id = ?")
+            .get(existing.id) as { cnt: number };
+          return {
+            id: existing.id,
+            asOfSlot: existing.as_of_slot,
+            deduplicated: true,
+            dependsOnUtxosCount: cntRow.cnt,
+            createdAt: existing.created_at,
+          };
+        }
+      }
+
+      const state = this.db.sqlite
+        .prepare(
+          "SELECT idle_assets, economic_supply, slot FROM vault_states WHERE vault_id = ? AND is_current = 1",
+        )
+        .get(vid) as { idle_assets: string; economic_supply: string; slot: number } | undefined;
+
+      const tipSlot = this.db.getLatestCursor()?.slot ?? 0;
+      const effectiveAsOfSlot = Math.max(input.asOfSlot, state?.slot ?? 0, tipSlot);
+      const alreadySpentSlot = this.findMaxSpentDepSlot(normalizedDeps);
+
+      const idleAssets =
+        input.idleAssets !== undefined
+          ? toBigIntQty(input.idleAssets).toString()
+          : (state?.idle_assets ?? "0");
+      const economicSupply =
+        input.economicSupply !== undefined
+          ? toBigIntQty(input.economicSupply).toString()
+          : (state?.economic_supply ?? "0");
+
+      const positionsJson =
+        input.rawPositionsJson !== undefined
+          ? input.rawPositionsJson
+          : input.positions !== undefined && input.positions !== null
+            ? JSON.stringify(
+                input.positions.map((p) => ({
+                  slotId: p.slotId.toLowerCase(),
+                  adapterHash: p.adapterHash.toLowerCase(),
+                  deployedPrincipal: toBigIntQty(p.deployedPrincipal).toString(),
+                  markedValue: toBigIntQty(p.markedValue).toString(),
+                  deadlinePosixMs: p.deadlinePosixMs ?? null,
+                })),
+              )
+            : null;
+
+      const createdAt = new Date().toISOString();
+      const info = this.db.sqlite
+        .prepare(
+          `INSERT INTO nav_snapshots (
+             vault_id, basis_kind, basis_key, strategy_nonce, as_of_slot,
+             valid_from, valid_to, gross_assets, total_liabilities, net_equity,
+             idle_assets, economic_supply, provenance, positions_json, envelope_cbor,
+             invalidated_slot, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          vid,
+          input.basisKind,
+          input.basisKey,
+          toBigIntQty(input.strategyNonce).toString(),
+          effectiveAsOfSlot,
+          input.validFrom ?? null,
+          input.validTo ?? null,
+          toBigIntQty(input.grossAssets).toString(),
+          toBigIntQty(input.totalLiabilities).toString(),
+          toBigIntQty(input.netEquity).toString(),
+          idleAssets,
+          economicSupply,
+          input.provenance,
+          positionsJson,
+          normalizedEnvelope,
+          alreadySpentSlot,
+          createdAt,
+        );
+      const snapshotId = Number(info.lastInsertRowid);
+
+      if (normalizedDeps.length > 0) {
+        const depStmt = this.db.sqlite.prepare(
+          "INSERT OR IGNORE INTO nav_snapshot_deps (snapshot_id, utxo_ref) VALUES (?, ?)",
+        );
+        for (const depRef of normalizedDeps) {
+          depStmt.run(snapshotId, depRef);
+          if (alreadySpentSlot === null) {
+            this.activeNavDepUtxos.add(depRef);
+          }
+        }
+      }
+
+      return {
+        id: snapshotId,
+        asOfSlot: effectiveAsOfSlot,
+        deduplicated: false,
+        dependsOnUtxosCount: normalizedDeps.length,
+        createdAt,
+      };
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -1793,11 +2014,70 @@ export class CvsBlockIngestor {
             provenance,
             positions_json: null,
             envelope_cbor: vr.rawHex,
+            invalidated_slot: null,
             created_at: new Date().toISOString(),
           });
         }
       } catch {
         // not a ValuationEnvelope
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Pass 9: External-UTxO NAV Snapshot Invalidation (rollback-safe)
+    // ------------------------------------------------------------------
+    if (this.activeNavDepUtxos.size > 0 && inputRefStrs.length > 0) {
+      const hitRefs: string[] = [];
+      for (const inRef of inputRefStrs) {
+        if (this.activeNavDepUtxos.has(inRef)) {
+          hitRefs.push(inRef);
+        }
+      }
+      if (hitRefs.length > 0) {
+        for (const ref of hitRefs) {
+          this.db.loggedUpsert(
+            blockSlot,
+            blockHash,
+            "spent_nav_dep_utxos",
+            { utxo_ref: ref },
+            { utxo_ref: ref, spent_slot: blockSlot },
+          );
+        }
+        const affectedSnapshotIds = new Set<number>();
+        const depStmt = this.db.sqlite.prepare(
+          `SELECT d.snapshot_id
+           FROM nav_snapshot_deps d
+           INNER JOIN nav_snapshots s ON s.id = d.snapshot_id
+           WHERE d.utxo_ref = ? AND s.invalidated_slot IS NULL`,
+        );
+        for (const ref of hitRefs) {
+          const rows = depStmt.all(ref) as { snapshot_id: number }[];
+          for (const row of rows) {
+            affectedSnapshotIds.add(row.snapshot_id);
+          }
+        }
+        for (const snapId of affectedSnapshotIds) {
+          this.db.loggedUpdate(
+            blockSlot,
+            blockHash,
+            "nav_snapshots",
+            { id: snapId },
+            { invalidated_slot: blockSlot },
+          );
+        }
+        if (affectedSnapshotIds.size > 0) {
+          const candidateRefs = new Set<string>(hitRefs);
+          const snapDepsStmt = this.db.sqlite.prepare(
+            "SELECT utxo_ref FROM nav_snapshot_deps WHERE snapshot_id = ?",
+          );
+          for (const snapId of affectedSnapshotIds) {
+            const deps = snapDepsStmt.all(snapId) as { utxo_ref: string }[];
+            for (const d of deps) {
+              candidateRefs.add(d.utxo_ref.toLowerCase());
+            }
+          }
+          this.pruneInactiveNavDepUtxos(candidateRefs);
+        }
       }
     }
   }
