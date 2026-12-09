@@ -5,5 +5,7 @@ export * from "./blaze.ts";
 export * from "./builders.ts";
 export * from "./builders/valuation.ts";
 export * from "./builders/managed.ts";
+export * from "./builders/epoch.ts";
+export * from "./builders/epoch-batch.ts";
 export * from "./presets.ts";
 export * from "./verifier.ts";

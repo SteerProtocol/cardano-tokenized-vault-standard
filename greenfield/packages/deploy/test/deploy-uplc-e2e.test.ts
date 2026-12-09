@@ -46,6 +46,7 @@ import {
 } from "@cvs/tx";
 import {
   CvsDeployer,
+  GLOBAL_REF_SCRIPT_KEYS,
   GLOBAL_REF_SCRIPT_SPECS,
   GLOBAL_WITHDRAW_ZERO_KEYS,
   canonicalJsonStringify,
@@ -62,6 +63,7 @@ import {
   runCli,
   runCvsE2eScenario,
   saveManifest,
+  toGlobalReferenceScripts,
   verifyManifestAgainstBlueprint,
   verifyManifestOnChain,
   type CliIo,
@@ -582,10 +584,10 @@ describe("Suite 2 — zod Manifest Schema, Atomic Persistence & Verification", (
     const passReport = verifyManifestAgainstBlueprint(valid, BLUEPRINT, RAW_BLUEPRINT_JSON);
     assert.equal(passReport.ok, true);
     assert.equal(passReport.blueprintHashMatches, true);
-    assert.equal(passReport.checkedRefScripts.length, 12);
+    assert.equal(passReport.checkedRefScripts.length, 14);
     assert.equal(passReport.missingRefScripts.length, 0);
     assert.equal(passReport.mismatchedRefScripts.length, 0);
-    assert.equal(passReport.checkedWithdrawScripts.length, 9);
+    assert.equal(passReport.checkedWithdrawScripts.length, 11);
     assert.equal(passReport.missingWithdrawScripts.length, 0);
     assert.equal(passReport.mismatchedWithdrawScripts.length, 0);
     assert.equal(passReport.issues.length, 0);
@@ -640,11 +642,11 @@ describe("Suite 2 — zod Manifest Schema, Atomic Persistence & Verification", (
       };
     });
 
-    // All 12 UTxOs live with matching referenceScriptHash -> passes
+    // All 14 UTxOs live with matching referenceScriptHash -> passes
     const okAdapter = new InMemoryMockTxAdapter({ utxos: liveUtxos, networkId: 0 });
     const okReport = await verifyManifestOnChain(valid, okAdapter);
     assert.equal(okReport.ok, true);
-    assert.equal(okReport.checkedRefScripts.length, 12);
+    assert.equal(okReport.checkedRefScripts.length, 14);
     assert.equal(okReport.missingRefScripts.length, 0);
     assert.equal(okReport.mismatchedRefScripts.length, 0);
 
@@ -681,8 +683,8 @@ describe("Suite 3 — Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Liv
 
     assert.equal(report.passed, true);
     assert.equal(report.mode, "uplc");
-    assert.equal(report.manifest.globalRefScriptCount, 12);
-    assert.equal(report.manifest.registeredWithdrawScriptCount, 9);
+    assert.equal(report.manifest.globalRefScriptCount, 14);
+    assert.equal(report.manifest.registeredWithdrawScriptCount, 11);
     assert.ok(
       report.manifest.factoryPolicy !== null && /^[0-9a-f]{56}$/.test(report.manifest.factoryPolicy),
       "Expected valid 56-hex factoryPolicy",
@@ -753,7 +755,7 @@ describe("Suite 3 — Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Liv
 // ============================================================================
 
 describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
-  it("runs `plan --network preview --json` with exact counts, min-UTxO lovelace > 0, and 22 pending actions", async () => {
+  it("runs `plan --network preview --json` with exact counts, min-UTxO lovelace > 0, and 26 pending actions", async () => {
     const cap = makeCliCapture();
     const emptyManifestPath = join(SHARED_TMP_DIR, "nonexistent-plan.manifest.json");
     const code = await runCli(
@@ -776,11 +778,11 @@ describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
 
     assert.equal(parsed.network, "preview");
     assert.equal(parsed.networkId, 0);
-    assert.equal(parsed.refScripts.length, 12);
-    assert.equal(parsed.pendingRefScriptCount, 12);
-    assert.equal(parsed.pendingWithdrawScripts.length, 9);
+    assert.equal(parsed.refScripts.length, 14);
+    assert.equal(parsed.pendingRefScriptCount, 14);
+    assert.equal(parsed.pendingWithdrawScripts.length, 11);
     assert.ok(BigInt(parsed.totalPendingRefScriptMinLovelace) > 0n);
-    assert.equal(parsed.pendingActions.length, 22);
+    assert.equal(parsed.pendingActions.length, 26);
   });
 
   it("runs `verify --manifest <path> --json` cleanly on the persisted E2E manifest", async () => {
@@ -815,8 +817,8 @@ describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
     assert.equal(parsed.ok, true);
     assert.equal(parsed.blueprint.ok, true);
     assert.equal(parsed.blueprint.blueprintHashMatches, true);
-    assert.equal(parsed.blueprint.checkedRefScripts.length, 12);
-    assert.equal(parsed.blueprint.checkedWithdrawScripts.length, 9);
+    assert.equal(parsed.blueprint.checkedRefScripts.length, 14);
+    assert.equal(parsed.blueprint.checkedWithdrawScripts.length, 11);
     assert.equal(parsed.onChain, null);
   });
 
@@ -1154,7 +1156,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     await assert.rejects(() => nftDeployer.publishGlobalRefScripts(), /pure-ADA/i);
     await assert.rejects(() => nftDeployer.bootstrapFactory(), /pure-ADA/i);
 
-    // Phase 2 backfill when checkStakeRegistered confirms all 9 scripts already registered on-chain
+    // Phase 2 backfill when checkStakeRegistered confirms all 11 scripts already registered on-chain
     const backfillDeployer = new CvsDeployer({
       adapter: nftOnlyAdapter,
       blueprint: BLUEPRINT,
@@ -1168,8 +1170,8 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     });
     const regRes = await backfillDeployer.registerGlobalWithdrawScripts();
     assert.equal(regRes.registered.length, 0);
-    assert.equal(regRes.skipped.length, 9);
-    assert.equal(regRes.manifest.registeredWithdrawScripts.length, 9);
+    assert.equal(regRes.skipped.length, 11);
+    assert.equal(regRes.manifest.registeredWithdrawScripts.length, 11);
   });
 
   it("[HIGH-1] auto-computes Conway min-UTxO for CIP-68 & CIP-113 vaults >= Blaze calculateMinAda and rejects underfunded overrides", async () => {
@@ -1542,7 +1544,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     });
     const regRes = await deployer.registerGlobalWithdrawScripts();
     assert.equal(regRes.registered.length, 0);
-    assert.equal(regRes.skipped.length, 9);
+    assert.equal(regRes.skipped.length, 11);
     const updatedRec = regRes.manifest.registeredWithdrawScripts.find(
       (r) => r.scriptName === GLOBAL_WITHDRAW_ZERO_KEYS[0],
     );
@@ -1604,5 +1606,184 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     };
     assert.equal(parsed.network, "mainnet");
     assert.equal(parsed.networkId, 1);
+  });
+
+  it("supports 14 global ref scripts, 11 withdraw-zero scripts, and Tier-2 enableEpoch factory/vault manifest validation", async () => {
+    assert.equal(GLOBAL_REF_SCRIPT_KEYS.length, 14);
+    assert.equal(GLOBAL_REF_SCRIPT_SPECS.length, 14);
+    assert.equal(GLOBAL_WITHDRAW_ZERO_KEYS.length, 11);
+    assert.ok(GLOBAL_REF_SCRIPT_KEYS.includes("epochLogic"));
+    assert.ok(GLOBAL_REF_SCRIPT_KEYS.includes("epochBatchLogic"));
+    assert.ok(GLOBAL_WITHDRAW_ZERO_KEYS.includes("epochLogic"));
+    assert.ok(GLOBAL_WITHDRAW_ZERO_KEYS.includes("epochBatchLogic"));
+
+    const kp = await createMockEd25519Keypair();
+    const payerVkh: Hash28 = kp.vkh;
+    const payerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: payerVkh },
+      stakeCredential: null,
+    };
+
+    const fullManifest = buildCompleteValidManifest(payerAddr);
+    const globalRefs = toGlobalReferenceScripts(fullManifest);
+    assert.deepEqual(globalRefs.epochLogic, {
+      transactionId: fullManifest.globalRefScripts.epochLogic!.txHash,
+      outputIndex: fullManifest.globalRefScripts.epochLogic!.outputIndex,
+    });
+    assert.deepEqual(globalRefs.epochBatchLogic, {
+      transactionId: fullManifest.globalRefScripts.epochBatchLogic!.txHash,
+      outputIndex: fullManifest.globalRefScripts.epochBatchLogic!.outputIndex,
+    });
+
+    const fundingUtxos: Utxo[] = [
+      {
+        ref: { transactionId: "f1".repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(120_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+      {
+        ref: { transactionId: "f2".repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(120_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+      {
+        ref: { transactionId: "f3".repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(10_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+    ];
+
+    const adapter = new InMemoryMockTxAdapter({
+      utxos: fundingUtxos,
+      keypairs: [kp],
+      networkId: 0,
+      slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+    });
+
+    const deployer = new CvsDeployer({
+      adapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: payerVkh,
+      holderAddress: payerAddr,
+      manifest: fullManifest,
+    });
+
+    const epochLogicHash = BLUEPRINT.validators.get("epoch_logic.epoch_logic")!.hash.toLowerCase();
+    const epochBatchHash = BLUEPRINT.validators
+      .get("epoch_batch_logic.epoch_batch_logic")!
+      .hash.toLowerCase();
+    const tier1BatchHash = BLUEPRINT.validators.get("batch_logic.batch_logic")!.hash.toLowerCase();
+
+    // Bootstrap Tier-2 factory with enableEpoch: true
+    const facRes = await deployer.bootstrapFactory({ enableEpoch: true });
+    assert.equal(facRes.skipped, false);
+    const tier2Manifest = facRes.manifest;
+    assert.ok(tier2Manifest.factory);
+    assert.equal(tier2Manifest.factory.moduleSet.epochLogic, epochLogicHash);
+    assert.equal(tier2Manifest.factory.moduleSet.batchLogic, epochBatchHash);
+
+    // Tier-2 manifest passes blueprint verification (14 refs, 11 withdraw-zero, Tier-2 batchLogic=epochBatchLogic)
+    const tier2Report = verifyManifestAgainstBlueprint(tier2Manifest, BLUEPRINT, RAW_BLUEPRINT_JSON);
+    assert.equal(tier2Report.ok, true, `Unexpected Tier-2 issues: ${tier2Report.issues.join("; ")}`);
+    assert.equal(tier2Report.checkedRefScripts.length, 14);
+    assert.equal(tier2Report.checkedWithdrawScripts.length, 11);
+
+    // Mismatching Tier-2 factory (epochLogic set, but batchLogic still pointing at Tier-1 batch_logic) MUST fail
+    const badTier2Manifest: DeploymentManifestV1 = {
+      ...tier2Manifest,
+      factory: {
+        ...tier2Manifest.factory,
+        moduleSet: {
+          ...tier2Manifest.factory.moduleSet,
+          batchLogic: tier1BatchHash,
+        },
+      },
+    };
+    const badTier2Report = verifyManifestAgainstBlueprint(
+      badTier2Manifest,
+      BLUEPRINT,
+      RAW_BLUEPRINT_JSON,
+    );
+    assert.equal(badTier2Report.ok, false);
+    assert.ok(
+      badTier2Report.issues.some((i) => i.includes("moduleSet.batchLogic")),
+      `Expected moduleSet.batchLogic mismatch, got: ${badTier2Report.issues.join("; ")}`,
+    );
+
+    // [L-2] Tier-2 factory with epochLogic != null and claimScript === null OR batchLogic === null MUST fail
+    const noClaimTier2Manifest: DeploymentManifestV1 = {
+      ...tier2Manifest,
+      factory: {
+        ...tier2Manifest.factory,
+        moduleSet: {
+          ...tier2Manifest.factory.moduleSet,
+          claimScript: null,
+        },
+      },
+    };
+    const noClaimReport = verifyManifestAgainstBlueprint(
+      noClaimTier2Manifest,
+      BLUEPRINT,
+      RAW_BLUEPRINT_JSON,
+    );
+    assert.equal(noClaimReport.ok, false);
+    assert.ok(
+      noClaimReport.issues.some((i) => i.includes("moduleSet.claimScript")),
+      `Expected moduleSet.claimScript issue, got: ${noClaimReport.issues.join("; ")}`,
+    );
+
+    const noBatchTier2Manifest: DeploymentManifestV1 = {
+      ...tier2Manifest,
+      factory: {
+        ...tier2Manifest.factory,
+        moduleSet: {
+          ...tier2Manifest.factory.moduleSet,
+          batchLogic: null,
+        },
+      },
+    };
+    const noBatchReport = verifyManifestAgainstBlueprint(
+      noBatchTier2Manifest,
+      BLUEPRINT,
+      RAW_BLUEPRINT_JSON,
+    );
+    assert.equal(noBatchReport.ok, false);
+    assert.ok(
+      noBatchReport.issues.some((i) => i.includes("moduleSet.batchLogic")),
+      `Expected moduleSet.batchLogic issue, got: ${noBatchReport.issues.join("; ")}`,
+    );
+
+    // Tier-2 deployVault rejects sync-only vaultKind
+    await assert.rejects(
+      () =>
+        deployer.deployVault({
+          shareMode: "Cip68Default",
+          vaultKind: "sync",
+          enableEpoch: true,
+        }),
+      /enableEpoch=true requires vaultKind/,
+    );
+
+    // Tier-2 deployVault succeeds for async vault with epoch_logic + epoch_batch_logic
+    const vaultRes = await deployer.deployVault({
+      shareMode: "Cip68Default",
+      vaultKind: "async",
+      enableEpoch: true,
+      epochDrainTimeoutMs: 7_200_000n,
+    });
+    assert.equal(vaultRes.config.modules.epochLogic, epochLogicHash);
+    assert.equal(vaultRes.config.modules.batchLogic, epochBatchHash);
+    assert.equal(vaultRes.config.terms.settlers.kind, "AllowlistedSettlers");
+    assert.equal(vaultRes.config.terms.epochDrainTimeoutMs, 7_200_000n);
   });
 });

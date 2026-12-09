@@ -616,3 +616,81 @@ test prop_accrue_fees_never_bricks_even_after_100_years(
     math.accrue_fees(e_hold, supply, 1, 1000, Healthy, sched, Some(fs0), Some(dt))
   res.e_pre >= 1 && res.f_total < e_hold
 }
+
+// ----------------------------------------------------------------------------
+// 4. Pro-Rata Epoch `calc_partial_fill` Parity & Fuzz Tests (`CVS-ASYNC §7.4`)
+// ----------------------------------------------------------------------------
+
+test partial_fill_full_ratio_ignores_allow_flag() {
+  and {
+    math.calc_partial_fill(1_000, 1, 1, 500, False) == (1_000, 0),
+    math.calc_partial_fill(1_000, 10_000, 10_000, 500, True) == (1_000, 0),
+    math.calc_partial_fill(1, 5, 5, 100, False) == (1, 0),
+  }
+}
+
+test partial_fill_disallowed_returns_zero_filled() {
+  and {
+    math.calc_partial_fill(1_000, 1, 2, 0, False) == (0, 1_000),
+    math.calc_partial_fill(1_000, 999, 1_000, 10, False) == (0, 1_000),
+  }
+}
+
+test partial_fill_zero_numerator_returns_zero_filled() {
+  and {
+    math.calc_partial_fill(1_000, 0, 1, 0, True) == (0, 1_000),
+    math.calc_partial_fill(1_000, 0, 10, 500, True) == (0, 1_000),
+    math.calc_partial_fill(100, 0, 10, 500, True) == (0, 100),
+    math.calc_partial_fill(1_000, 0, 1, 0, False) == (0, 1_000),
+  }
+}
+
+test partial_fill_sybil_floor_down_cap_and_dust_skip() {
+  // offered=1000, ratio=9/10 -> raw_filled=900, raw_rem=100 < D_min=250 -> floor down to (750, 250)!
+  let floored = math.calc_partial_fill(1_000, 9, 10, 250, True)
+  // offered=250 <= D_min=250 -> cannot partially fill -> (0, 250)
+  let eq_dmin = math.calc_partial_fill(250, 9, 10, 250, True)
+  // offered=100 < D_min=250 -> cannot partially fill -> (0, 100)
+  let below_dmin = math.calc_partial_fill(100, 9, 10, 250, True)
+  // offered=1000, ratio=1/2 -> raw_filled=500, raw_rem=500 >= D_min=250 -> standard (500, 500)
+  let standard = math.calc_partial_fill(1_000, 1, 2, 250, True)
+  // Boundary: offered=251, ratio=99/100 -> raw_filled=248, raw_rem=3 < 250 -> (1, 250)
+  let one_above = math.calc_partial_fill(251, 99, 100, 250, True)
+  // Tiny offered where raw_filled=0 (offered=1, ratio=1/2) -> (0, 1)
+  let raw_zero = math.calc_partial_fill(1, 1, 2, 0, True)
+  and {
+    floored == (750, 250),
+    eq_dmin == (0, 250),
+    below_dmin == (0, 100),
+    standard == (500, 500),
+    one_above == (1, 250),
+    raw_zero == (0, 1),
+  }
+}
+
+test prop_partial_fill_sybil_resistance_and_conservation(
+  (offered, fill_num, fill_den, d_min) via fuzz.tuple4(
+    fuzz.int_between(1, 1_000_000_000),
+    fuzz.int_between(0, 10_000),
+    fuzz.int_between(1, 10_000),
+    fuzz.int_between(0, 100_000),
+  ),
+) {
+  let num =
+    if fill_num > fill_den {
+      fill_den
+    } else {
+      fill_num
+    }
+  let (filled, rem) = math.calc_partial_fill(offered, num, fill_den, d_min, True)
+  let raw_filled = offered * num / fill_den
+  and {
+    filled >= 0,
+    rem >= 0,
+    filled + rem == offered,
+    // Sybil resistance: filled NEVER exceeds floor(offered * num / den)!
+    filled <= raw_filled,
+    // Dust-floor guarantee: whenever partially filled (filled > 0 && rem > 0), rem >= d_min!
+    filled == 0 || rem == 0 || rem >= d_min,
+  }
+}

@@ -24,6 +24,7 @@ import type {
 
 export type KeeperWorkerKind =
   | "nav-publisher"
+  | "epoch"
   | "settler"
   | "claims"
   | "recovery"
@@ -83,6 +84,53 @@ export interface VaultNavPublisherConfig {
 
 export type FeeCollectionMode = "ClaimUnderlying" | "ClaimFeeShares" | "CheckpointOnly";
 
+export type EpochTransitionAction =
+  | "SealEpoch"
+  | "BeginRealizing"
+  | "LockEpochReady"
+  | "CompleteEpoch"
+  | "AbortEpoch";
+
+export interface VaultEpochKeeperConfig {
+  /** Strict opt-in: default `false` for backward compatibility. */
+  readonly enabled?: boolean;
+  /** Minimum eligible open requests required to seal an `EpochOpen` epoch (default: `1`). */
+  readonly minRequestsToSeal?: number;
+  /** Optional minimum elapsed cadence in ms between seals (default: `0n`). */
+  readonly sealIntervalMs?: bigint;
+  /**
+   * Optional timeout in ms from `sealedAt` during `EpochRealizing` after which partial fill
+   * (`fillNum / fillDen`) is locked using available liquidity instead of waiting for full liquidity.
+   */
+  readonly realizingTimeoutMs?: bigint;
+  /**
+   * Optional maximum elapsed time in ms from `sealedAt` during `EpochRealizing` before
+   * triggering an authorized `AbortEpoch` when liquidity/valuation remains unavailable.
+   */
+  readonly maxRealizingMs?: bigint;
+  /**
+   * When `true` (default: `true` for ManagedVault), transition `EpochSealed -> EpochRealizing`
+   * if `totalSealedRedemptions > 0n` and fee-protected idle liquidity is below full-fill requirement.
+   */
+  readonly preferRealizingWhenShort?: boolean;
+  /**
+   * Minimum pro-rata fill ratio in bps (`1n..10_000n`) required to exit `EpochRealizing` early
+   * before `realizingTimeoutMs` elapses (default: `10_000n` = 100% full fill).
+   */
+  readonly minRealizedFillBps?: bigint;
+  /**
+   * Optional operator hook returning `true` to trigger an authorized `AbortEpoch`
+   * during `EpochSealed` or `EpochRealizing`.
+   */
+  readonly shouldAbortEpoch?: (ctx: {
+    readonly vaultId: Hash28;
+    readonly state: VaultStateDto;
+    readonly nowMs: bigint;
+  }) => Promise<boolean> | boolean;
+  /** Optional per-vault maximum transaction fee cap in lovelace. */
+  readonly maxKeeperFeeLovelace?: bigint;
+}
+
 export interface VaultFeeCollectorConfig {
   /** Default `false` for 100% backward compatibility with existing keeper configurations. */
   readonly enabled?: boolean;
@@ -121,6 +169,30 @@ export type KeeperTelemetryEvent =
     }
   | {
       readonly type: "nav_error";
+      readonly vaultId: Hash28;
+      readonly error: string;
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "epoch_transitioned";
+      readonly vaultId: Hash28;
+      readonly action: EpochTransitionAction;
+      readonly epochId: bigint;
+      readonly txHash: HexString;
+      readonly fillNumerator?: bigint;
+      readonly fillDenominator?: bigint;
+      readonly exitLiquidity?: bigint;
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "epoch_skipped";
+      readonly vaultId: Hash28;
+      readonly reason: string;
+      readonly phase?: string;
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "epoch_error";
       readonly vaultId: Hash28;
       readonly error: string;
       readonly timestampMs: bigint;
@@ -254,6 +326,7 @@ export interface VaultKeeperConfig {
   readonly valuationRefScript?: OutputReference;
   readonly valuationOracleRefs?: readonly OutputReference[];
   readonly navPublisher?: VaultNavPublisherConfig;
+  readonly epochKeeper?: VaultEpochKeeperConfig;
   readonly feeCollector?: VaultFeeCollectorConfig;
 }
 
@@ -273,8 +346,10 @@ export interface KeeperTickResult {
   readonly timestampMs: bigint;
   readonly circuitBreakerOpen: boolean;
   readonly navPublished: number;
+  readonly epochActions: number;
   readonly feesCollected: number;
   readonly navPublications: readonly VaultKeeperActionResult[];
+  readonly epochResults: readonly VaultKeeperActionResult[];
   readonly settled: readonly VaultKeeperActionResult[];
   readonly claims: readonly KeeperActionResult[];
   readonly recoveries: readonly VaultKeeperActionResult[];

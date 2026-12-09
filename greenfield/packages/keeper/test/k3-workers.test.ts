@@ -46,7 +46,7 @@ const MODS: ModuleSet = {
   syncLogic: null,
   batchLogic: "29".repeat(28),
   managedLogic: "2a".repeat(28),
-  epochLogic: "2b".repeat(28),
+  epochLogic: null,
 };
 
 const FEE_ADDR: Address = { paymentCredential: { type: "VerificationKey", hash: VKH_FEE }, stakeCredential: null };

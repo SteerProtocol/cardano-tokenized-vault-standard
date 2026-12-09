@@ -112,6 +112,7 @@ export interface GlobalReferenceScripts {
   readonly adminLogic?: OutputReference;
   readonly syncLogic?: OutputReference;
   readonly batchLogic?: OutputReference;
+  readonly epochBatchLogic?: OutputReference;
   readonly managedLogic?: OutputReference;
   readonly epochLogic?: OutputReference;
   readonly cvsVaultPricer?: OutputReference;

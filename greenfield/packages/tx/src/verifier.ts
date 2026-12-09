@@ -5,23 +5,31 @@
 // STRICT: Zero Node globals, zero WASM.
 
 import {
+  CIP67_FT_PREFIX_HEX,
   CVS_MAGIC_HEX,
   CVS_WIRE_VERSION,
   MAX_VALUATION_CLAIMS,
+  TOKEN_STATE_HEX,
   blake2b224Hex,
   compareOutRef,
   hexToBytes,
   type Address,
   type Credential,
+  type EpochPhase,
   type Hash28,
   type Hash32,
   type HexString,
   type OutputReference,
   type PriceAssertion,
+  type RoleAuth,
+  type ValuationEnvelope,
 } from "@cvs/core";
 import {
   decodeBatchLogicRedeemer,
+  decodeEpochLogicRedeemer,
   decodeManagedLogicRedeemer,
+  decodeRequestDatum,
+  decodeStateDatum,
   decodeValuationEnvelope,
 } from "@cvs/schemas";
 import type { EvaluatedTx, PlannedCertificate, SignedTx, Utxo } from "./adapter.ts";
@@ -76,6 +84,10 @@ export interface WalletVerificationContext {
   readonly allowedAdapterScriptHashes?: readonly Hash28[];
   /** When set and present in withdrawals, decodes & validates `ValuationEnvelope` defense-in-depth */
   readonly valuationValidatorScriptHash?: Hash28;
+  /** When set and present in withdrawals, decodes & validates `EpochLogicRedeemer` defense-in-depth (Check 13e) */
+  readonly epochLogicScriptHash?: Hash28;
+  /** Optional CIP-113 share policy ID explicitly checked for zero minting under Check 13e */
+  readonly epochSharePolicyId?: Hash28;
   /** Whether outputs may attach reference scripts (default: false — blocks reference-script injection) */
   readonly allowReferenceScriptsOnOutputs?: boolean;
   /** Exact expected multiset of reference script hashes across outputs (requires `allowReferenceScriptsOnOutputs: true`) */
@@ -151,6 +163,30 @@ function priceAssertionFirstInput(a: PriceAssertion): bigint {
     case "PreviewRedeem":
       return a.sharesIn;
   }
+}
+
+function hexEq(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+function assetQty(assets: Readonly<Record<string, bigint>>, keyLower: string): bigint {
+  let sum = 0n;
+  for (const [k, q] of Object.entries(assets)) {
+    if (k.toLowerCase() === keyLower) sum += q;
+  }
+  return sum;
+}
+
+function roleAuthEquals(a: RoleAuth, b: RoleAuth): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "Key" && b.kind === "Key") return hexEq(a.vkh, b.vkh);
+  if (a.kind === "WithdrawScript" && b.kind === "WithdrawScript") {
+    return hexEq(a.scriptHash, b.scriptHash);
+  }
+  if (a.kind === "CapabilityNft" && b.kind === "CapabilityNft") {
+    return hexEq(a.policy, b.policy) && hexEq(a.name, b.name);
+  }
+  return false;
 }
 
 function credEquals(a: Credential, b: Credential): boolean {
@@ -806,21 +842,27 @@ export function verifyWalletEffects(
   }
   checks.push("canonical_input_order_and_redeemers");
 
-  // Optional 13b/13c/13d: Redeemer defense-in-depth checks using exact Cardano Ledger `Ord RewardAccount`
+  // Optional 13b/13c/13d/13e: Redeemer defense-in-depth checks using exact Cardano Ledger `Ord RewardAccount`
   const sortedWithdrawals =
     ctx.batchLogicScriptHash !== undefined ||
     ctx.managedLogicScriptHash !== undefined ||
-    ctx.valuationValidatorScriptHash !== undefined
+    ctx.valuationValidatorScriptHash !== undefined ||
+    ctx.epochLogicScriptHash !== undefined
       ? [...decoded.body.withdrawals].sort(compareLedgerRewardAccount)
       : [];
 
-  // Optional 13b: `batch_logic_redeemer.entries` strictly ascending OutRef verification
+  // Optional 13b: `batch_logic_redeemer.entries` strictly ascending OutRef, output disjointness & remainder RequestDatum checks
   if (ctx.batchLogicScriptHash !== undefined) {
     const targetHash = ctx.batchLogicScriptHash.toLowerCase();
     const wdIndex = sortedWithdrawals.findIndex(
       (w) => w.credential.type === "Script" && w.credential.hash.toLowerCase() === targetHash,
     );
     if (wdIndex >= 0) {
+      if (sortedWithdrawals[wdIndex]!.lovelace !== 0n) {
+        throw new Error(
+          `Conway verifier: batch_logic script ${targetHash} must be withdrawn at 0 lovelace (got ${sortedWithdrawals[wdIndex]!.lovelace})`,
+        );
+      }
       const wdRedeemer = decoded.witnessSet.redeemers.find(
         (r) => r.tag === "withdraw" && r.index === wdIndex,
       );
@@ -831,6 +873,37 @@ export function verifyWalletEffects(
       }
       const batchRedeemer = decodeBatchLogicRedeemer(wdRedeemer.data);
       const inputKeySet = new Set(decoded.body.inputs.map(outRefKey));
+      if (!inputKeySet.has(outRefKey(batchRedeemer.stateInputRef))) {
+        throw new Error(
+          `Conway verifier: batch_logic_redeemer.stateInputRef (${outRefKey(batchRedeemer.stateInputRef)}) is not in tx.body.inputs`,
+        );
+      }
+      const usedOutputs = new Set<number>();
+      if (
+        batchRedeemer.stateOutput < 0 ||
+        batchRedeemer.stateOutput >= decoded.body.outputs.length
+      ) {
+        throw new Error(
+          `Conway verifier: batch_logic_redeemer.stateOutput (${batchRedeemer.stateOutput}) out of bounds`,
+        );
+      }
+      usedOutputs.add(batchRedeemer.stateOutput);
+      if (batchRedeemer.settlerRewardOutput !== null) {
+        if (
+          batchRedeemer.settlerRewardOutput < 0 ||
+          batchRedeemer.settlerRewardOutput >= decoded.body.outputs.length
+        ) {
+          throw new Error(
+            `Conway verifier: batch_logic_redeemer.settlerRewardOutput (${batchRedeemer.settlerRewardOutput}) out of bounds`,
+          );
+        }
+        if (usedOutputs.has(batchRedeemer.settlerRewardOutput)) {
+          throw new Error(
+            `Conway verifier: batch_logic_redeemer.settlerRewardOutput (${batchRedeemer.settlerRewardOutput}) collides with stateOutput`,
+          );
+        }
+        usedOutputs.add(batchRedeemer.settlerRewardOutput);
+      }
       for (let i = 0; i < batchRedeemer.entries.length; i++) {
         const cur = batchRedeemer.entries[i]!;
         if (!inputKeySet.has(outRefKey(cur.requestRef))) {
@@ -842,6 +915,105 @@ export function verifyWalletEffects(
           throw new Error(
             "Conway verifier: batch_logic_redeemer.entries are not strictly sorted by requestRef OutRef",
           );
+        }
+        if (cur.outputIndex < 0 || cur.outputIndex >= decoded.body.outputs.length) {
+          throw new Error(
+            `Conway verifier: batch_logic_redeemer.entries[${i}].outputIndex (${cur.outputIndex}) out of bounds`,
+          );
+        }
+        if (usedOutputs.has(cur.outputIndex)) {
+          throw new Error(
+            `Conway verifier: batch_logic_redeemer.entries[${i}].outputIndex (${cur.outputIndex}) collides with another batch output`,
+          );
+        }
+        usedOutputs.add(cur.outputIndex);
+      }
+      const seenRemainderOutputs = new Set<number>();
+      for (let i = 0; i < batchRedeemer.entries.length; i++) {
+        const cur = batchRedeemer.entries[i]!;
+        if (cur.remainderOutput !== null) {
+          if (cur.remainderOutput < 0 || cur.remainderOutput >= decoded.body.outputs.length) {
+            throw new Error(
+              `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput (${cur.remainderOutput}) out of bounds`,
+            );
+          }
+          if (seenRemainderOutputs.has(cur.remainderOutput)) {
+            throw new Error(
+              `Conway verifier: duplicate batch_logic_redeemer.entries[${i}].remainderOutput (${cur.remainderOutput})`,
+            );
+          }
+          if (usedOutputs.has(cur.remainderOutput)) {
+            throw new Error(
+              `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput (${cur.remainderOutput}) collides with stateOutput, settlerRewardOutput, or an entry outputIndex`,
+            );
+          }
+          seenRemainderOutputs.add(cur.remainderOutput);
+          usedOutputs.add(cur.remainderOutput);
+
+          const remOut = decoded.body.outputs[cur.remainderOutput]!;
+          if (remOut.inlineDatum === null) {
+            throw new Error(
+              `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput (${cur.remainderOutput}) missing inline RequestDatum`,
+            );
+          }
+          const remDatum = decodeRequestDatum(remOut.inlineDatum);
+          if (!hexEq(remDatum.recovery.vaultId, batchRedeemer.vaultId)) {
+            throw new Error(
+              `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput vaultId mismatch`,
+            );
+          }
+          if (remDatum.economicBody.kind !== "RedeemExactShares") {
+            throw new Error(
+              `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput must have kind RedeemExactShares`,
+            );
+          }
+          if (!remDatum.economicBody.allowPartialFill) {
+            throw new Error(
+              `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput must have allowPartialFill === true`,
+            );
+          }
+          if (remDatum.economicBody.epochId === null) {
+            throw new Error(
+              `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput must have non-null epochId`,
+            );
+          }
+          const reqUtxo = utxoMap.get(outRefKey(cur.requestRef))!;
+          if (!credEquals(remOut.address.paymentCredential, reqUtxo.address.paymentCredential)) {
+            throw new Error(
+              `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput payment credential does not match request input`,
+            );
+          }
+          if (reqUtxo.datum !== null) {
+            const origDatum = decodeRequestDatum(reqUtxo.datum);
+            if (
+              !hexEq(remDatum.recovery.vaultId, origDatum.recovery.vaultId) ||
+              !roleAuthEquals(remDatum.recovery.controller, origDatum.recovery.controller) ||
+              !addressEquals(remDatum.recovery.refundAddress, origDatum.recovery.refundAddress) ||
+              remDatum.recovery.deadlinePosixMs !== origDatum.recovery.deadlinePosixMs
+            ) {
+              throw new Error(
+                `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput recovery fields do not match original request`,
+              );
+            }
+            if (!addressEquals(remDatum.economicBody.receiver, origDatum.economicBody.receiver)) {
+              throw new Error(
+                `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput receiver does not match original request`,
+              );
+            }
+            if (remDatum.economicBody.offered >= origDatum.economicBody.offered) {
+              throw new Error(
+                `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput offered (${remDatum.economicBody.offered}) must be strictly less than original (${origDatum.economicBody.offered})`,
+              );
+            }
+            if (
+              origDatum.economicBody.epochId !== null &&
+              remDatum.economicBody.epochId <= origDatum.economicBody.epochId
+            ) {
+              throw new Error(
+                `Conway verifier: batch_logic_redeemer.entries[${i}].remainderOutput epochId (${remDatum.economicBody.epochId}) must be strictly greater than original (${origDatum.economicBody.epochId})`,
+              );
+            }
+          }
         }
       }
       checks.push("batch_logic_entries_ordered");
@@ -1009,6 +1181,7 @@ export function verifyWalletEffects(
   }
 
   // Optional 13d: `ValuationEnvelope` defense-in-depth verification
+  let decodedValuationEnv: ValuationEnvelope | null = null;
   if (ctx.valuationValidatorScriptHash !== undefined) {
     const targetHash = ctx.valuationValidatorScriptHash.toLowerCase();
     const wdIndex = sortedWithdrawals.findIndex(
@@ -1082,7 +1255,180 @@ export function verifyWalletEffects(
           }
         }
       }
+      decodedValuationEnv = env;
       checks.push("valuation_envelope_verified");
+    }
+  }
+
+  // Fail-closed: epochSharePolicyId must not be silently ignored when epochLogicScriptHash is omitted
+  if (ctx.epochSharePolicyId !== undefined && ctx.epochLogicScriptHash === undefined) {
+    throw new Error(
+      "Conway verifier: epochSharePolicyId requires epochLogicScriptHash to be set",
+    );
+  }
+
+  // Optional 13e: `EpochLogicRedeemer` defense-in-depth verification
+  if (ctx.epochLogicScriptHash !== undefined) {
+    const targetHash = ctx.epochLogicScriptHash.toLowerCase();
+    const wdIndex = sortedWithdrawals.findIndex(
+      (w) => w.credential.type === "Script" && w.credential.hash.toLowerCase() === targetHash,
+    );
+    if (wdIndex >= 0) {
+      if (sortedWithdrawals[wdIndex]!.lovelace !== 0n) {
+        throw new Error(
+          `Conway verifier: epoch_logic script ${targetHash} must be withdrawn at 0 lovelace (got ${sortedWithdrawals[wdIndex]!.lovelace})`,
+        );
+      }
+      const wdRedeemer = decoded.witnessSet.redeemers.find(
+        (r) => r.tag === "withdraw" && r.index === wdIndex,
+      );
+      if (!wdRedeemer) {
+        throw new Error(
+          `Conway verifier: missing Withdraw redeemer for epoch_logic at index ${wdIndex}`,
+        );
+      }
+      const epochRedeemer = decodeEpochLogicRedeemer(wdRedeemer.data);
+      if (
+        epochRedeemer.magic.toLowerCase() !== CVS_MAGIC_HEX ||
+        epochRedeemer.wireVersion !== CVS_WIRE_VERSION
+      ) {
+        throw new Error("Conway verifier: invalid CVS header on epoch_logic_redeemer");
+      }
+      const vaultPolicyNorm = epochRedeemer.vaultId.toLowerCase();
+      const sharePolicyNorm = ctx.epochSharePolicyId?.toLowerCase();
+      for (const [mintKey, qty] of Object.entries(decoded.body.mint)) {
+        if (qty === 0n) continue;
+        const dotIdx = mintKey.indexOf(".");
+        const pol = (dotIdx >= 0 ? mintKey.slice(0, dotIdx) : mintKey).toLowerCase();
+        const assetName = (dotIdx >= 0 ? mintKey.slice(dotIdx + 1) : "").toLowerCase();
+        if (
+          pol === vaultPolicyNorm ||
+          (sharePolicyNorm !== undefined && pol === sharePolicyNorm) ||
+          assetName.startsWith(CIP67_FT_PREFIX_HEX)
+        ) {
+          throw new Error(
+            `Conway verifier: epoch_logic forbids vault/share minting (${mintKey}: ${qty})`,
+          );
+        }
+      }
+      if (
+        !decoded.body.inputs.some(
+          (r) => outRefKey(r) === outRefKey(epochRedeemer.stateInputRef),
+        )
+      ) {
+        throw new Error(
+          `Conway verifier: epoch_logic_redeemer.stateInputRef (${outRefKey(epochRedeemer.stateInputRef)}) is not in tx.body.inputs`,
+        );
+      }
+      if (epochRedeemer.stateOutput < 0 || epochRedeemer.stateOutput >= decoded.body.outputs.length) {
+        throw new Error(
+          `Conway verifier: epoch_logic_redeemer.stateOutput (${epochRedeemer.stateOutput}) out of bounds`,
+        );
+      }
+      const stateIn = utxoMap.get(outRefKey(epochRedeemer.stateInputRef))!;
+      const stateOut = decoded.body.outputs[epochRedeemer.stateOutput]!;
+      if (stateOut.inlineDatum === null) {
+        throw new Error(
+          `Conway verifier: epoch_logic stateOutput (${epochRedeemer.stateOutput}) missing inline StateDatum`,
+        );
+      }
+      const outState = decodeStateDatum(stateOut.inlineDatum);
+      const stateBeaconKey = `${vaultPolicyNorm}.${TOKEN_STATE_HEX}`;
+      if (!hexEq(outState.vaultId, vaultPolicyNorm)) {
+        throw new Error("Conway verifier: epoch_logic stateOutput vaultId mismatch");
+      }
+      if (outState.epoch === null) {
+        throw new Error("Conway verifier: epoch_logic stateOutput must have non-null epoch state");
+      }
+      if (!addressEquals(stateOut.address, stateIn.address)) {
+        throw new Error("Conway verifier: epoch_logic stateOutput address does not match stateInput");
+      }
+      if (assetQty(stateOut.value.assets, stateBeaconKey) !== 1n) {
+        throw new Error("Conway verifier: epoch_logic stateOutput missing exact 1 STATE beacon");
+      }
+      const expectedPhase: EpochPhase =
+        epochRedeemer.action.kind === "SealEpoch"
+          ? "EpochSealed"
+          : epochRedeemer.action.kind === "BeginRealizing"
+            ? "EpochRealizing"
+            : epochRedeemer.action.kind === "LockEpochReady"
+              ? "EpochReady"
+              : "EpochOpen";
+      if (outState.epoch.phase !== expectedPhase) {
+        throw new Error(
+          `Conway verifier: epoch_logic stateOutput phase (${outState.epoch.phase}) does not match action ${epochRedeemer.action.kind} (expected ${expectedPhase})`,
+        );
+      }
+      if (assetQty(stateIn.value.assets, stateBeaconKey) !== 1n) {
+        throw new Error("Conway verifier: epoch_logic stateInput missing exact 1 STATE beacon");
+      }
+      if (stateIn.datum !== null) {
+        const inState = decodeStateDatum(stateIn.datum);
+        if (!hexEq(inState.vaultId, vaultPolicyNorm)) {
+          throw new Error("Conway verifier: epoch_logic stateInput vaultId mismatch");
+        }
+        if (outState.sequence !== inState.sequence + 1n) {
+          throw new Error(
+            `Conway verifier: epoch_logic stateOutput sequence (${outState.sequence}) !== stateInput.sequence + 1 (${inState.sequence + 1n})`,
+          );
+        }
+      }
+      if (epochRedeemer.action.kind === "SealEpoch") {
+        if (epochRedeemer.action.sealedDeposits + epochRedeemer.action.sealedRedemptions <= 0n) {
+          throw new Error(
+            "Conway verifier: SealEpoch requires sealedDeposits + sealedRedemptions > 0",
+          );
+        }
+        if (decoded.body.validityIntervalStart === null || decoded.body.ttl === null) {
+          throw new Error(
+            "Conway verifier: SealEpoch requires finite validity window (validityIntervalStart and ttl)",
+          );
+        }
+      } else if (epochRedeemer.action.kind === "LockEpochReady") {
+        const { fillNum, fillDen } = epochRedeemer.action;
+        if (fillDen <= 0n || fillNum < 1n || fillNum > fillDen) {
+          throw new Error(
+            `Conway verifier: LockEpochReady invalid fill ratio (${fillNum}/${fillDen})`,
+          );
+        }
+        if (decoded.body.validityIntervalStart === null || decoded.body.ttl === null) {
+          throw new Error(
+            "Conway verifier: LockEpochReady requires finite validity window (validityIntervalStart and ttl)",
+          );
+        }
+        if (outState.managed !== null && ctx.valuationValidatorScriptHash === undefined) {
+          throw new Error(
+            "Conway verifier: LockEpochReady on ManagedVault requires valuationValidatorScriptHash",
+          );
+        }
+        if (ctx.valuationValidatorScriptHash !== undefined) {
+          const valHash = ctx.valuationValidatorScriptHash.toLowerCase();
+          const valWd = sortedWithdrawals.find(
+            (w) => w.credential.type === "Script" && w.credential.hash.toLowerCase() === valHash,
+          );
+          if (!valWd || valWd.lovelace !== 0n || decodedValuationEnv === null) {
+            throw new Error(
+              `Conway verifier: LockEpochReady requires valuation_validator ${valHash} withdrawn at 0 lovelace`,
+            );
+          }
+          const matchedNav = decodedValuationEnv.claims.filter(
+            (c) => c.kind === "PortfolioNAV" && hexEq(c.vaultId, vaultPolicyNorm),
+          );
+          if (matchedNav.length === 0) {
+            throw new Error(
+              `Conway verifier: LockEpochReady ValuationEnvelope missing PortfolioNAV claim for vault ${vaultPolicyNorm}`,
+            );
+          }
+          for (const claim of matchedNav) {
+            if (claim.kind === "PortfolioNAV" && claim.basis.kind === "StrategyNonceExternal") {
+              throw new Error(
+                "Conway verifier: LockEpochReady forbids Mode 2 (StrategyNonceExternal) ValuationEnvelope claim",
+              );
+            }
+          }
+        }
+      }
+      checks.push("epoch_logic_redeemer_verified");
     }
   }
 

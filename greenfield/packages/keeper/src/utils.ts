@@ -19,9 +19,11 @@ import {
   type Cip113ProtocolRef,
   type ConfigDatum,
   type Credential,
+  type EpochState,
   type FeeState,
   type Hash28,
   type HealthState,
+  type NavBasis,
   type OutputReference,
   type PauseState,
   type RecoveryHeader,
@@ -34,6 +36,7 @@ import {
   type BasisCursor,
   type Cip113CustodyUtxoDto,
   type DecimalString,
+  type EpochStateDto,
   type ExpectedBasis,
   type FeeStateDto,
   type HealthStateDto,
@@ -315,6 +318,83 @@ export function parseFeeStateDto(dto: FeeStateDto | null): FeeState | null {
   return { owedFees, feeMgmtRem, lastFeeTimestamp, hwmNum, hwmDen };
 }
 
+const VALID_EPOCH_PHASES = new Set<string>([
+  "EpochOpen",
+  "EpochSealed",
+  "EpochRealizing",
+  "EpochReady",
+]);
+
+export function parseEpochStateDto(dto: EpochStateDto, vaultId: Hash28): EpochState {
+  if (!VALID_EPOCH_PHASES.has(dto.phase)) {
+    throw new Error(`Vault ${vaultId} invalid EpochState phase: '${String(dto.phase)}'`);
+  }
+  if (dto.epochId === undefined) {
+    throw new Error(
+      `Vault ${vaultId} Tier-2 epoch state reconstruction requires authoritative stateCbor or complete EpochStateDto (missing epochId)`,
+    );
+  }
+  const isOpen = dto.phase === "EpochOpen";
+  const reqField = (val: DecimalString | undefined, name: string, openDefault: bigint): bigint => {
+    if (val !== undefined) return parseUQty(val);
+    if (isOpen) return openDefault;
+    throw new Error(
+      `Vault ${vaultId} Tier-2 ${dto.phase} reconstruction requires authoritative stateCbor or EpochStateDto.${name}`,
+    );
+  };
+  const epochId = parseUQty(dto.epochId);
+  const sealedAt =
+    dto.sealedAt !== undefined && dto.sealedAt !== null
+      ? parsePosixMs(dto.sealedAt, "epoch.sealedAt")
+      : null;
+  const sealedSequence =
+    dto.sealedSequence !== undefined && dto.sealedSequence !== null
+      ? parseUQty(dto.sealedSequence)
+      : null;
+  const readyAt =
+    dto.readyAt !== undefined && dto.readyAt !== null
+      ? parsePosixMs(dto.readyAt, "epoch.readyAt")
+      : null;
+  if (!isOpen && (sealedAt === null || sealedSequence === null)) {
+    throw new Error(
+      `Vault ${vaultId} Tier-2 ${dto.phase} reconstruction requires authoritative stateCbor or non-null sealedAt/sealedSequence`,
+    );
+  }
+  if (dto.phase === "EpochReady" && readyAt === null) {
+    throw new Error(
+      `Vault ${vaultId} Tier-2 EpochReady reconstruction requires authoritative stateCbor or non-null readyAt`,
+    );
+  }
+  const lockedEpochX = reqField(dto.lockedEpochX, "lockedEpochX", 0n);
+  const lockedEpochY = reqField(dto.lockedEpochY, "lockedEpochY", 0n);
+  const totalSealedDeposits = reqField(dto.totalSealedDeposits, "totalSealedDeposits", 0n);
+  const totalSealedRedemptions = reqField(dto.totalSealedRedemptions, "totalSealedRedemptions", 0n);
+  const realizedExitLiquidity = reqField(dto.realizedExitLiquidity, "realizedExitLiquidity", 0n);
+  const fillNumerator = reqField(dto.fillNumerator, "fillNumerator", 0n);
+  const fillDenominator = reqField(dto.fillDenominator, "fillDenominator", 1n);
+  if (!validUQtyPos(fillDenominator) || fillNumerator > fillDenominator) {
+    throw new Error(`Vault ${vaultId} invalid EpochState fill ratio (${fillNumerator}/${fillDenominator})`);
+  }
+  const settledDeposits = reqField(dto.settledDeposits, "settledDeposits", 0n);
+  const settledRedemptions = reqField(dto.settledRedemptions, "settledRedemptions", 0n);
+  return {
+    epochId,
+    phase: dto.phase,
+    sealedAt,
+    sealedSequence,
+    readyAt,
+    lockedEpochX,
+    lockedEpochY,
+    totalSealedDeposits,
+    totalSealedRedemptions,
+    realizedExitLiquidity,
+    fillNumerator,
+    fillDenominator,
+    settledDeposits,
+    settledRedemptions,
+  };
+}
+
 export function decodeOrReconstructStateDatum(
   readRes: VaultReadResponse,
   config: ConfigDatum,
@@ -350,34 +430,10 @@ export function decodeOrReconstructStateDatum(
   }
   const managed = null;
 
-  let epoch = null;
-  if (snapshotState.epoch !== null) {
-    epoch = {
-      epochId: snapshotState.epoch.epochId !== undefined ? parseUQty(snapshotState.epoch.epochId) : 0n,
-      phase: snapshotState.epoch.phase,
-      sealedAt:
-        snapshotState.epoch.sealedAt !== undefined && snapshotState.epoch.sealedAt !== null
-          ? parsePosixMs(snapshotState.epoch.sealedAt)
-          : null,
-      sealedSequence:
-        snapshotState.epoch.sealedSequence !== undefined && snapshotState.epoch.sealedSequence !== null
-          ? parseUQty(snapshotState.epoch.sealedSequence)
-          : null,
-      readyAt:
-        snapshotState.epoch.readyAt !== undefined && snapshotState.epoch.readyAt !== null
-          ? parsePosixMs(snapshotState.epoch.readyAt)
-          : null,
-      lockedEpochX: 0n,
-      lockedEpochY: 0n,
-      totalSealedDeposits: 0n,
-      totalSealedRedemptions: 0n,
-      realizedExitLiquidity: 0n,
-      fillNumerator: 1n,
-      fillDenominator: 1n,
-      settledDeposits: 0n,
-      settledRedemptions: 0n,
-    };
-  }
+  const epoch =
+    snapshotState.epoch !== null
+      ? parseEpochStateDto(snapshotState.epoch, config.vaultId)
+      : null;
 
   return {
     magic: CVS_MAGIC_HEX,
@@ -570,8 +626,10 @@ export function mergeGlobalRefs(
     adminLogic: pick("adminLogic"),
     syncLogic: pick("syncLogic"),
     batchLogic: pick("batchLogic"),
+    epochBatchLogic: pick("epochBatchLogic"),
     managedLogic: pick("managedLogic"),
     epochLogic: pick("epochLogic"),
+    cvsVaultPricer: pick("cvsVaultPricer"),
     registryGuard: pick("registryGuard"),
     cip113Global: pick("cip113Global"),
     cip113Base: pick("cip113Base"),
@@ -1058,7 +1116,7 @@ const DEFAULT_KEEPER_VALIDITY_WINDOW_MS = 120_000n;
 /** Compute a slot-snapped validity range respecting `maxTxValidityMs` and optional upper cap. */
 export function computeSnappedValidityWindow(
   config: ConfigDatum,
-  state: StateDatum,
+  _state: StateDatum,
   vault: VaultKeeperConfig,
   currentSlotMs: bigint,
   slotConfig: SlotConfig,
@@ -1072,7 +1130,6 @@ export function computeSnappedValidityWindow(
       : DEFAULT_KEEPER_VALIDITY_WINDOW_MS);
   if (
     terms.fees.managementBps > 0n &&
-    state.fees !== null &&
     terms.maxTxValidityMs > 0n &&
     windowMs > terms.maxTxValidityMs
   ) {
@@ -1090,6 +1147,7 @@ export function computeSnappedValidityWindow(
 
 export interface ParsedManagedValuation {
   readonly valuation: ValuationTxInput;
+  readonly basisKind: NavBasis["kind"];
   readonly e0: bigint;
   readonly deployedNext: bigint;
   readonly liabilitiesNext: bigint;
@@ -1200,6 +1258,7 @@ export function parseManagedValuationFromRead(
         ...(valRefScript !== undefined ? { refScript: valRefScript } : {}),
         ...(vault.valuationOracleRefs !== undefined ? { oracleRefs: vault.valuationOracleRefs } : {}),
       },
+      basisKind: navClaim.basis.kind,
       e0,
       deployedNext,
       liabilitiesNext: navClaim.totalLiabilities,

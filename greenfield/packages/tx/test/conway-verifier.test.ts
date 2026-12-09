@@ -903,7 +903,11 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
             { inputRef: reqA.ref, redeemer: pdConstr(0, []) },
             { inputRef: reqB.ref, redeemer: pdConstr(0, []) },
           ],
-          outputs: [{ address: userBase, value: mkValue(13_650_000n), datum: null, referenceScriptHash: null }],
+          outputs: [
+            { address: userBase, value: mkValue(5_650_000n), datum: null, referenceScriptHash: null },
+            { address: userBase, value: mkValue(4_000_000n), datum: null, referenceScriptHash: null },
+            { address: userBase, value: mkValue(4_000_000n), datum: null, referenceScriptHash: null },
+          ],
           validityRange: { validFrom: 1_000n, validTo: 1_600n },
           withdrawals: [
             {
@@ -917,12 +921,12 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
                 stateOutput: 0,
                 entries: reversed
                   ? [
-                      { requestRef: reqB.ref, outputIndex: 0, remainderOutput: null, topupLovelace: 0n },
-                      { requestRef: reqA.ref, outputIndex: 0, remainderOutput: null, topupLovelace: 0n },
+                      { requestRef: reqB.ref, outputIndex: 1, remainderOutput: null, topupLovelace: 0n },
+                      { requestRef: reqA.ref, outputIndex: 2, remainderOutput: null, topupLovelace: 0n },
                     ]
                   : [
-                      { requestRef: reqA.ref, outputIndex: 0, remainderOutput: null, topupLovelace: 0n },
-                      { requestRef: reqB.ref, outputIndex: 0, remainderOutput: null, topupLovelace: 0n },
+                      { requestRef: reqA.ref, outputIndex: 1, remainderOutput: null, topupLovelace: 0n },
+                      { requestRef: reqB.ref, outputIndex: 2, remainderOutput: null, topupLovelace: 0n },
                     ],
                 settlerRewardOutput: null,
               }),
@@ -1486,8 +1490,8 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       stateInputRef: userIn.ref,
       stateOutput: 0,
       entries: [
-        { requestRef: reqA.ref, outputIndex: 0, remainderOutput: null, topupLovelace: 0n },
-        { requestRef: reqB.ref, outputIndex: 0, remainderOutput: null, topupLovelace: 0n },
+        { requestRef: reqA.ref, outputIndex: 1, remainderOutput: null, topupLovelace: 0n },
+        { requestRef: reqB.ref, outputIndex: 2, remainderOutput: null, topupLovelace: 0n },
       ],
       settlerRewardOutput: null,
     });
@@ -1500,7 +1504,11 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
           { inputRef: reqA.ref, redeemer: pdConstr(0, []) },
           { inputRef: reqB.ref, redeemer: pdConstr(0, []) },
         ],
-        outputs: [{ address: userBase, value: mkValue(14_650_000n), datum: null, referenceScriptHash: null }],
+        outputs: [
+          { address: userBase, value: mkValue(6_650_000n), datum: null, referenceScriptHash: null },
+          { address: userBase, value: mkValue(4_000_000n), datum: null, referenceScriptHash: null },
+          { address: userBase, value: mkValue(4_000_000n), datum: null, referenceScriptHash: null },
+        ],
         withdrawals: [
           { credential: userCred, lovelace: 1_000_000n, redeemer: null },
           { credential: batchCred, lovelace: 0n, redeemer: batchRedeemer },

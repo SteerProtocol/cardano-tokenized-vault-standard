@@ -264,10 +264,16 @@ export class CvsBlueprintRig {
   readonly blueprint: CvsBlueprintIndex;
   readonly modules: ModuleSet;
   readonly managedModuleSet: ModuleSet;
+  readonly epochModuleSet: ModuleSet;
+  readonly managedEpochModuleSet: ModuleSet;
   readonly managedLogicHash: Hash28 | null;
   readonly managedLogicRef: OutputReference | null;
   readonly cvsVaultPricerHash: Hash28 | null;
   readonly cvsVaultPricerRef: OutputReference | null;
+  readonly epochLogicHash: Hash28 | null;
+  readonly epochLogicRef: OutputReference | null;
+  readonly epochBatchLogicHash: Hash28 | null;
+  readonly epochBatchLogicRef: OutputReference | null;
   readonly registryGuardHash: Hash28;
   readonly globalRefScripts: GlobalReferenceScripts;
   readonly refScriptUtxos: Utxo[];
@@ -371,16 +377,32 @@ export class CvsBlueprintRig {
       referenceScriptHash: null,
     });
 
-    // 4. Publish optional Level-2 ManagedVault & Mode-1 VoV validators when present in blueprint
+    // 4. Publish optional Level-2 ManagedVault, Mode-1 VoV & Tier-2 Pro-Rata Epoch validators when present in blueprint
     const managedLogicPub = publishOptionalFromBlueprint("managed_logic.managed_logic");
     const cvsVaultPricerPub = publishOptionalFromBlueprint("cvs_vault_pricer.cvs_vault_pricer");
+    const epochLogicPub = publishOptionalFromBlueprint("epoch_logic.epoch_logic");
+    const epochBatchLogicPub = publishOptionalFromBlueprint("epoch_batch_logic.epoch_batch_logic");
     this.managedLogicHash = managedLogicPub?.hash ?? null;
     this.managedLogicRef = managedLogicPub?.ref ?? null;
     this.cvsVaultPricerHash = cvsVaultPricerPub?.hash ?? null;
     this.cvsVaultPricerRef = cvsVaultPricerPub?.ref ?? null;
+    this.epochLogicHash = epochLogicPub?.hash ?? null;
+    this.epochLogicRef = epochLogicPub?.ref ?? null;
+    this.epochBatchLogicHash = epochBatchLogicPub?.hash ?? null;
+    this.epochBatchLogicRef = epochBatchLogicPub?.ref ?? null;
     this.managedModuleSet = {
       ...this.modules,
       managedLogic: this.managedLogicHash,
+    };
+    this.epochModuleSet = {
+      ...this.modules,
+      batchLogic: this.epochBatchLogicHash ?? this.modules.batchLogic,
+      epochLogic: this.epochLogicHash,
+    };
+    this.managedEpochModuleSet = {
+      ...this.managedModuleSet,
+      batchLogic: this.epochBatchLogicHash ?? this.modules.batchLogic,
+      epochLogic: this.epochLogicHash,
     };
 
     this.globalRefScripts = {
@@ -393,7 +415,9 @@ export class CvsBlueprintRig {
       adminLogic,
       syncLogic,
       batchLogic,
+      ...(epochBatchLogicPub ? { epochBatchLogic: epochBatchLogicPub.ref } : {}),
       ...(managedLogicPub ? { managedLogic: managedLogicPub.ref } : {}),
+      ...(epochLogicPub ? { epochLogic: epochLogicPub.ref } : {}),
       ...(cvsVaultPricerPub ? { cvsVaultPricer: cvsVaultPricerPub.ref } : {}),
       registryGuard,
       cip113Base: plBaseRef,
@@ -477,13 +501,27 @@ export class CvsBlueprintRig {
     return utxo;
   }
 
-  /** Derive a `ModuleSet` from this rig's loaded blueprint (opt-in `enableManaged`). */
+  /** Derive a `ModuleSet` from this rig's loaded blueprint (opt-in `enableManaged` and/or `enableEpoch`). */
   makeModuleSet(opts?: {
     readonly enableSync?: boolean;
     readonly enableAsync?: boolean;
     readonly enableManaged?: boolean;
+    readonly enableEpoch?: boolean;
   }): ModuleSet {
-    return moduleSetFromBlueprint(this.blueprint, opts);
+    const enableEpoch = opts?.enableEpoch ?? false;
+    const base = moduleSetFromBlueprint(this.blueprint, {
+      ...(opts?.enableSync !== undefined ? { enableSync: opts.enableSync } : {}),
+      ...(opts?.enableAsync !== undefined ? { enableAsync: opts.enableAsync } : {}),
+      ...(opts?.enableManaged !== undefined ? { enableManaged: opts.enableManaged } : {}),
+      ...(enableEpoch
+        ? { epochLogic: requireValidatorHash(this.blueprint, "epoch_logic.epoch_logic") }
+        : {}),
+    });
+    if (!enableEpoch) return base;
+    return {
+      ...base,
+      batchLogic: requireValidatorHash(this.blueprint, "epoch_batch_logic.epoch_batch_logic"),
+    };
   }
 
   /**

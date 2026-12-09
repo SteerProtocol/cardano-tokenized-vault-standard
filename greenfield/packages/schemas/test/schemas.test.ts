@@ -196,39 +196,98 @@ function makeSampleConfig(mods: ReturnType<typeof moduleSetFromBlueprint>): Conf
 }
 
 describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint", () => {
-  it("loads greenfield/contracts/plutus.json with all 16 validators strictly verified & < 15,500 B", () => {
-    const bp = loadCvsBlueprint(readFileSync(blueprintPath, "utf8"));
+  it("loads greenfield/contracts/plutus.json with all 18 validators (54 handlers) strictly verified & < 15,500 B", () => {
+    const rawText = readFileSync(blueprintPath, "utf8");
+    const raw: Cip57Blueprint = JSON.parse(rawText);
+    assert.equal(raw.validators.length, 54);
+
+    const bp = loadCvsBlueprint(rawText);
     assert.equal(bp.plutusVersion, "v3");
-    assert.equal(bp.validators.size, 16);
+    assert.equal(bp.validators.size, 18);
     assertBlueprintUnderCardanoLimit(bp, 15_500);
     // Exact boundary (=== maxSizeBytes) must pass; maxSizeBytes - 1 must throw!
     assertBlueprintUnderCardanoLimit(bp, bp.maxSizeBytes);
     assert.throws(() => assertBlueprintUnderCardanoLimit(bp, bp.maxSizeBytes - 1), /exceeds ceiling/);
 
+    const tier1Batch = bp.validators.get("batch_logic.batch_logic");
+    const epochLogicVal = bp.validators.get("epoch_logic.epoch_logic");
+    const epochBatchVal = bp.validators.get("epoch_batch_logic.epoch_batch_logic");
+    assert.ok(tier1Batch && !tier1Batch.parameterized);
+    assert.ok(epochLogicVal && !epochLogicVal.parameterized);
+    assert.ok(epochBatchVal && !epochBatchVal.parameterized);
+    assert.notEqual(tier1Batch.hash, epochBatchVal.hash);
+
+    // Default (enableEpoch omitted) & explicit enableEpoch: false resolve Tier-1 batch_logic & epochLogic=null
     const mods = moduleSetFromBlueprint(bp);
     assert.equal(mods.stateGuard.length, 56);
     assert.equal(mods.configGuard.length, 56);
     assert.equal(mods.lifecycleLogic.length, 56);
     assert.equal(mods.adminLogic.length, 56);
     assert.equal(mods.syncLogic?.length, 56);
-    assert.equal(mods.batchLogic?.length, 56);
+    assert.equal(mods.batchLogic, tier1Batch.hash);
     assert.equal(mods.claimScript?.length, 56);
+    assert.equal(mods.epochLogic, null);
+    assert.deepEqual(moduleSetFromBlueprint(bp, { enableEpoch: false }), mods);
 
-    // Optional hashes normalized to lowercase; invalid rail combos & bad hashes rejected
+    // Tier-2 enableEpoch: true resolves epoch_logic + epoch_batch_logic
+    const modsTier2 = moduleSetFromBlueprint(bp, { enableEpoch: true });
+    assert.equal(modsTier2.epochLogic, epochLogicVal.hash);
+    assert.equal(modsTier2.batchLogic, epochBatchVal.hash);
+    assert.equal(modsTier2.claimScript, mods.claimScript);
+    assert.equal(modsTier2.syncLogic, mods.syncLogic);
+
+    // Explicit overrides on enableEpoch: true are honored and normalized to lowercase
+    const modsTier2Override = moduleSetFromBlueprint(bp, {
+      enableEpoch: true,
+      batchLogic: "12".repeat(28).toUpperCase(),
+      epochLogic: "34".repeat(28).toUpperCase(),
+    });
+    assert.equal(modsTier2Override.batchLogic, "12".repeat(28));
+    assert.equal(modsTier2Override.epochLogic, "34".repeat(28));
+
+    // Optional hashes normalized to lowercase; [M-1] custom epochLogic automatically selects epoch_batch_logic!
     const modsUpper = moduleSetFromBlueprint(bp, {
       managedLogic: "AB".repeat(28),
       epochLogic: "CD".repeat(28),
     });
     assert.equal(modsUpper.managedLogic, "ab".repeat(28));
     assert.equal(modsUpper.epochLogic, "cd".repeat(28));
+    assert.equal(modsUpper.batchLogic, epochBatchVal.hash);
+
+    // [M-1] Regression: passing only { epochLogic: customHash } automatically selects epoch_batch_logic
+    const customEpochHash = "ef".repeat(28);
+    const modsCustomEpochOnly = moduleSetFromBlueprint(bp, { epochLogic: customEpochHash });
+    assert.equal(modsCustomEpochOnly.epochLogic, customEpochHash);
+    assert.equal(modsCustomEpochOnly.batchLogic, epochBatchVal.hash);
+    assert.notEqual(modsCustomEpochOnly.batchLogic, tier1Batch.hash);
 
     assert.throws(
       () => moduleSetFromBlueprint(bp, { enableSync: false, enableAsync: false }),
       /at least one rail/,
     );
     assert.throws(
+      () => moduleSetFromBlueprint(bp, { enableSync: true, enableAsync: false, enableEpoch: true }),
+      /enableEpoch requires enableAsync/,
+    );
+    assert.throws(
       () => moduleSetFromBlueprint(bp, { enableSync: true, enableAsync: false, epochLogic: "aa".repeat(28) }),
       /epochLogic requires enableAsync/,
+    );
+    assert.throws(
+      () => moduleSetFromBlueprint(bp, { enableEpoch: true, epochLogic: null }),
+      /enableEpoch=true contradicts epochLogic=null/,
+    );
+    assert.throws(
+      () => moduleSetFromBlueprint(bp, { enableEpoch: false, epochLogic: "aa".repeat(28) }),
+      /enableEpoch=false contradicts non-null epochLogic/,
+    );
+    assert.throws(
+      () => moduleSetFromBlueprint(bp, { enableAsync: false, batchLogic: "aa".repeat(28) }),
+      /batchLogic requires enableAsync/,
+    );
+    assert.throws(
+      () => moduleSetFromBlueprint(bp, { enableAsync: true, batchLogic: null }),
+      /enableAsync=true contradicts batchLogic=null/,
     );
     assert.throws(
       () => moduleSetFromBlueprint(bp, { managedLogic: "aa".repeat(27) }),

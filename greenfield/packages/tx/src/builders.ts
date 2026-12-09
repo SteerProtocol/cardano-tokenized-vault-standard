@@ -157,6 +157,7 @@ import {
   type Cip113TxContext,
 } from "./cip113.ts";
 import { validModuleSet, validRoleAuth, validatePresetConfig } from "./presets.ts";
+import { buildEpochSettleBatchTx } from "./builders/epoch-batch.ts";
 
 // ----------------------------------------------------------------------------
 // Shared Builder Infrastructure (`RoleAuthWitness`, `ValuationTxInput`, CIP-113, Slot Snapping)
@@ -980,6 +981,11 @@ export function assertStateConfigAndSequence(
   state: StateDatum,
   label: string,
 ): void {
+  if (!hexEq(state.vaultId, config.vaultId)) {
+    throw new Error(
+      `${label}: StateDatum.vaultId (${state.vaultId}) does not match ConfigDatum.vaultId (${config.vaultId})`,
+    );
+  }
   if (state.configVersion !== config.configVersion) {
     throw new Error(
       `${label}: StateDatum.configVersion (${state.configVersion}) does not match ConfigDatum.configVersion (${config.configVersion})`,
@@ -1810,6 +1816,8 @@ export interface SubmitRequestParams {
   readonly deliveryMode: DeliveryMode;
   readonly carryLovelace: bigint;
   readonly settlerFee: bigint;
+  readonly allowPartialFill?: boolean;
+  readonly epochId?: bigint | null;
   readonly escrowLovelace?: bigint;
   readonly userInputs: readonly Utxo[];
   readonly cip113?: Cip113TxContext;
@@ -1819,6 +1827,16 @@ export interface SubmitRequestParams {
 export function buildSubmitRequestTx(p: SubmitRequestParams): TxPlan {
   const { config } = p;
   const terms = config.terms;
+  if (config.modules.batchLogic === null) {
+    throw new Error("SubmitRequest requires config.modules.batchLogic != null");
+  }
+  const isDeposit = p.kind === "DepositExactGross";
+  if (isDeposit && (terms.executionModes & MODE_ASYNC_ENTRY) === 0) {
+    throw new Error("SubmitRequest: async entry is disabled in terms.executionModes");
+  }
+  if (!isDeposit && (terms.executionModes & MODE_ASYNC_EXIT) === 0) {
+    throw new Error("SubmitRequest: async exit is disabled in terms.executionModes");
+  }
   if (!validUQtyPos(p.offered)) {
     throw new Error("SubmitRequest offered must be in [1, 2^128-1]");
   }
@@ -1831,9 +1849,22 @@ export function buildSubmitRequestTx(p: SubmitRequestParams): TxPlan {
   if (!validPosixMs(p.deadlinePosixMs)) {
     throw new Error("SubmitRequest deadlinePosixMs out of posix_ms range");
   }
+  const allowPartialFill = p.allowPartialFill ?? false;
+  const epochId = p.epochId ?? null;
+  if (epochId !== null && !validUQty(epochId)) {
+    throw new Error("SubmitRequest epochId must be a valid UQty or null");
+  }
+  if (config.modules.epochLogic !== null) {
+    if (epochId === null) {
+      throw new Error("SubmitRequest: Tier-2 epoch vault requires non-null epochId");
+    }
+  } else if (epochId !== null || allowPartialFill) {
+    throw new Error(
+      "SubmitRequest: Tier-1 vault (epochLogic == null) forbids epochId != null and allowPartialFill == true",
+    );
+  }
 
   const shareAsset = shareAssetOf(config.vaultId, terms.shareProfile);
-  const isDeposit = p.kind === "DepositExactGross";
   const escrowedAsset = isDeposit ? terms.underlying : shareAsset;
   const uPlBase = terms.underlyingCip113?.programmableLogicBase ?? null;
   const sPlBase =
@@ -1843,6 +1874,10 @@ export function buildSubmitRequestTx(p: SubmitRequestParams): TxPlan {
 
   const escPlBase = isDeposit ? uPlBase : sPlBase;
   const entPlBase = isDeposit ? sPlBase : uPlBase;
+
+  if (escPlBase !== null && p.escrowLovelace !== undefined && !validUQtyPos(p.escrowLovelace)) {
+    throw new Error("CIP-113 SubmitRequest escrowLovelace must be positive UQty");
+  }
 
   if (escPlBase !== null && !validPlbAddress(p.refundAddress, escPlBase, config.vaultId)) {
     throw new Error(
@@ -1868,8 +1903,8 @@ export function buildSubmitRequestTx(p: SubmitRequestParams): TxPlan {
     deliveryMode: p.deliveryMode,
     carryLovelace: p.carryLovelace,
     settlerFee: p.settlerFee,
-    allowPartialFill: false,
-    epochId: null,
+    allowPartialFill,
+    epochId,
   };
   const reqDatum: RequestDatum = {
     magic: CVS_MAGIC_HEX,
@@ -2200,6 +2235,10 @@ export interface BatchRequestItem {
   readonly request: RequestDatum;
   readonly pairedEscrowUtxo?: Utxo;
   readonly topupLovelace?: bigint;
+  /** Optional Tier-2 partial-fill remainder `carryLovelace` override (must be >= `minCarryRem`) */
+  readonly remainderCarryLovelace?: bigint;
+  /** Optional Tier-2 CIP-113 partial-fill remainder `RequestEscrowDatum` lovelace override */
+  readonly remainderEscrowLovelace?: bigint;
 }
 
 export interface SettleBatchParams {
@@ -2224,13 +2263,16 @@ export interface SettleBatchParams {
 
 export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
   const { config, state } = p;
+  if (state.epoch !== null) {
+    return buildEpochSettleBatchTx(p);
+  }
+  if (config.modules.epochLogic !== null) {
+    throw new Error("SettleBatch: Tier-2 vault (config.modules.epochLogic != null) requires state.epoch != null");
+  }
   if (config.modules.batchLogic === null || config.modules.claimScript === null) {
     throw new Error("Vault requires batchLogic and claimScript for async settlement");
   }
   assertStateConfigAndSequence(config, state, "SettleBatch");
-  if (state.epoch !== null) {
-    throw new Error("Milestone 1 batch_logic supports Tier-1 lean full-fill only (state.epoch == null)");
-  }
   const terms = config.terms;
   if (
     p.items.length < 1 ||

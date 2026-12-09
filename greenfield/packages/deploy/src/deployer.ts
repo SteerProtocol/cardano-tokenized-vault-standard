@@ -1,7 +1,7 @@
 // Idempotent 4-Phase CVS-WIRE-3 Deployment Orchestrator (`CvsDeployer`).
 // Phase 0: Dry-run deployment planner (exact script sizes, Conway min-UTxO ADA, cert deposits)
-// Phase 1: Publish all 12 global unparameterized Plutus V3 reference scripts (with per-tx checkpoint)
-// Phase 2: Register all 9 global withdraw-zero stake script credentials
+// Phase 1: Publish all 14 global unparameterized Plutus V3 reference scripts (with per-tx checkpoint)
+// Phase 2: Register all 11 global withdraw-zero stake script credentials
 // Phase 3: Bootstrap curated Factory Registry (`factory_mint` + `registry_guard`)
 // Phase 4: Deploy CIP-68 or CIP-113 vaults (standalone or factory-registered)
 //
@@ -182,6 +182,7 @@ export interface BootstrapFactoryOptions {
   readonly deployer?: RoleAuth | null;
   readonly templateVersion?: bigint;
   readonly enableManaged?: boolean;
+  readonly enableEpoch?: boolean;
   readonly moduleOverrides?: Partial<ModuleSet>;
   readonly approvedTemplates?: readonly ApprovedTemplate[];
   readonly metadataUri?: string;
@@ -212,6 +213,9 @@ export interface DeployVaultOptions {
   readonly performanceBps?: bigint;
   readonly factoryRegistered?: boolean;
   readonly templateVersion?: bigint;
+  readonly enableEpoch?: boolean;
+  readonly allowlistedSettlers?: readonly RoleAuth[];
+  readonly epochDrainTimeoutMs?: bigint;
   readonly metadata?: Omit<Cip68VaultMetadata, "vaultId" | "underlying" | "factoryPolicy">;
   readonly cip113Shares?: {
     readonly sharePolicy: Hash28;
@@ -695,7 +699,7 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
-  // Phase 1: Publish All 12 Global Unparameterized Reference Scripts
+  // Phase 1: Publish All 14 Global Unparameterized Reference Scripts
   // --------------------------------------------------------------------------
 
   async publishGlobalRefScripts(): Promise<PublishRefScriptsResult> {
@@ -861,7 +865,7 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
-  // Phase 2: Register All 9 Global Withdraw-Zero Stake Credentials
+  // Phase 2: Register All 11 Global Withdraw-Zero Stake Credentials
   // --------------------------------------------------------------------------
 
   async registerGlobalWithdrawScripts(): Promise<RegisterWithdrawScriptsResult> {
@@ -1065,10 +1069,10 @@ export class CvsDeployer {
     const coinsPerUtxoByte =
       pparams.coinsPerUtxoByte > 0n ? pparams.coinsPerUtxoByte : this.coinsPerUtxoByte;
 
-    const baseModules = moduleSetFromBlueprint(
-      this.blueprint,
-      opts.enableManaged !== undefined ? { enableManaged: opts.enableManaged } : {},
-    );
+    const baseModules = moduleSetFromBlueprint(this.blueprint, {
+      ...(opts.enableManaged !== undefined ? { enableManaged: opts.enableManaged } : {}),
+      ...(opts.enableEpoch !== undefined ? { enableEpoch: opts.enableEpoch } : {}),
+    });
     const defaultModules: ModuleSet = {
       ...baseModules,
       ...(opts.moduleOverrides ?? {}),
@@ -1258,7 +1262,14 @@ export class CvsDeployer {
       ...toGlobalReferenceScripts(this.manifest),
       ...(opts.extraGlobalRefs ?? {}),
     };
-    const modules = moduleSetFromBlueprint(this.blueprint);
+    const enableEpoch = opts.enableEpoch ?? false;
+    const vaultKind = opts.vaultKind ?? "hybrid";
+    if (enableEpoch && vaultKind === "sync") {
+      throw new Error('deployVault: enableEpoch=true requires vaultKind "async" or "hybrid"');
+    }
+    const modules = moduleSetFromBlueprint(this.blueprint, {
+      ...(enableEpoch ? { enableEpoch: true } : {}),
+    });
     const underlying: Asset = opts.underlying ?? { kind: "Ada" };
     const shareLabel = opts.shareLabel ?? (underlying.kind === "Ada" ? "svADA" : "svTOKEN");
     const networkDomain = opts.networkDomain ?? defaultNetworkDomain(this.network);
@@ -1300,7 +1311,9 @@ export class CvsDeployer {
             },
           }
         : this.payerAddress);
-    const vaultKind = opts.vaultKind ?? "hybrid";
+    const allowlistedSettlers: readonly RoleAuth[] | undefined =
+      opts.allowlistedSettlers ??
+      (enableEpoch ? [{ kind: "Key", vkh: this.payerKeyHash }] : undefined);
 
     const buildPresetAndMetadata = (
       targetVaultId: Hash28,
@@ -1340,12 +1353,20 @@ export class CvsDeployer {
         factoryPolicy,
       };
 
+      const asyncExtra = {
+        ...(allowlistedSettlers !== undefined ? { allowlistedSettlers } : {}),
+        ...(enableEpoch ? { enableProRataEpoch: true } : {}),
+        ...(opts.epochDrainTimeoutMs !== undefined
+          ? { epochDrainTimeoutMs: opts.epochDrainTimeoutMs }
+          : {}),
+      };
+
       const preset =
         vaultKind === "sync"
           ? cvsPresets.syncVault(basePresetParams)
           : vaultKind === "async"
-            ? cvsPresets.asyncVault({ ...basePresetParams, enableSyncFallback: false })
-            : cvsPresets.asyncVault({ ...basePresetParams, enableSyncFallback: true });
+            ? cvsPresets.asyncVault({ ...basePresetParams, ...asyncExtra, enableSyncFallback: false })
+            : cvsPresets.asyncVault({ ...basePresetParams, ...asyncExtra, enableSyncFallback: true });
 
       const cip68Metadata: Cip68VaultMetadata | undefined =
         opts.shareMode === "Cip68Default"

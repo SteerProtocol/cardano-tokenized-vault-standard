@@ -9,6 +9,7 @@ import type { Hash28 } from "@cvs/core";
 import type { CvsClient } from "@cvs/client";
 import type { TxAdapter } from "@cvs/tx";
 import { ClaimDeliveryWorker } from "./claims.ts";
+import { EpochKeeperWorker } from "./epoch-keeper.ts";
 import { FeeCollectorWorker } from "./fee-collector.ts";
 import { PullOracleNavPublisher } from "./nav-publisher.ts";
 import { ExpiryRecoveryWorker } from "./recovery.ts";
@@ -51,6 +52,8 @@ export interface KeeperRunnerOptions {
   readonly claimsOnly?: boolean;
   /** Enable `PullOracleNavPublisher` for vaults with `vault.navPublisher` configured (default: `true` unless `claimsOnly`). */
   readonly enableNavPublisher?: boolean;
+  /** Enable `EpochKeeperWorker` for Tier-2 vaults with `vault.epochKeeper.enabled === true` (default: `false`; disabled when `claimsOnly`). */
+  readonly enableEpochKeeper?: boolean;
   readonly enableSettler?: boolean;
   readonly enableClaims?: boolean;
   readonly enableRecovery?: boolean;
@@ -62,6 +65,7 @@ export interface KeeperRunnerOptions {
 
 export class KeeperRunner {
   readonly navPublisher: PullOracleNavPublisher;
+  readonly epochKeeper: EpochKeeperWorker;
   readonly settler: SettleBatchWorker;
   readonly claims: ClaimDeliveryWorker;
   readonly recovery: ExpiryRecoveryWorker;
@@ -74,6 +78,7 @@ export class KeeperRunner {
   private readonly cooldownMs: number;
   private readonly claimsOnly: boolean;
   private readonly enableNavPublisher: boolean;
+  private readonly enableEpochKeeper: boolean;
   private readonly enableSettler: boolean;
   private readonly enableClaims: boolean;
   private readonly enableRecovery: boolean;
@@ -123,6 +128,7 @@ export class KeeperRunner {
     this.cooldownMs = cooldownMs;
     this.claimsOnly = opts.claimsOnly === true;
     this.enableNavPublisher = this.claimsOnly ? false : (opts.enableNavPublisher ?? true);
+    this.enableEpochKeeper = this.claimsOnly ? false : (opts.enableEpochKeeper ?? false);
     this.enableSettler = this.claimsOnly ? false : (opts.enableSettler ?? true);
     this.enableClaims = opts.enableClaims ?? true;
     this.enableRecovery = this.claimsOnly ? false : (opts.enableRecovery ?? true);
@@ -135,6 +141,14 @@ export class KeeperRunner {
       slotConfig: opts.wallet.slotConfig,
       adapter: opts.adapter,
       ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
+      ...(opts.onEvent !== undefined ? { onEvent: opts.onEvent } : {}),
+    });
+
+    this.epochKeeper = new EpochKeeperWorker({
+      client: opts.client,
+      adapter: opts.adapter,
+      wallet: opts.wallet,
+      ...(opts.maxBasisRetries !== undefined ? { maxBasisRetries: opts.maxBasisRetries } : {}),
       ...(opts.onEvent !== undefined ? { onEvent: opts.onEvent } : {}),
     });
 
@@ -181,6 +195,12 @@ export class KeeperRunner {
     if (
       this.enableNavPublisher &&
       this.vaults.some((v) => v.navPublisher !== undefined && v.navPublisher.enabled !== false)
+    ) {
+      return true;
+    }
+    if (
+      this.enableEpochKeeper &&
+      this.vaults.some((v) => v.epochKeeper?.enabled === true)
     ) {
       return true;
     }
@@ -374,8 +394,10 @@ export class KeeperRunner {
         timestampMs: now,
         circuitBreakerOpen: true,
         navPublished: 0,
+        epochActions: 0,
         feesCollected: 0,
         navPublications: [],
+        epochResults: [],
         settled: [],
         claims: [],
         recoveries: [],
@@ -385,11 +407,13 @@ export class KeeperRunner {
     }
 
     const navPublications: VaultKeeperActionResult[] = [];
+    const epochResults: VaultKeeperActionResult[] = [];
     const settled: VaultKeeperActionResult[] = [];
     const claims: KeeperActionResult[] = [];
     const recoveries: VaultKeeperActionResult[] = [];
     const feeCollections: VaultKeeperActionResult[] = [];
     let navPublished = 0;
+    let epochActions = 0;
     let feesCollected = 0;
 
     const vaultHadError = new Map<string, boolean>();
@@ -431,18 +455,74 @@ export class KeeperRunner {
       }
     }
 
-    // 2. SettleBatchWorker (tracks vaults whose stateUtxo was spent to avoid FeeCollector contention)
-    const stateUtxoSpentVaultKeys = new Set<string>();
+    // Shared stateUtxo contention tracker across EpochKeeperWorker, SettleBatchWorker, and FeeCollectorWorker
+    const stateUtxoSpentBy = new Map<string, "epoch" | "settler">();
+
+    // 2. EpochKeeperWorker (skipped in claimsOnly mode or when disabled / vault.epochKeeper.enabled !== true)
+    if (this.enableEpochKeeper && !this.claimsOnly) {
+      for (const vault of activeVaults) {
+        if (opts.signal?.aborted) break;
+        if (vault.epochKeeper?.enabled !== true) continue;
+        const vk = vault.vaultId.toLowerCase();
+        try {
+          const res = await this.epochKeeper.runVault(vault, {
+            ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+          });
+          epochResults.push({ ...res, vaultId: vault.vaultId });
+          if (res.kind === "submitted") {
+            epochActions += 1;
+            stateUtxoSpentBy.set(vk, "epoch");
+          } else if (res.kind === "error") {
+            vaultHadError.set(vk, true);
+          }
+        } catch (err) {
+          const msg = formatError(err);
+          vaultHadError.set(vk, true);
+          this.emit({
+            type: "epoch_error",
+            vaultId: vault.vaultId,
+            error: msg,
+            timestampMs: this.currentNowMs(),
+          });
+          this.emit({
+            type: "worker_error",
+            worker: "epoch",
+            vaultId: vault.vaultId,
+            error: msg,
+            timestampMs: this.currentNowMs(),
+          });
+          epochResults.push({ kind: "error", itemCount: 0, error: msg, vaultId: vault.vaultId });
+        }
+      }
+    }
+
+    // 3. SettleBatchWorker (skipped if EpochKeeperWorker already spent stateUtxo for this vault)
     if (this.enableSettler && !this.claimsOnly) {
       for (const vault of activeVaults) {
         if (opts.signal?.aborted) break;
         const vk = vault.vaultId.toLowerCase();
+        if (stateUtxoSpentBy.has(vk)) {
+          this.emit({
+            type: "batch_skipped",
+            vaultId: vault.vaultId,
+            reason: "state_utxo_spent_by_epoch",
+            candidateCount: 0,
+            timestampMs: this.currentNowMs(),
+          });
+          settled.push({
+            kind: "skipped",
+            itemCount: 0,
+            reason: "state_utxo_spent_by_epoch",
+            vaultId: vault.vaultId,
+          });
+          continue;
+        }
         try {
           const res = await this.settler.runVault(vault, {
             ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
           });
           settled.push({ ...res, vaultId: vault.vaultId });
-          if (res.kind === "submitted") stateUtxoSpentVaultKeys.add(vk);
+          if (res.kind === "submitted") stateUtxoSpentBy.set(vk, "settler");
           else if (res.kind === "error") vaultHadError.set(vk, true);
         } catch (err) {
           const msg = formatError(err);
@@ -543,23 +623,26 @@ export class KeeperRunner {
       }
     }
 
-    // 5. FeeCollectorWorker (skipped in claimsOnly mode or if SettleBatchWorker already spent stateUtxo!)
+    // 6. FeeCollectorWorker (skipped in claimsOnly mode or if EpochKeeperWorker / SettleBatchWorker spent stateUtxo!)
     if (this.enableFeeCollector && !this.claimsOnly) {
       for (const vault of activeVaults) {
         if (opts.signal?.aborted) break;
         if (vault.feeCollector?.enabled !== true) continue;
         const vk = vault.vaultId.toLowerCase();
-        if (stateUtxoSpentVaultKeys.has(vk)) {
+        const spentBy = stateUtxoSpentBy.get(vk);
+        if (spentBy !== undefined) {
+          const reason =
+            spentBy === "epoch" ? "state_utxo_spent_by_epoch" : "state_utxo_spent_by_settler";
           this.emit({
             type: "fee_skipped",
             vaultId: vault.vaultId,
-            reason: "state_utxo_spent_by_settler",
+            reason,
             timestampMs: this.currentNowMs(),
           });
           feeCollections.push({
             kind: "skipped",
             itemCount: 0,
-            reason: "state_utxo_spent_by_settler",
+            reason,
             vaultId: vault.vaultId,
           });
           continue;
@@ -600,8 +683,10 @@ export class KeeperRunner {
         timestampMs: endNow,
         circuitBreakerOpen: this.isCircuitOpen(endNow),
         navPublished,
+        epochActions,
         feesCollected,
         navPublications,
+        epochResults,
         settled,
         claims,
         recoveries,
@@ -661,8 +746,10 @@ export class KeeperRunner {
       timestampMs: endNow,
       circuitBreakerOpen: this.isCircuitOpen(endNow),
       navPublished,
+      epochActions,
       feesCollected,
       navPublications,
+      epochResults,
       settled,
       claims,
       recoveries,

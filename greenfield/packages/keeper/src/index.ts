@@ -1,5 +1,7 @@
 export * from "./types.ts";
 export * from "./nav-publisher.ts";
+export * from "./epoch-keeper.ts";
+export * from "./epoch-settler.ts";
 export * from "./settler.ts";
 export * from "./claims.ts";
 export * from "./recovery.ts";
@@ -12,6 +14,7 @@ export {
   extractMatchingPortfolioNav,
   outRefKey,
   parseAddress,
+  parseEpochStateDto,
   parseOutRef,
   parseRoleAuth,
   refreshPinnedExpectedBasis,

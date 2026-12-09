@@ -60,6 +60,7 @@ import {
   type ValuationTxInput,
   type WalletVerificationContext,
 } from "@cvs/tx";
+import { settleEpochReadyBatch } from "./epoch-settler.ts";
 import type {
   KeeperActionResult,
   KeeperTelemetryHook,
@@ -333,11 +334,39 @@ export class SettleBatchWorker {
         if (state.configVersion !== config.configVersion) {
           return this.skip(vault.vaultId, "config_version_mismatch", openRequests.length, now);
         }
-        if (state.epoch !== null) {
-          return this.skip(vault.vaultId, "epoch_active", openRequests.length, now);
-        }
         if (!validUQty(state.sequence + 1n)) {
           return this.skip(vault.vaultId, "sequence_overflow", openRequests.length, now);
+        }
+        if (state.epoch !== null) {
+          if (state.epoch.phase !== "EpochReady") {
+            return this.skip(vault.vaultId, "epoch_not_ready", openRequests.length, now);
+          }
+          const epRes = await settleEpochReadyBatch({
+            adapter: this.adapter,
+            wallet: this.wallet,
+            vault,
+            readRes,
+            state,
+            openRequests,
+            ...(effectiveAuth !== undefined ? { effectiveAuth } : {}),
+            now,
+          });
+          if (epRes.kind === "skipped") {
+            return this.skip(vault.vaultId, epRes.reason, epRes.candidateCount, now);
+          }
+          this.emit({
+            type: "batch_settled",
+            vaultId: vault.vaultId,
+            txHash: epRes.txHash,
+            itemCount: epRes.itemCount,
+            settlerFeeLovelace: epRes.settlerFeeLovelace,
+            timestampMs: now,
+          });
+          return {
+            kind: "submitted",
+            txHash: epRes.txHash,
+            itemCount: epRes.itemCount,
+          };
         }
 
         const terms = config.terms;

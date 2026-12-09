@@ -353,3 +353,37 @@ pub fn nav_within_circuit_breaker(
     diff * constants.bps_denom <= rhs * max_nav_deviation_bps
   }
 }
+
+/// Pro-Rata Epoch Partial Fill with Sybil-resistant floor-down cap (`CVS-ASYNC §7.4`).
+/// Returns `(filled, remainder)` matching `@cvs/core:calcPartialFill` verbatim:
+/// - Full fill (`raw_rem == 0`): `(offered, 0)` (permitted even when `!allow_partial_fill`)
+/// - Partial fill disallowed (`!allow_partial_fill`): `(0, offered)`
+/// - Dust remainder (`0 < raw_rem < min_partial_remainder`):
+///   - `offered <= min_partial_remainder` -> `(0, offered)`
+///   - `offered > min_partial_remainder` -> `(offered - min_partial_remainder, min_partial_remainder)`
+/// - Standard partial fill (`raw_rem >= min_partial_remainder`): `(raw_filled, raw_rem)`
+pub fn calc_partial_fill(
+  offered: Int,
+  fill_num: Int,
+  fill_den: Int,
+  min_partial_remainder: Int,
+  allow_partial_fill: Bool,
+) -> (Int, Int) {
+  expect offered >= 1 && min_partial_remainder >= 0 && fill_den >= 1
+  expect fill_num >= 0 && fill_num <= fill_den
+  let raw_filled = offered * fill_num / fill_den
+  let raw_rem = offered - raw_filled
+  if raw_rem == 0 {
+    (offered, 0)
+  } else if !allow_partial_fill {
+    (0, offered)
+  } else if raw_rem < min_partial_remainder {
+    if offered <= min_partial_remainder {
+      (0, offered)
+    } else {
+      (offered - min_partial_remainder, min_partial_remainder)
+    }
+  } else {
+    (raw_filled, raw_rem)
+  }
+}

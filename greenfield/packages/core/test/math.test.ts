@@ -11,6 +11,7 @@ import {
   accrueFees,
   calcClaimFeeShares,
   calcPartialFill,
+  calcPartialFillSplit,
   calcWipeoutRedeem,
   convertToAssetsDown,
   convertToAssetsUp,
@@ -29,6 +30,7 @@ import {
   quoteRedeem,
   quoteWithdraw,
   ratchetHwmOnReentry,
+  validateLockEpochReadyBounds,
   type FeeSchedule,
   type FeeState,
   type ManagedState,
@@ -881,5 +883,550 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     assert.throws(() => navWithinCircuitBreaker(100n, 100n, 1n, 1n, 0n, 1n, 500n));
     assert.throws(() => navWithinCircuitBreaker(100n, 100n, 1n, 1n, 1n, 0n, 500n));
     assert.throws(() => navWithinCircuitBreaker(100n, 100n, 1n, 1n, 1n, 1n, -1n));
+  });
+
+  it("calcPartialFillSplit matches CVS-ASYNC §7.4 across full fill, partial fill, dust-floor cap, and unfillable cases", () => {
+    // Case 1: Full fill (fillNum == fillDen)
+    const full = calcPartialFillSplit({
+      offered: 1_000n,
+      minimumOutput: 950n,
+      carryLovelace: 3_000_000n,
+      settlerFee: 500_000n,
+      fillNumerator: 1n,
+      fillDenominator: 1n,
+      minPartialRemainder: 100n,
+    });
+    assert.deepEqual(full, {
+      filled: 1_000n,
+      remainder: 0n,
+      isFullFill: true,
+      settledMinOut: 950n,
+      remainderMinOut: 0n,
+      settlerFeeRem: 0n,
+      settlerFeeEarned: 500_000n,
+      minCarryRem: 0n,
+    });
+
+    // Case 2b: Standard partial fill (remRaw >= D_min)
+    const std = calcPartialFillSplit({
+      offered: 1_000n,
+      minimumOutput: 999n,
+      carryLovelace: 3_000_001n,
+      settlerFee: 500_001n,
+      fillNumerator: 3n,
+      fillDenominator: 10n,
+      minPartialRemainder: 100n,
+    });
+    assert.equal(std.filled, 300n);
+    assert.equal(std.remainder, 700n);
+    assert.equal(std.isFullFill, false);
+    assert.equal(std.settledMinOut, 300n); // ceil(999 * 300 / 1000) = ceil(299.7) = 300
+    assert.equal(std.remainderMinOut, 699n); // floor(999 * 700 / 1000) = 699
+    assert.equal(std.settlerFeeRem, (500_001n * 700n) / 1_000n);
+    assert.equal(std.settlerFeeEarned, 500_001n - std.settlerFeeRem);
+    assert.equal(std.minCarryRem, (3_000_001n * 700n) / 1_000n);
+
+    // Case 2a (offered > D_min): Sybil-proof floor-down capping (never promotes to 100%!)
+    const capped = calcPartialFillSplit({
+      offered: 1_000n,
+      minimumOutput: 1_000n,
+      carryLovelace: 2_000_000n,
+      settlerFee: 300_000n,
+      fillNumerator: 95n,
+      fillDenominator: 100n, // rawFilled = 950, rawRem = 50 < D_min=100
+      minPartialRemainder: 100n,
+    });
+    assert.equal(capped.filled, 900n); // capped down to offered - D_min
+    assert.equal(capped.remainder, 100n);
+    assert.equal(capped.isFullFill, false);
+    assert.equal(capped.settledMinOut, 900n);
+    assert.equal(capped.remainderMinOut, 100n);
+    assert.equal(capped.settlerFeeRem, 30_000n);
+    assert.equal(capped.settlerFeeEarned, 270_000n);
+    assert.equal(capped.minCarryRem, 200_000n);
+
+    // Case 2a (offered <= D_min): unfillable (filled = 0, remainder = offered)
+    const unfillable = calcPartialFillSplit({
+      offered: 80n,
+      minimumOutput: 50n,
+      carryLovelace: 2_000_000n,
+      settlerFee: 300_000n,
+      fillNumerator: 50n,
+      fillDenominator: 100n,
+      minPartialRemainder: 100n,
+    });
+    assert.equal(unfillable.filled, 0n);
+    assert.equal(unfillable.remainder, 80n);
+    assert.equal(unfillable.isFullFill, false);
+    assert.equal(unfillable.settledMinOut, 0n);
+    assert.equal(unfillable.remainderMinOut, 50n);
+    assert.equal(unfillable.settlerFeeRem, 300_000n);
+    assert.equal(unfillable.settlerFeeEarned, 0n);
+    assert.equal(unfillable.minCarryRem, 2_000_000n);
+
+    // Minimum output floor = 1 when floor(minimumOutput * rem / offered) == 0
+    const tinyMin = calcPartialFillSplit({
+      offered: 10_000n,
+      minimumOutput: 1n,
+      carryLovelace: 2_000_000n,
+      settlerFee: 100n,
+      fillNumerator: 9_000n,
+      fillDenominator: 10_000n,
+      minPartialRemainder: 100n,
+    });
+    assert.equal(tinyMin.settledMinOut, 1n);
+    assert.equal(tinyMin.remainderMinOut, 1n);
+
+    assert.throws(() =>
+      calcPartialFillSplit({
+        offered: 100n,
+        minimumOutput: 10n,
+        carryLovelace: -1n,
+        settlerFee: 0n,
+        fillNumerator: 1n,
+        fillDenominator: 2n,
+        minPartialRemainder: 0n,
+      }),
+    );
+    assert.throws(() =>
+      calcPartialFillSplit({
+        offered: 100n,
+        minimumOutput: 10n,
+        carryLovelace: 0n,
+        settlerFee: -1n,
+        fillNumerator: 1n,
+        fillDenominator: 2n,
+        minPartialRemainder: 0n,
+      }),
+    );
+  });
+
+  it("calcPartialFillSplit randomized property/fuzz parity (500 trials): conservation, Sybil resistance & monotonicity", () => {
+    let seed = 0x51e7a203n;
+    const nextRand = (max: bigint): bigint => {
+      seed = (seed * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n);
+      return (seed % max) + 1n;
+    };
+    for (let t = 0; t < 500; t++) {
+      const offered = nextRand(10_000_000n);
+      const minimumOutput = nextRand(10_000_000n);
+      const carryLovelace = nextRand(20_000_000n) - 1n;
+      const settlerFee = nextRand(5_000_000n) - 1n;
+      const fillDen = nextRand(10_000n);
+      const fillNum = nextRand(fillDen + 1n) - 1n; // 0..fillDen
+      const dMin = nextRand(500_000n) - 1n;
+
+      const split = calcPartialFillSplit({
+        offered,
+        minimumOutput,
+        carryLovelace,
+        settlerFee,
+        fillNumerator: fillNum,
+        fillDenominator: fillDen,
+        minPartialRemainder: dMin,
+      });
+
+      // Exact conservation
+      assert.equal(split.filled + split.remainder, offered);
+      assert.equal(split.settlerFeeRem + split.settlerFeeEarned, settlerFee);
+      assert.equal(split.isFullFill, split.remainder === 0n);
+      assert.ok(split.minCarryRem >= 0n && split.minCarryRem <= carryLovelace);
+
+      // Sybil-proof floor-down bound
+      const rawFilled = (offered * fillNum) / fillDen;
+      assert.ok(split.filled <= rawFilled);
+
+      // Dust floor invariant: if remainder > 0 and filled > 0, remainder >= dMin
+      if (split.remainder > 0n && split.filled > 0n) {
+        assert.ok(split.remainder >= dMin);
+        assert.ok(split.settledMinOut >= 1n);
+        assert.ok(split.remainderMinOut >= 1n);
+      }
+
+      // Splitting one order into two parts cannot increase total filled shares!
+      if (offered >= 2n) {
+        const partA = nextRand(offered - 1n);
+        const partB = offered - partA;
+        const sA = calcPartialFillSplit({
+          offered: partA,
+          minimumOutput: 1n,
+          carryLovelace,
+          settlerFee,
+          fillNumerator: fillNum,
+          fillDenominator: fillDen,
+          minPartialRemainder: dMin,
+        });
+        const sB = calcPartialFillSplit({
+          offered: partB,
+          minimumOutput: 1n,
+          carryLovelace,
+          settlerFee,
+          fillNumerator: fillNum,
+          fillDenominator: fillDen,
+          minPartialRemainder: dMin,
+        });
+        assert.ok(sA.filled + sB.filled <= rawFilled);
+      }
+    }
+  });
+
+  it("validateLockEpochReadyBounds enforces CVS-ASYNC §7.2 liquidity, UQty, and 4-condition full-drain rules", () => {
+    // 1. Deposit-only epoch
+    const depOk = validateLockEpochReadyBounds({
+      idleAssets: 100_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 0n,
+      exitLiquidity: 0n,
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 50n,
+    });
+    assert.equal(depOk.ok, true);
+    assert.equal(depOk.xLock, 101_000_000n);
+    assert.equal(depOk.yLock, 101_000_000n);
+
+    const depBad = validateLockEpochReadyBounds({
+      idleAssets: 100_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 0n,
+      exitLiquidity: 1n,
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 0n,
+    });
+    assert.equal(depBad.ok, false);
+
+    // 2. Standard partial-fill redemption (exitLiquidity < ePre and <= idleAssets)
+    const partialOk = validateLockEpochReadyBounds({
+      idleAssets: 40_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 80_000_000n,
+      exitLiquidity: 40_000_000n,
+      fillNum: 1n,
+      fillDen: 2n,
+      effectiveExitBps: 50n,
+    });
+    assert.equal(partialOk.ok, true);
+    assert.equal(partialOk.isFullDrainException, false);
+    assert.equal(partialOk.maxFillShares, 40_000_000n);
+    assert.ok(partialOk.minRequiredExitLiquidity <= 40_000_000n);
+
+    // Reject exitLiquidity > idleAssets
+    const overIdle = validateLockEpochReadyBounds({
+      idleAssets: 30_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 80_000_000n,
+      exitLiquidity: 40_000_000n,
+      fillNum: 1n,
+      fillDen: 2n,
+      effectiveExitBps: 0n,
+    });
+    assert.equal(overIdle.ok, false);
+    assert.match(overIdle.reason!, /min\(idleAssets, ePre\)/);
+
+    // Reject underfunded exitLiquidity below net payout floor
+    const underfunded = validateLockEpochReadyBounds({
+      idleAssets: 100_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 80_000_000n,
+      exitLiquidity: 39_999_999n,
+      fillNum: 1n,
+      fillDen: 2n,
+      effectiveExitBps: 0n,
+    });
+    assert.equal(underfunded.ok, false);
+    assert.match(underfunded.reason!, /solvency floor/);
+
+    // 3. All 4 exact full-drain conditions permit exitLiquidity === ePre
+    const fullDrainOk = validateLockEpochReadyBounds({
+      idleAssets: 100_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 100_000_000n,
+      exitLiquidity: 100_000_000n,
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 0n,
+    });
+    assert.equal(fullDrainOk.ok, true);
+    assert.equal(fullDrainOk.isFullDrainException, true);
+
+    // Break condition 1 (totalSealedRedemptions < sPre) -> reject exitLiquidity === ePre
+    const breakCond1 = validateLockEpochReadyBounds({
+      idleAssets: 100_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 99_999_999n,
+      exitLiquidity: 100_000_000n,
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 0n,
+    });
+    assert.equal(breakCond1.ok, false);
+    assert.match(breakCond1.reason!, /strictly < ePre/);
+
+    // Break condition 2 (fillNum < fillDen) -> reject exitLiquidity === ePre
+    const breakCond2 = validateLockEpochReadyBounds({
+      idleAssets: 100_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 100_000_000n,
+      exitLiquidity: 100_000_000n,
+      fillNum: 99n,
+      fillDen: 100n,
+      effectiveExitBps: 0n,
+    });
+    assert.equal(breakCond2.ok, false);
+
+    // Break condition 3 (effectiveExitBps > 0) -> reject exitLiquidity === ePre
+    const breakCond3 = validateLockEpochReadyBounds({
+      idleAssets: 100_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 100_000_000n,
+      exitLiquidity: 100_000_000n,
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 10n,
+    });
+    assert.equal(breakCond3.ok, false);
+
+    // Break condition 4 (heavy loss: floor((sPre - 1) * xLock / yLock) >= ePre) -> reject exitLiquidity === ePre
+    const breakCond4 = validateLockEpochReadyBounds({
+      idleAssets: 100n,
+      ePre: 100n,
+      sPre: 200n,
+      virtualAssets: 100n,
+      virtualShares: 1n, // xLock=200, yLock=201 => floor(199*200/201) = 198 >= 100
+      totalSealedRedemptions: 200n,
+      exitLiquidity: 100n,
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 0n,
+    });
+    assert.equal(breakCond4.ok, false);
+    assert.equal(breakCond4.isFullDrainException, false);
+
+    // 4. Reject xLock or yLock overflowing UQTY_MAX
+    const overflowX = validateLockEpochReadyBounds({
+      idleAssets: UQTY_MAX,
+      ePre: UQTY_MAX,
+      sPre: 100n,
+      virtualAssets: 1n,
+      virtualShares: 1n,
+      totalSealedRedemptions: 0n,
+      exitLiquidity: 0n,
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 0n,
+    });
+    assert.equal(overflowX.ok, false);
+    assert.match(overflowX.reason!, /overflowed UQty/);
+
+    const overflowY = validateLockEpochReadyBounds({
+      idleAssets: 100n,
+      ePre: 100n,
+      sPre: UQTY_MAX,
+      virtualAssets: 1n,
+      virtualShares: 1n,
+      totalSealedRedemptions: 0n,
+      exitLiquidity: 0n,
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 0n,
+    });
+    assert.equal(overflowY.ok, false);
+    assert.match(overflowY.reason!, /overflowed UQty/);
+  });
+
+  it("Round-1 Remediation [L-2] & Track A Parity ([H-1]/[M-2]/[L-3]): UQty bounds, sFillMax >= 1, owedFeesPost + g <= idleAssets, and g < ePre", () => {
+    // [L-2]: calcPartialFill & calcPartialFillSplit reject UQTY_MAX + 1n
+    assert.throws(() => calcPartialFill(UQTY_MAX + 1n, 1n, 1n, 2n, 0n));
+    assert.throws(() => calcPartialFill(100n, UQTY_MAX + 1n, 1n, 2n, 0n));
+    assert.throws(() => calcPartialFill(100n, 10n, 1n, 2n, UQTY_MAX + 1n));
+    assert.throws(() => calcPartialFill(100n, 10n, 1n, UQTY_MAX + 1n, 0n));
+    assert.throws(() => calcPartialFill(100n, 10n, UQTY_MAX + 1n, UQTY_MAX + 1n, 0n));
+    assert.throws(() =>
+      calcPartialFillSplit({
+        offered: 100n,
+        minimumOutput: 10n,
+        carryLovelace: UQTY_MAX + 1n,
+        settlerFee: 0n,
+        fillNumerator: 1n,
+        fillDenominator: 2n,
+        minPartialRemainder: 0n,
+      }),
+    );
+    assert.throws(() =>
+      calcPartialFillSplit({
+        offered: 100n,
+        minimumOutput: 10n,
+        carryLovelace: 0n,
+        settlerFee: UQTY_MAX + 1n,
+        fillNumerator: 1n,
+        fillDenominator: 2n,
+        minPartialRemainder: 0n,
+      }),
+    );
+
+    // [L-3]: redemption epoch with sFillMax === 0n rejected
+    const zeroFill = validateLockEpochReadyBounds({
+      idleAssets: 100_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 5n,
+      exitLiquidity: 0n,
+      fillNum: 1n,
+      fillDen: 10n, // floor(5 * 1 / 10) == 0
+      effectiveExitBps: 0n,
+    });
+    assert.equal(zeroFill.ok, false);
+    assert.match(zeroFill.reason!, /maxFillShares.*>= 1/);
+
+    // owedFeesPost out of UQty bounds rejected
+    assert.equal(
+      validateLockEpochReadyBounds({
+        idleAssets: 100_000_000n,
+        ePre: 100_000_000n,
+        sPre: 100_000_000n,
+        virtualAssets: 1_000_000n,
+        virtualShares: 1_000_000n,
+        totalSealedRedemptions: 0n,
+        exitLiquidity: 0n,
+        fillNum: 1n,
+        fillDen: 1n,
+        effectiveExitBps: 0n,
+        owedFeesPost: -1n,
+      }).ok,
+      false,
+    );
+    assert.equal(
+      validateLockEpochReadyBounds({
+        idleAssets: 100_000_000n,
+        ePre: 100_000_000n,
+        sPre: 100_000_000n,
+        virtualAssets: 1_000_000n,
+        virtualShares: 1_000_000n,
+        totalSealedRedemptions: 0n,
+        exitLiquidity: 0n,
+        fillNum: 1n,
+        fillDen: 1n,
+        effectiveExitBps: 0n,
+        owedFeesPost: UQTY_MAX + 1n,
+      }).ok,
+      false,
+    );
+
+    // [H-1]: owedFeesPost + exitLiquidity > idleAssets rejected
+    const owedPlusExitOver = validateLockEpochReadyBounds({
+      idleAssets: 45_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 80_000_000n,
+      exitLiquidity: 40_000_000n,
+      fillNum: 1n,
+      fillDen: 2n,
+      effectiveExitBps: 0n,
+      owedFeesPost: 5_000_001n,
+    });
+    assert.equal(owedPlusExitOver.ok, false);
+    assert.match(owedPlusExitOver.reason!, /owedFeesPost \+ exitLiquidity exceeds idleAssets/);
+
+    // [H-1]: owedFeesPost + exitLiquidity <= idleAssets (due to exit fee), YET owedFeesPost + maxGrossOut > idleAssets -> rejected!
+    // maxFillShares = 40M, xLock = 101M, yLock = 101M => maxGrossOut = 40_000_000n
+    // effectiveExitBps = 100n => feeTotal(40M, 100) = ceil(40M*100/10100) = 396_040n => net = 39_603_960n
+    // Set idleAssets = 45_000_000n, owedFeesPost = 5_100_000n, exitLiquidity = 39_603_960n:
+    //   owedFeesPost + exitLiquidity = 44_703_960n <= 45_000_000n (passes exit check!)
+    //   owedFeesPost + maxGrossOut   = 45_100_000n >  45_000_000n (MUST fail!)
+    const owedPlusGrossOver = validateLockEpochReadyBounds({
+      idleAssets: 45_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 80_000_000n,
+      exitLiquidity: 39_603_960n,
+      fillNum: 1n,
+      fillDen: 2n,
+      effectiveExitBps: 100n,
+      owedFeesPost: 5_100_000n,
+    });
+    assert.equal(owedPlusGrossOver.ok, false);
+    assert.match(owedPlusGrossOver.reason!, /owedFeesPost \+ maxGrossOut exceeds idleAssets/);
+
+    // Exact boundary owedFeesPost + maxGrossOut === idleAssets passes!
+    const owedExactOk = validateLockEpochReadyBounds({
+      idleAssets: 45_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 80_000_000n,
+      exitLiquidity: 39_603_960n,
+      fillNum: 1n,
+      fillDen: 2n,
+      effectiveExitBps: 100n,
+      owedFeesPost: 5_000_000n,
+    });
+    assert.equal(owedExactOk.ok, true);
+
+    // [M-2]: g === ePre with effectiveExitBps > 0n -> exitLiquidity < ePre, YET maxGrossOut === ePre without fullDrainOk -> rejected!
+    const grossStall = validateLockEpochReadyBounds({
+      idleAssets: 100_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 100_000_000n,
+      exitLiquidity: 99_502_488n, // < ePre (net of 50 bps fee)
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 50n, // breaks fullDrainOk! maxGrossOut = 100_000_000n === ePre!
+    });
+    assert.equal(grossStall.ok, false);
+    assert.match(grossStall.reason!, /maxGrossOut must be strictly < ePre/);
+
+    // Deposit-only epoch still passes even when owedFeesPost > idleAssets (ManagedVault backed by deployedValue)
+    const depOnlyWithOwed = validateLockEpochReadyBounds({
+      idleAssets: 1_000_000n,
+      ePre: 100_000_000n,
+      sPre: 100_000_000n,
+      virtualAssets: 1_000_000n,
+      virtualShares: 1_000_000n,
+      totalSealedRedemptions: 0n,
+      exitLiquidity: 0n,
+      fillNum: 1n,
+      fillDen: 1n,
+      effectiveExitBps: 50n,
+      owedFeesPost: 5_000_000n,
+    });
+    assert.equal(depOnlyWithOwed.ok, true);
   });
 });

@@ -281,6 +281,9 @@ export class FeeCollectorWorker {
       { readonly ok: true; readonly planned: PlannedFeeAction } | { readonly ok: false; readonly reason: string }
     > => {
       if (state.fees === null) return { ok: false, reason: "fees_not_enabled" };
+      if (state.epoch !== null && state.epoch.phase === "EpochReady") {
+        return { ok: false, reason: "epoch_ready_blocks_underlying_fee_claim" };
+      }
       if (!healthAllowsUnderlying) return { ok: false, reason: "health_blocks_claim_underlying" };
       const maxClaim = state.fees.owedFees < state.idleAssets ? state.fees.owedFees : state.idleAssets;
       if (maxClaim < minAmount || maxClaim < 1n) return { ok: false, reason: "below_min_fee_collect_amount" };
@@ -401,6 +404,9 @@ export class FeeCollectorWorker {
 
     // (b) Zero-Oracle Permissionless ClaimUnderlying when Healthy/Impaired/non-insolvent Closing and not insolvent
     if (mode === "ClaimUnderlying" && healthAllowsUnderlying && !isInsolvent && state.fees !== null) {
+      if (epochBlocksCheckpoint) {
+        return { ok: false, reason: "epoch_ready_blocks_underlying_fee_claim" };
+      }
       const zeroOracle = await buildZeroOracleUnderlying();
       if (zeroOracle.ok || roleAuth === null) return zeroOracle;
     }
@@ -490,7 +496,6 @@ export class FeeCollectorWorker {
 
   private buildVerifyCtx(
     vault: VaultKeeperConfig,
-    state: StateDatum,
     planned: PlannedFeeAction,
   ): { readonly ctx: WalletVerificationContext; readonly plbHashes?: readonly Hash28[] } {
     const { config } = vault;
@@ -539,7 +544,7 @@ export class FeeCollectorWorker {
         : undefined;
     const maxFeeLovelace = vault.feeCollector?.maxKeeperFeeLovelace ?? this.wallet.maxFeeLovelace;
     const maxValidityWindowSlots =
-      planned.snapped !== null && terms.fees.managementBps > 0n && state.fees !== null && terms.maxTxValidityMs > 0n
+      planned.snapped !== null && terms.fees.managementBps > 0n && terms.maxTxValidityMs > 0n
         ? terms.maxTxValidityMs / this.wallet.slotConfig.slotLengthMs
         : undefined;
 
@@ -616,7 +621,7 @@ export class FeeCollectorWorker {
         const evaluated = await this.adapter.buildAndEvaluate(planned.plan);
 
         // 1. 13-point Conway wallet-effects verification (including managedLogic & valuationValidator)
-        const { ctx: verifyCtx, plbHashes } = this.buildVerifyCtx(vault, state, planned);
+        const { ctx: verifyCtx, plbHashes } = this.buildVerifyCtx(vault, planned);
         const approval = verifyWalletEffects(evaluated, verifyCtx);
         if (
           planned.snapped !== null &&

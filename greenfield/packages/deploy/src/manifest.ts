@@ -25,7 +25,7 @@ import {
 } from "@cvs/tx";
 
 // ----------------------------------------------------------------------------
-// Global Script Specs (12 Unparameterized CVS-3 Validators, 9 Withdraw-Zero)
+// Global Script Specs (14 Unparameterized CVS-3 Validators, 11 Withdraw-Zero)
 // ----------------------------------------------------------------------------
 
 export const GLOBAL_REF_SCRIPT_KEYS = [
@@ -38,7 +38,9 @@ export const GLOBAL_REF_SCRIPT_KEYS = [
   "adminLogic",
   "syncLogic",
   "batchLogic",
+  "epochBatchLogic",
   "managedLogic",
+  "epochLogic",
   "cvsVaultPricer",
   "registryGuard",
 ] as const;
@@ -61,7 +63,9 @@ export const GLOBAL_REF_SCRIPT_SPECS: readonly GlobalRefScriptSpec[] = [
   { key: "adminLogic", validatorId: "admin_logic.admin_logic", withdrawZero: true },
   { key: "syncLogic", validatorId: "sync_logic.sync_logic", withdrawZero: true },
   { key: "batchLogic", validatorId: "batch_logic.batch_logic", withdrawZero: true },
+  { key: "epochBatchLogic", validatorId: "epoch_batch_logic.epoch_batch_logic", withdrawZero: true },
   { key: "managedLogic", validatorId: "managed_logic.managed_logic", withdrawZero: true },
+  { key: "epochLogic", validatorId: "epoch_logic.epoch_logic", withdrawZero: true },
   { key: "cvsVaultPricer", validatorId: "cvs_vault_pricer.cvs_vault_pricer", withdrawZero: true },
   { key: "registryGuard", validatorId: "factory.registry_guard", withdrawZero: false },
 ] as const;
@@ -72,9 +76,11 @@ export const GLOBAL_WITHDRAW_ZERO_KEYS = [
   "claimScript",
   "syncLogic",
   "batchLogic",
+  "epochBatchLogic",
   "adminLogic",
   "lifecycleLogic",
   "managedLogic",
+  "epochLogic",
   "cvsVaultPricer",
 ] as const satisfies readonly GlobalRefScriptKey[];
 
@@ -152,7 +158,9 @@ export const GlobalRefScriptsMapSchema = z
     adminLogic: GlobalRefScriptRecordSchema.optional(),
     syncLogic: GlobalRefScriptRecordSchema.optional(),
     batchLogic: GlobalRefScriptRecordSchema.optional(),
+    epochBatchLogic: GlobalRefScriptRecordSchema.optional(),
     managedLogic: GlobalRefScriptRecordSchema.optional(),
+    epochLogic: GlobalRefScriptRecordSchema.optional(),
     cvsVaultPricer: GlobalRefScriptRecordSchema.optional(),
     registryGuard: GlobalRefScriptRecordSchema.optional(),
   })
@@ -403,7 +411,9 @@ export function toGlobalReferenceScripts(manifest: DeploymentManifestV1): Global
     ...(g.adminLogic ? { adminLogic: toRef(g.adminLogic) } : {}),
     ...(g.syncLogic ? { syncLogic: toRef(g.syncLogic) } : {}),
     ...(g.batchLogic ? { batchLogic: toRef(g.batchLogic) } : {}),
+    ...(g.epochBatchLogic ? { epochBatchLogic: toRef(g.epochBatchLogic) } : {}),
     ...(g.managedLogic ? { managedLogic: toRef(g.managedLogic) } : {}),
+    ...(g.epochLogic ? { epochLogic: toRef(g.epochLogic) } : {}),
     ...(g.cvsVaultPricer ? { cvsVaultPricer: toRef(g.cvsVaultPricer) } : {}),
     ...(g.registryGuard ? { registryGuard: toRef(g.registryGuard) } : {}),
   };
@@ -553,13 +563,31 @@ export function verifyManifestAgainstBlueprint(
         `Factory registryGuardHash mismatch: manifest=${manifest.factory.registryGuardHash}, blueprint=${regVal.hash}`,
       );
     }
+    if (manifest.factory.moduleSet.epochLogic !== null) {
+      if (manifest.factory.moduleSet.batchLogic === null) {
+        issues.push("Factory moduleSet.epochLogic requires non-null moduleSet.batchLogic");
+      }
+      if (manifest.factory.moduleSet.claimScript === null) {
+        issues.push("Factory moduleSet.epochLogic requires non-null moduleSet.claimScript");
+      }
+    }
     for (const spec of GLOBAL_REF_SCRIPT_SPECS) {
-      if (spec.key === "registryGuard" || spec.key === "cvsVaultPricer") continue;
-      const val = blueprint.validators.get(spec.validatorId);
+      if (
+        spec.key === "registryGuard" ||
+        spec.key === "cvsVaultPricer" ||
+        spec.key === "epochBatchLogic"
+      ) {
+        continue;
+      }
+      const expectedValidatorId =
+        spec.key === "batchLogic" && manifest.factory.moduleSet.epochLogic !== null
+          ? "epoch_batch_logic.epoch_batch_logic"
+          : spec.validatorId;
+      const val = blueprint.validators.get(expectedValidatorId);
       const recordedModHash = manifest.factory.moduleSet[spec.key];
       if (val && recordedModHash !== null && recordedModHash.toLowerCase() !== val.hash.toLowerCase()) {
         issues.push(
-          `Factory moduleSet.${spec.key} mismatch: manifest=${recordedModHash}, blueprint=${val.hash}`,
+          `Factory moduleSet.${spec.key} mismatch: manifest=${recordedModHash}, blueprint(${expectedValidatorId})=${val.hash}`,
         );
       }
     }

@@ -170,6 +170,8 @@ export function moduleSetFromBlueprint(
     readonly enableSync?: boolean;
     readonly enableAsync?: boolean;
     readonly enableManaged?: boolean;
+    readonly enableEpoch?: boolean;
+    readonly batchLogic?: Hash28 | null;
     readonly managedLogic?: Hash28 | null;
     readonly epochLogic?: Hash28 | null;
   } = {},
@@ -177,11 +179,29 @@ export function moduleSetFromBlueprint(
   const enableSync = opts.enableSync ?? true;
   const enableAsync = opts.enableAsync ?? true;
   const enableManaged = opts.enableManaged ?? false;
+  const enableEpoch = opts.enableEpoch ?? false;
   if (!enableSync && !enableAsync) {
     throw new Error("moduleSetFromBlueprint requires at least one rail (enableSync or enableAsync)");
   }
+  if (enableEpoch && !enableAsync) {
+    throw new Error("moduleSetFromBlueprint: enableEpoch requires enableAsync to be true");
+  }
   if (opts.epochLogic != null && !enableAsync) {
     throw new Error("moduleSetFromBlueprint: epochLogic requires enableAsync to be true");
+  }
+  if (opts.enableEpoch === true && opts.epochLogic === null) {
+    throw new Error("moduleSetFromBlueprint: enableEpoch=true contradicts epochLogic=null");
+  }
+  if (opts.enableEpoch === false && opts.epochLogic != null) {
+    throw new Error(
+      "moduleSetFromBlueprint: enableEpoch=false contradicts non-null epochLogic",
+    );
+  }
+  if (!enableAsync && opts.batchLogic != null) {
+    throw new Error("moduleSetFromBlueprint: batchLogic requires enableAsync to be true");
+  }
+  if (enableAsync && opts.batchLogic === null) {
+    throw new Error("moduleSetFromBlueprint: enableAsync=true contradicts batchLogic=null");
   }
   if (opts.enableManaged === true && opts.managedLogic === null) {
     throw new Error("moduleSetFromBlueprint: enableManaged=true contradicts managedLogic=null");
@@ -191,6 +211,18 @@ export function moduleSetFromBlueprint(
       "moduleSetFromBlueprint: enableManaged=false contradicts non-null managedLogic",
     );
   }
+  const hasEpoch = enableEpoch || opts.epochLogic != null;
+  const batchLogic =
+    opts.batchLogic !== undefined
+      ? opts.batchLogic !== null
+        ? assertHex28(opts.batchLogic, "moduleSetFromBlueprint.batchLogic")
+        : null
+      : enableAsync
+        ? requireValidatorHash(
+            index,
+            hasEpoch ? "epoch_batch_logic.epoch_batch_logic" : "batch_logic.batch_logic",
+          )
+        : null;
   const managedLogic =
     opts.managedLogic !== undefined
       ? opts.managedLogic !== null
@@ -200,9 +232,13 @@ export function moduleSetFromBlueprint(
         ? requireValidatorHash(index, "managed_logic.managed_logic")
         : null;
   const epochLogic =
-    opts.epochLogic != null
-      ? assertHex28(opts.epochLogic, "moduleSetFromBlueprint.epochLogic")
-      : null;
+    opts.epochLogic !== undefined
+      ? opts.epochLogic !== null
+        ? assertHex28(opts.epochLogic, "moduleSetFromBlueprint.epochLogic")
+        : null
+      : enableEpoch
+        ? requireValidatorHash(index, "epoch_logic.epoch_logic")
+        : null;
   return {
     stateGuard: requireValidatorHash(index, "state_guard.state_guard"),
     requestGuard: requireValidatorHash(index, "request_guard.request_guard"),
@@ -212,7 +248,7 @@ export function moduleSetFromBlueprint(
     lifecycleLogic: requireValidatorHash(index, "lifecycle_logic.lifecycle_logic"),
     adminLogic: requireValidatorHash(index, "admin_logic.admin_logic"),
     syncLogic: enableSync ? requireValidatorHash(index, "sync_logic.sync_logic") : null,
-    batchLogic: enableAsync ? requireValidatorHash(index, "batch_logic.batch_logic") : null,
+    batchLogic,
     managedLogic,
     epochLogic,
   };

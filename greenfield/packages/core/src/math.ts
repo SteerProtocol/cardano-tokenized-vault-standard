@@ -56,6 +56,51 @@ export interface PartialFillResult {
   readonly remainderMinimumOutput: bigint;
 }
 
+export interface PartialFillSplitParams {
+  readonly offered: bigint;
+  readonly minimumOutput: bigint;
+  readonly carryLovelace: bigint;
+  readonly settlerFee: bigint;
+  readonly fillNumerator: bigint;
+  readonly fillDenominator: bigint;
+  readonly minPartialRemainder: bigint;
+}
+
+export interface PartialFillSplitResult {
+  readonly filled: bigint;
+  readonly remainder: bigint;
+  readonly isFullFill: boolean;
+  readonly settledMinOut: bigint;
+  readonly remainderMinOut: bigint;
+  readonly settlerFeeRem: bigint;
+  readonly settlerFeeEarned: bigint;
+  readonly minCarryRem: bigint;
+}
+
+export interface LockEpochReadyBoundsParams {
+  readonly idleAssets: bigint;
+  readonly ePre: bigint;
+  readonly sPre: bigint;
+  readonly virtualAssets: bigint;
+  readonly virtualShares: bigint;
+  readonly totalSealedRedemptions: bigint;
+  readonly exitLiquidity: bigint;
+  readonly fillNum: bigint;
+  readonly fillDen: bigint;
+  readonly effectiveExitBps: bigint;
+  readonly owedFeesPost?: bigint;
+}
+
+export interface LockEpochReadyBoundsResult {
+  readonly ok: boolean;
+  readonly reason: string | null;
+  readonly xLock: bigint;
+  readonly yLock: bigint;
+  readonly isFullDrainException: boolean;
+  readonly maxFillShares: bigint;
+  readonly minRequiredExitLiquidity: bigint;
+}
+
 export function validUQty(x: bigint): boolean {
   return x >= 0n && x <= UQTY_MAX;
 }
@@ -496,11 +541,11 @@ export function calcPartialFill(
   minPartialRemainder: bigint,
 ): PartialFillResult {
   if (
-    offered < 1n ||
-    minimumOutput < 1n ||
-    minPartialRemainder < 0n ||
-    fillDenominator <= 0n ||
-    fillNumerator < 0n ||
+    !validUQtyPos(offered) ||
+    !validUQtyPos(minimumOutput) ||
+    !validUQty(minPartialRemainder) ||
+    !validUQtyPos(fillDenominator) ||
+    !validUQty(fillNumerator) ||
     fillNumerator > fillDenominator
   ) {
     throw new Error("Invalid calcPartialFill parameters");
@@ -530,6 +575,229 @@ export function calcPartialFill(
     remainderOffered,
     settledMinimumOutput,
     remainderMinimumOutput,
+  };
+}
+
+/**
+ * Full Tier-2 pro-rata partial-fill remainder split per `CVS-ASYNC.md §7.4`:
+ * wraps `calcPartialFill` and computes exact `settlerFeeRem`, `settlerFeeEarned`,
+ * `minCarryRem`, `settledMinOut`, and `remainderMinOut`.
+ */
+export function calcPartialFillSplit(params: PartialFillSplitParams): PartialFillSplitResult {
+  if (!validUQty(params.carryLovelace) || !validUQty(params.settlerFee)) {
+    throw new Error("Invalid calcPartialFillSplit carryLovelace or settlerFee");
+  }
+  const base = calcPartialFill(
+    params.offered,
+    params.minimumOutput,
+    params.fillNumerator,
+    params.fillDenominator,
+    params.minPartialRemainder,
+  );
+  const filled = base.filledOffered;
+  const remainder = base.remainderOffered;
+  const isFullFill = remainder === 0n;
+  const settlerFeeRem = isFullFill ? 0n : floorDiv(params.settlerFee * remainder, params.offered);
+  const settlerFeeEarned = params.settlerFee - settlerFeeRem;
+  const minCarryRem = isFullFill ? 0n : floorDiv(params.carryLovelace * remainder, params.offered);
+  return {
+    filled,
+    remainder,
+    isFullFill,
+    settledMinOut: base.settledMinimumOutput,
+    remainderMinOut: base.remainderMinimumOutput,
+    settlerFeeRem,
+    settlerFeeEarned,
+    minCarryRem,
+  };
+}
+
+/**
+ * Normative `LockEpochReady` liquidity, ratio, UQty, and anti-drain bounds validator
+ * per `CVS-ASYNC.md §7.2` (Step 3).
+ */
+export function validateLockEpochReadyBounds(
+  params: LockEpochReadyBoundsParams,
+): LockEpochReadyBoundsResult {
+  const {
+    idleAssets,
+    ePre,
+    sPre,
+    virtualAssets,
+    virtualShares,
+    totalSealedRedemptions,
+    exitLiquidity,
+    fillNum,
+    fillDen,
+    effectiveExitBps,
+  } = params;
+  const owedFeesPost = params.owedFeesPost ?? 0n;
+
+  const fail = (
+    reason: string,
+    xLock = 0n,
+    yLock = 0n,
+    isFullDrainException = false,
+    maxFillShares = 0n,
+    minRequiredExitLiquidity = 0n,
+  ): LockEpochReadyBoundsResult => ({
+    ok: false,
+    reason,
+    xLock,
+    yLock,
+    isFullDrainException,
+    maxFillShares,
+    minRequiredExitLiquidity,
+  });
+
+  if (virtualAssets < 1n || virtualShares < 1n) {
+    return fail("virtualAssets and virtualShares must be >= 1");
+  }
+  if (!validUQty(idleAssets)) {
+    return fail("idleAssets out of UQty bounds");
+  }
+  if (!validUQty(sPre)) {
+    return fail("sPre out of UQty bounds");
+  }
+  if (!validUQty(totalSealedRedemptions)) {
+    return fail("totalSealedRedemptions out of UQty bounds");
+  }
+  if (!validUQty(exitLiquidity)) {
+    return fail("exitLiquidity out of UQty bounds");
+  }
+  if (!validUQty(fillNum) || !validUQtyPos(fillDen)) {
+    return fail("fillNum/fillDen out of UQty bounds");
+  }
+  if (!validUQty(owedFeesPost)) {
+    return fail("owedFeesPost out of UQty bounds");
+  }
+  if (effectiveExitBps < 0n || effectiveExitBps > MAX_ENTRY_EXIT_BPS) {
+    return fail("effectiveExitBps out of valid bps bounds");
+  }
+  if (!(ePre > 0n || (ePre === 0n && sPre === 0n))) {
+    return fail("pre-epoch solvency violation (require ePre > 0 or (ePre == 0 && sPre == 0))");
+  }
+
+  const xLock = ePre + virtualAssets;
+  const yLock = sPre + virtualShares;
+  if (!validUQty(xLock) || !validUQty(yLock)) {
+    return fail("locked epoch anchor (xLock, yLock) overflowed UQty", xLock, yLock);
+  }
+
+  if (totalSealedRedemptions === 0n) {
+    if (exitLiquidity !== 0n || fillNum !== 1n || fillDen !== 1n) {
+      return fail(
+        "deposit-only epoch requires exitLiquidity == 0, fillNum == 1, fillDen == 1",
+        xLock,
+        yLock,
+      );
+    }
+    return {
+      ok: true,
+      reason: null,
+      xLock,
+      yLock,
+      isFullDrainException: false,
+      maxFillShares: 0n,
+      minRequiredExitLiquidity: 0n,
+    };
+  }
+
+  if (totalSealedRedemptions > sPre) {
+    return fail("totalSealedRedemptions exceeds economicSupply (sPre)", xLock, yLock);
+  }
+  if (fillNum < 1n || fillNum > fillDen) {
+    return fail("redemption epoch requires 0 < fillNum <= fillDen", xLock, yLock);
+  }
+
+  const maxFillShares = floorDiv(totalSealedRedemptions * fillNum, fillDen);
+  if (maxFillShares < 1n) {
+    return fail(
+      "redemption epoch requires maxFillShares (sFillMax) >= 1",
+      xLock,
+      yLock,
+      false,
+      maxFillShares,
+    );
+  }
+  const maxGrossOut = floorDiv(maxFillShares * xLock, yLock);
+  const minRequiredExitLiquidity = maxGrossOut - feeTotal(maxGrossOut, effectiveExitBps);
+  const isFullDrainException =
+    totalSealedRedemptions === sPre &&
+    fillNum === fillDen &&
+    effectiveExitBps === 0n &&
+    floorDiv((sPre - 1n) * xLock, yLock) < ePre;
+
+  const physicalCap = idleAssets < ePre ? idleAssets : ePre;
+  if (exitLiquidity > physicalCap) {
+    return fail(
+      "exitLiquidity exceeds min(idleAssets, ePre)",
+      xLock,
+      yLock,
+      isFullDrainException,
+      maxFillShares,
+      minRequiredExitLiquidity,
+    );
+  }
+  if (owedFeesPost + exitLiquidity > idleAssets) {
+    return fail(
+      "owedFeesPost + exitLiquidity exceeds idleAssets",
+      xLock,
+      yLock,
+      isFullDrainException,
+      maxFillShares,
+      minRequiredExitLiquidity,
+    );
+  }
+  if (owedFeesPost + maxGrossOut > idleAssets) {
+    return fail(
+      "owedFeesPost + maxGrossOut exceeds idleAssets",
+      xLock,
+      yLock,
+      isFullDrainException,
+      maxFillShares,
+      minRequiredExitLiquidity,
+    );
+  }
+  if (exitLiquidity >= ePre && !isFullDrainException) {
+    return fail(
+      "exitLiquidity must be strictly < ePre unless all 4 exact full-drain conditions hold",
+      xLock,
+      yLock,
+      isFullDrainException,
+      maxFillShares,
+      minRequiredExitLiquidity,
+    );
+  }
+  if (!(maxGrossOut < ePre || (maxGrossOut === ePre && isFullDrainException))) {
+    return fail(
+      "maxGrossOut must be strictly < ePre unless all 4 exact full-drain conditions hold",
+      xLock,
+      yLock,
+      isFullDrainException,
+      maxFillShares,
+      minRequiredExitLiquidity,
+    );
+  }
+  if (minRequiredExitLiquidity > exitLiquidity) {
+    return fail(
+      "exitLiquidity is below pro-rata net payout solvency floor",
+      xLock,
+      yLock,
+      isFullDrainException,
+      maxFillShares,
+      minRequiredExitLiquidity,
+    );
+  }
+
+  return {
+    ok: true,
+    reason: null,
+    xLock,
+    yLock,
+    isFullDrainException,
+    maxFillShares,
+    minRequiredExitLiquidity,
   };
 }
 
