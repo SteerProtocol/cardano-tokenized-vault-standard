@@ -461,23 +461,23 @@ async function runUplcE2eScenario(opts: RunCvsE2eScenarioOptions): Promise<CvsE2
 
     // Phase 0: Dry-run plan
     const plan0 = await deployer.planDeployment();
-    if (plan0.pendingRefScriptCount !== 10 || plan0.pendingWithdrawScripts.length !== 7) {
+    if (plan0.pendingRefScriptCount !== 12 || plan0.pendingWithdrawScripts.length !== 9) {
       throw new Error(
         `Phase 0 plan unexpected counts: refs=${plan0.pendingRefScriptCount}, withdraw=${plan0.pendingWithdrawScripts.length}`,
       );
     }
 
-    // Phase 1: Publish all 10 global unparameterized reference scripts
+    // Phase 1: Publish all 12 global unparameterized reference scripts
     const pub1 = await deployer.publishGlobalRefScripts();
-    if (pub1.published.length !== 10 || pub1.skipped.length !== 0) {
-      throw new Error(`Phase 1 expected 10 published, got ${pub1.published.length}`);
+    if (pub1.published.length !== 12 || pub1.skipped.length !== 0) {
+      throw new Error(`Phase 1 expected 12 published, got ${pub1.published.length}`);
     }
     await collectAndPushBlock("deploy.publish_refs");
 
-    // Phase 2: Register all 7 global withdraw-zero scripts
+    // Phase 2: Register all 9 global withdraw-zero scripts
     const reg1 = await deployer.registerGlobalWithdrawScripts();
-    if (reg1.registered.length !== 7 || reg1.txHash === null) {
-      throw new Error(`Phase 2 expected 7 registered, got ${reg1.registered.length}`);
+    if (reg1.registered.length !== 9 || reg1.txHash === null) {
+      throw new Error(`Phase 2 expected 9 registered, got ${reg1.registered.length}`);
     }
     await collectAndPushBlock("deploy.register_scripts");
 
@@ -498,9 +498,9 @@ async function runUplcE2eScenario(opts: RunCvsE2eScenarioOptions): Promise<CvsE2
     const facResume = await deployer.bootstrapFactory();
     const idempotentResumeVerified =
       pubResume.published.length === 0 &&
-      pubResume.skipped.length === 10 &&
+      pubResume.skipped.length === 12 &&
       regResume.registered.length === 0 &&
-      regResume.skipped.length === 7 &&
+      regResume.skipped.length === 9 &&
       regResume.txHash === null &&
       facResume.skipped === true;
 

@@ -5,6 +5,9 @@
 // STRICT: Zero Node globals, zero WASM.
 
 import {
+  CVS_MAGIC_HEX,
+  CVS_WIRE_VERSION,
+  MAX_VALUATION_CLAIMS,
   blake2b224Hex,
   compareOutRef,
   hexToBytes,
@@ -14,8 +17,13 @@ import {
   type Hash32,
   type HexString,
   type OutputReference,
+  type PriceAssertion,
 } from "@cvs/core";
-import { decodeBatchLogicRedeemer } from "@cvs/schemas";
+import {
+  decodeBatchLogicRedeemer,
+  decodeManagedLogicRedeemer,
+  decodeValuationEnvelope,
+} from "@cvs/schemas";
 import type { EvaluatedTx, PlannedCertificate, SignedTx, Utxo } from "./adapter.ts";
 import {
   compareLedgerRewardAccount,
@@ -62,6 +70,12 @@ export interface WalletVerificationContext {
   readonly allowAuxiliaryScripts?: boolean;
   /** When set and present in withdrawals, verifies `batch_logic_redeemer.entries` strictly ascending OutRef */
   readonly batchLogicScriptHash?: Hash28;
+  /** When set and present in withdrawals, decodes & validates `ManagedLogicRedeemer` defense-in-depth */
+  readonly managedLogicScriptHash?: Hash28;
+  /** Optional allowlist of strategy adapter script hashes checked for `managed_logic` ops 0..3 */
+  readonly allowedAdapterScriptHashes?: readonly Hash28[];
+  /** When set and present in withdrawals, decodes & validates `ValuationEnvelope` defense-in-depth */
+  readonly valuationValidatorScriptHash?: Hash28;
   /** Whether outputs may attach reference scripts (default: false — blocks reference-script injection) */
   readonly allowReferenceScriptsOnOutputs?: boolean;
   /** Exact expected multiset of reference script hashes across outputs (requires `allowReferenceScriptsOnOutputs: true`) */
@@ -120,6 +134,23 @@ const ED25519_SPKI_PREFIX = hexToBytes("302a300506032b6570032100");
 
 function outRefKey(ref: OutputReference): string {
   return `${ref.transactionId.toLowerCase()}#${ref.outputIndex}`;
+}
+
+function priceAssertionFirstInput(a: PriceAssertion): bigint {
+  switch (a.kind) {
+    case "ConvertToShares":
+      return a.assetsIn;
+    case "ConvertToAssets":
+      return a.sharesIn;
+    case "PreviewDeposit":
+      return a.grossIn;
+    case "PreviewMint":
+      return a.sharesOut;
+    case "PreviewWithdraw":
+      return a.netOut;
+    case "PreviewRedeem":
+      return a.sharesIn;
+  }
 }
 
 function credEquals(a: Credential, b: Credential): boolean {
@@ -775,11 +806,17 @@ export function verifyWalletEffects(
   }
   checks.push("canonical_input_order_and_redeemers");
 
+  // Optional 13b/13c/13d: Redeemer defense-in-depth checks using exact Cardano Ledger `Ord RewardAccount`
+  const sortedWithdrawals =
+    ctx.batchLogicScriptHash !== undefined ||
+    ctx.managedLogicScriptHash !== undefined ||
+    ctx.valuationValidatorScriptHash !== undefined
+      ? [...decoded.body.withdrawals].sort(compareLedgerRewardAccount)
+      : [];
+
   // Optional 13b: `batch_logic_redeemer.entries` strictly ascending OutRef verification
-  // Uses exact Cardano Ledger `Ord RewardAccount` (Script=0 before VerificationKey=1) for redeemer index!
   if (ctx.batchLogicScriptHash !== undefined) {
     const targetHash = ctx.batchLogicScriptHash.toLowerCase();
-    const sortedWithdrawals = [...decoded.body.withdrawals].sort(compareLedgerRewardAccount);
     const wdIndex = sortedWithdrawals.findIndex(
       (w) => w.credential.type === "Script" && w.credential.hash.toLowerCase() === targetHash,
     );
@@ -808,6 +845,244 @@ export function verifyWalletEffects(
         }
       }
       checks.push("batch_logic_entries_ordered");
+    }
+  }
+
+  // Fail-closed: allowedAdapterScriptHashes must not be silently ignored when managedLogicScriptHash is omitted
+  if (ctx.allowedAdapterScriptHashes !== undefined && ctx.managedLogicScriptHash === undefined) {
+    throw new Error(
+      "Conway verifier: allowedAdapterScriptHashes requires managedLogicScriptHash to be set",
+    );
+  }
+
+  // Optional 13c: `managed_logic_redeemer` defense-in-depth verification
+  if (ctx.managedLogicScriptHash !== undefined) {
+    const targetHash = ctx.managedLogicScriptHash.toLowerCase();
+    const wdIndex = sortedWithdrawals.findIndex(
+      (w) => w.credential.type === "Script" && w.credential.hash.toLowerCase() === targetHash,
+    );
+    if (wdIndex >= 0) {
+      if (sortedWithdrawals[wdIndex]!.lovelace !== 0n) {
+        throw new Error(
+          `Conway verifier: managed_logic script ${targetHash} must be withdrawn at 0 lovelace (got ${sortedWithdrawals[wdIndex]!.lovelace})`,
+        );
+      }
+      const wdRedeemer = decoded.witnessSet.redeemers.find(
+        (r) => r.tag === "withdraw" && r.index === wdIndex,
+      );
+      if (!wdRedeemer) {
+        throw new Error(
+          `Conway verifier: missing Withdraw redeemer for managed_logic at index ${wdIndex}`,
+        );
+      }
+      const managedRedeemer = decodeManagedLogicRedeemer(wdRedeemer.data);
+      if (
+        managedRedeemer.magic.toLowerCase() !== CVS_MAGIC_HEX ||
+        managedRedeemer.wireVersion !== CVS_WIRE_VERSION
+      ) {
+        throw new Error("Conway verifier: invalid CVS header on managed_logic_redeemer");
+      }
+      if (
+        !decoded.body.inputs.some(
+          (r) => outRefKey(r) === outRefKey(managedRedeemer.stateInputRef),
+        )
+      ) {
+        throw new Error(
+          `Conway verifier: managed_logic_redeemer.stateInputRef (${outRefKey(managedRedeemer.stateInputRef)}) is not in tx.body.inputs`,
+        );
+      }
+      if (managedRedeemer.stateOutput < 0 || managedRedeemer.stateOutput >= decoded.body.outputs.length) {
+        throw new Error(
+          `Conway verifier: managed_logic_redeemer.stateOutput (${managedRedeemer.stateOutput}) out of bounds`,
+        );
+      }
+      const allowedAdapterSet =
+        ctx.allowedAdapterScriptHashes !== undefined
+          ? new Set(ctx.allowedAdapterScriptHashes.map((h) => h.toLowerCase()))
+          : null;
+      const assertAdapterWithdrawnZero = (adapterHash: Hash28, label: string): void => {
+        const norm = adapterHash.toLowerCase();
+        if (allowedAdapterSet !== null && !allowedAdapterSet.has(norm)) {
+          throw new Error(
+            `Conway verifier: ${label} adapter ${norm} is not in allowedAdapterScriptHashes`,
+          );
+        }
+        const adapterWdIdx = sortedWithdrawals.findIndex(
+          (w) => w.credential.type === "Script" && w.credential.hash.toLowerCase() === norm,
+        );
+        if (adapterWdIdx < 0 || sortedWithdrawals[adapterWdIdx]!.lovelace !== 0n) {
+          throw new Error(
+            `Conway verifier: ${label} adapter ${norm} must be withdrawn at 0 lovelace`,
+          );
+        }
+        const adapterWdRedeemer = decoded.witnessSet.redeemers.find(
+          (r) => r.tag === "withdraw" && r.index === adapterWdIdx,
+        );
+        if (!adapterWdRedeemer) {
+          throw new Error(
+            `Conway verifier: missing Withdraw redeemer for ${label} adapter ${norm} at index ${adapterWdIdx}`,
+          );
+        }
+      };
+
+      const act = managedRedeemer.action;
+      switch (act.kind) {
+        case "Allocate":
+          assertAdapterWithdrawnZero(act.adapterHash, "Allocate");
+          if (
+            act.newSlot !== null &&
+            act.newSlot.adapterHash.toLowerCase() !== act.adapterHash.toLowerCase()
+          ) {
+            throw new Error(
+              `Conway verifier: Allocate.newSlot.adapterHash (${act.newSlot.adapterHash}) !== Allocate.adapterHash (${act.adapterHash})`,
+            );
+          }
+          if (
+            act.adapterOutput < 0 ||
+            act.adapterOutput === managedRedeemer.stateOutput ||
+            act.adapterOutput >= decoded.body.outputs.length
+          ) {
+            throw new Error(
+              `Conway verifier: Allocate.adapterOutput (${act.adapterOutput}) collides with stateOutput (${managedRedeemer.stateOutput}) or exceeds outputs`,
+            );
+          }
+          break;
+        case "Unwind":
+          assertAdapterWithdrawnZero(act.adapterHash, "Unwind");
+          if (
+            !(
+              act.returnedAssets > 0n ||
+              act.closedSlotId !== null ||
+              act.newOrUpdatedSlot !== null
+            )
+          ) {
+            throw new Error("Conway verifier: Unwind no-op rejected");
+          }
+          if (
+            act.newOrUpdatedSlot !== null &&
+            act.newOrUpdatedSlot.adapterHash.toLowerCase() !== act.adapterHash.toLowerCase()
+          ) {
+            throw new Error(
+              `Conway verifier: Unwind.newOrUpdatedSlot.adapterHash (${act.newOrUpdatedSlot.adapterHash}) !== Unwind.adapterHash (${act.adapterHash})`,
+            );
+          }
+          break;
+        case "Harvest":
+          assertAdapterWithdrawnZero(act.adapterHash, "Harvest");
+          break;
+        case "Rebalance":
+          assertAdapterWithdrawnZero(act.adapterHash, "Rebalance");
+          if (
+            act.newSlot !== null &&
+            act.newSlot.adapterHash.toLowerCase() !== act.adapterHash.toLowerCase()
+          ) {
+            assertAdapterWithdrawnZero(act.newSlot.adapterHash, "Rebalance.newSlot");
+          }
+          break;
+        case "CheckpointNAV":
+          if (act.feeClaim !== null) {
+            if (
+              act.feeClaim.feeOutput < 0 ||
+              act.feeClaim.feeOutput === managedRedeemer.stateOutput ||
+              act.feeClaim.feeOutput >= decoded.body.outputs.length
+            ) {
+              throw new Error(
+                `Conway verifier: CheckpointNAV.feeClaim.feeOutput (${act.feeClaim.feeOutput}) collides with stateOutput (${managedRedeemer.stateOutput}) or out of bounds`,
+              );
+            }
+          }
+          if (ctx.valuationValidatorScriptHash !== undefined) {
+            const valHash = ctx.valuationValidatorScriptHash.toLowerCase();
+            const valWd = sortedWithdrawals.find(
+              (w) => w.credential.type === "Script" && w.credential.hash.toLowerCase() === valHash,
+            );
+            if (!valWd || valWd.lovelace !== 0n) {
+              throw new Error(
+                `Conway verifier: CheckpointNAV requires valuation_validator ${valHash} withdrawn at 0 lovelace`,
+              );
+            }
+          }
+          break;
+      }
+      checks.push("managed_logic_redeemer_verified");
+    }
+  }
+
+  // Optional 13d: `ValuationEnvelope` defense-in-depth verification
+  if (ctx.valuationValidatorScriptHash !== undefined) {
+    const targetHash = ctx.valuationValidatorScriptHash.toLowerCase();
+    const wdIndex = sortedWithdrawals.findIndex(
+      (w) => w.credential.type === "Script" && w.credential.hash.toLowerCase() === targetHash,
+    );
+    if (wdIndex >= 0) {
+      if (sortedWithdrawals[wdIndex]!.lovelace !== 0n) {
+        throw new Error(
+          `Conway verifier: valuation_validator script ${targetHash} must be withdrawn at 0 lovelace (got ${sortedWithdrawals[wdIndex]!.lovelace})`,
+        );
+      }
+      const wdRedeemer = decoded.witnessSet.redeemers.find(
+        (r) => r.tag === "withdraw" && r.index === wdIndex,
+      );
+      if (!wdRedeemer) {
+        throw new Error(
+          `Conway verifier: missing Withdraw redeemer for valuation_validator at index ${wdIndex}`,
+        );
+      }
+      const env = decodeValuationEnvelope(wdRedeemer.data);
+      if (
+        env.magic.toLowerCase() !== CVS_MAGIC_HEX ||
+        env.wireVersion !== CVS_WIRE_VERSION
+      ) {
+        throw new Error("Conway verifier: invalid CVS header on ValuationEnvelope");
+      }
+      if (env.claims.length < 1 || env.claims.length > MAX_VALUATION_CLAIMS) {
+        throw new Error(
+          `Conway verifier: ValuationEnvelope claims length (${env.claims.length}) must be 1..${MAX_VALUATION_CLAIMS}`,
+        );
+      }
+      for (let i = 0; i < env.claims.length; i++) {
+        const claim = env.claims[i]!;
+        if (claim.kind === "AssetPrice") {
+          if (claim.validity.validFrom >= claim.validity.validTo) {
+            throw new Error(
+              `Conway verifier: ValuationEnvelope.claims[${i}] requires validFrom < validTo`,
+            );
+          }
+          const seenAssertions = new Set<string>();
+          for (const a of claim.assertions) {
+            const key = `${a.kind}:${priceAssertionFirstInput(a).toString()}`;
+            if (seenAssertions.has(key)) {
+              throw new Error(
+                `Conway verifier: ValuationEnvelope.claims[${i}] contains duplicate PriceAssertion key ${key}`,
+              );
+            }
+            seenAssertions.add(key);
+          }
+        } else if (claim.kind === "PortfolioNAV") {
+          if (claim.validity.validFrom >= claim.validity.validTo) {
+            throw new Error(
+              `Conway verifier: ValuationEnvelope.claims[${i}] requires validFrom < validTo`,
+            );
+          }
+          if (claim.netEquity !== claim.grossAssets - claim.totalLiabilities) {
+            throw new Error(
+              `Conway verifier: ValuationEnvelope.claims[${i}] netEquity !== grossAssets - totalLiabilities`,
+            );
+          }
+          if (claim.basis.kind === "OnChainSnapshot") {
+            const refKey = outRefKey(claim.basis.stateRef);
+            const present =
+              decoded.body.inputs.some((r) => outRefKey(r) === refKey) ||
+              decoded.body.referenceInputs.some((r) => outRefKey(r) === refKey);
+            if (!present) {
+              throw new Error(
+                `Conway verifier: ValuationEnvelope.claims[${i}] OnChainSnapshot stateRef (${refKey}) is not in tx.body.inputs or tx.body.referenceInputs`,
+              );
+            }
+          }
+        }
+      }
+      checks.push("valuation_envelope_verified");
     }
   }
 

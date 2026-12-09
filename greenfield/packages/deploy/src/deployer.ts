@@ -1,7 +1,7 @@
 // Idempotent 4-Phase CVS-WIRE-3 Deployment Orchestrator (`CvsDeployer`).
 // Phase 0: Dry-run deployment planner (exact script sizes, Conway min-UTxO ADA, cert deposits)
-// Phase 1: Publish all 10 global unparameterized Plutus V3 reference scripts (with per-tx checkpoint)
-// Phase 2: Register all 7 global withdraw-zero stake script credentials
+// Phase 1: Publish all 12 global unparameterized Plutus V3 reference scripts (with per-tx checkpoint)
+// Phase 2: Register all 9 global withdraw-zero stake script credentials
 // Phase 3: Bootstrap curated Factory Registry (`factory_mint` + `registry_guard`)
 // Phase 4: Deploy CIP-68 or CIP-113 vaults (standalone or factory-registered)
 //
@@ -181,6 +181,7 @@ export interface BootstrapFactoryOptions {
   readonly admin?: RoleAuth;
   readonly deployer?: RoleAuth | null;
   readonly templateVersion?: bigint;
+  readonly enableManaged?: boolean;
   readonly moduleOverrides?: Partial<ModuleSet>;
   readonly approvedTemplates?: readonly ApprovedTemplate[];
   readonly metadataUri?: string;
@@ -694,7 +695,7 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
-  // Phase 1: Publish All 10 Global Unparameterized Reference Scripts
+  // Phase 1: Publish All 12 Global Unparameterized Reference Scripts
   // --------------------------------------------------------------------------
 
   async publishGlobalRefScripts(): Promise<PublishRefScriptsResult> {
@@ -860,7 +861,7 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
-  // Phase 2: Register All 7 Global Withdraw-Zero Stake Credentials
+  // Phase 2: Register All 9 Global Withdraw-Zero Stake Credentials
   // --------------------------------------------------------------------------
 
   async registerGlobalWithdrawScripts(): Promise<RegisterWithdrawScriptsResult> {
@@ -1064,19 +1065,35 @@ export class CvsDeployer {
     const coinsPerUtxoByte =
       pparams.coinsPerUtxoByte > 0n ? pparams.coinsPerUtxoByte : this.coinsPerUtxoByte;
 
-    const baseModules = moduleSetFromBlueprint(this.blueprint);
-    const modules: ModuleSet = {
+    const baseModules = moduleSetFromBlueprint(
+      this.blueprint,
+      opts.enableManaged !== undefined ? { enableManaged: opts.enableManaged } : {},
+    );
+    const defaultModules: ModuleSet = {
       ...baseModules,
       ...(opts.moduleOverrides ?? {}),
     };
-    const templateVersion = opts.templateVersion ?? 1n;
+    const templateVersion =
+      opts.templateVersion ?? opts.approvedTemplates?.[0]?.templateVersion ?? 1n;
     const admin: RoleAuth = opts.admin ?? { kind: "Key", vkh: this.payerKeyHash };
     const deployer: RoleAuth | null =
       opts.deployer !== undefined ? opts.deployer : { kind: "Key", vkh: this.payerKeyHash };
     const metadataUri = opts.metadataUri ?? "ipfs://cvs-factory-v1";
     const approvedTemplates: readonly ApprovedTemplate[] = opts.approvedTemplates ?? [
-      { templateVersion, modules, active: true },
+      { templateVersion, modules: defaultModules, active: true },
     ];
+    let manifestModuleSet: ModuleSet = defaultModules;
+    if (opts.approvedTemplates !== undefined && opts.approvedTemplates.length > 0) {
+      const matchedTemplate = opts.approvedTemplates.find(
+        (t) => t.templateVersion === templateVersion,
+      );
+      if (!matchedTemplate) {
+        throw new Error(
+          `BootstrapFactory: approvedTemplates does not contain templateVersion ${templateVersion.toString()}`,
+        );
+      }
+      manifestModuleSet = matchedTemplate.modules;
+    }
 
     // Compute exact Conway min-UTxO for the REGISTRY output (factoryPolicy is always 28 bytes).
     const probeSeedUtxo: Utxo = opts.seedUtxo ?? {
@@ -1217,7 +1234,7 @@ export class CvsDeployer {
         initTxHash: res.txHash,
         registryOutRef,
         templateVersion: Number(templateVersion),
-        moduleSet: modules,
+        moduleSet: manifestModuleSet,
         metadataUri,
       },
     });

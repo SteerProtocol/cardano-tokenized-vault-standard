@@ -582,10 +582,10 @@ describe("Suite 2 — zod Manifest Schema, Atomic Persistence & Verification", (
     const passReport = verifyManifestAgainstBlueprint(valid, BLUEPRINT, RAW_BLUEPRINT_JSON);
     assert.equal(passReport.ok, true);
     assert.equal(passReport.blueprintHashMatches, true);
-    assert.equal(passReport.checkedRefScripts.length, 10);
+    assert.equal(passReport.checkedRefScripts.length, 12);
     assert.equal(passReport.missingRefScripts.length, 0);
     assert.equal(passReport.mismatchedRefScripts.length, 0);
-    assert.equal(passReport.checkedWithdrawScripts.length, 7);
+    assert.equal(passReport.checkedWithdrawScripts.length, 9);
     assert.equal(passReport.missingWithdrawScripts.length, 0);
     assert.equal(passReport.mismatchedWithdrawScripts.length, 0);
     assert.equal(passReport.issues.length, 0);
@@ -640,11 +640,11 @@ describe("Suite 2 — zod Manifest Schema, Atomic Persistence & Verification", (
       };
     });
 
-    // All 10 UTxOs live with matching referenceScriptHash -> passes
+    // All 12 UTxOs live with matching referenceScriptHash -> passes
     const okAdapter = new InMemoryMockTxAdapter({ utxos: liveUtxos, networkId: 0 });
     const okReport = await verifyManifestOnChain(valid, okAdapter);
     assert.equal(okReport.ok, true);
-    assert.equal(okReport.checkedRefScripts.length, 10);
+    assert.equal(okReport.checkedRefScripts.length, 12);
     assert.equal(okReport.missingRefScripts.length, 0);
     assert.equal(okReport.mismatchedRefScripts.length, 0);
 
@@ -681,8 +681,8 @@ describe("Suite 3 — Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Liv
 
     assert.equal(report.passed, true);
     assert.equal(report.mode, "uplc");
-    assert.equal(report.manifest.globalRefScriptCount, 10);
-    assert.equal(report.manifest.registeredWithdrawScriptCount, 7);
+    assert.equal(report.manifest.globalRefScriptCount, 12);
+    assert.equal(report.manifest.registeredWithdrawScriptCount, 9);
     assert.ok(
       report.manifest.factoryPolicy !== null && /^[0-9a-f]{56}$/.test(report.manifest.factoryPolicy),
       "Expected valid 56-hex factoryPolicy",
@@ -753,7 +753,7 @@ describe("Suite 3 — Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Liv
 // ============================================================================
 
 describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
-  it("runs `plan --network preview --json` with exact counts, min-UTxO lovelace > 0, and 18 pending actions", async () => {
+  it("runs `plan --network preview --json` with exact counts, min-UTxO lovelace > 0, and 22 pending actions", async () => {
     const cap = makeCliCapture();
     const emptyManifestPath = join(SHARED_TMP_DIR, "nonexistent-plan.manifest.json");
     const code = await runCli(
@@ -776,11 +776,11 @@ describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
 
     assert.equal(parsed.network, "preview");
     assert.equal(parsed.networkId, 0);
-    assert.equal(parsed.refScripts.length, 10);
-    assert.equal(parsed.pendingRefScriptCount, 10);
-    assert.equal(parsed.pendingWithdrawScripts.length, 7);
+    assert.equal(parsed.refScripts.length, 12);
+    assert.equal(parsed.pendingRefScriptCount, 12);
+    assert.equal(parsed.pendingWithdrawScripts.length, 9);
     assert.ok(BigInt(parsed.totalPendingRefScriptMinLovelace) > 0n);
-    assert.equal(parsed.pendingActions.length, 18);
+    assert.equal(parsed.pendingActions.length, 22);
   });
 
   it("runs `verify --manifest <path> --json` cleanly on the persisted E2E manifest", async () => {
@@ -815,8 +815,8 @@ describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
     assert.equal(parsed.ok, true);
     assert.equal(parsed.blueprint.ok, true);
     assert.equal(parsed.blueprint.blueprintHashMatches, true);
-    assert.equal(parsed.blueprint.checkedRefScripts.length, 10);
-    assert.equal(parsed.blueprint.checkedWithdrawScripts.length, 7);
+    assert.equal(parsed.blueprint.checkedRefScripts.length, 12);
+    assert.equal(parsed.blueprint.checkedWithdrawScripts.length, 9);
     assert.equal(parsed.onChain, null);
   });
 
@@ -1154,7 +1154,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     await assert.rejects(() => nftDeployer.publishGlobalRefScripts(), /pure-ADA/i);
     await assert.rejects(() => nftDeployer.bootstrapFactory(), /pure-ADA/i);
 
-    // Phase 2 backfill when checkStakeRegistered confirms all 7 scripts already registered on-chain
+    // Phase 2 backfill when checkStakeRegistered confirms all 9 scripts already registered on-chain
     const backfillDeployer = new CvsDeployer({
       adapter: nftOnlyAdapter,
       blueprint: BLUEPRINT,
@@ -1168,8 +1168,8 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     });
     const regRes = await backfillDeployer.registerGlobalWithdrawScripts();
     assert.equal(regRes.registered.length, 0);
-    assert.equal(regRes.skipped.length, 7);
-    assert.equal(regRes.manifest.registeredWithdrawScripts.length, 7);
+    assert.equal(regRes.skipped.length, 9);
+    assert.equal(regRes.manifest.registeredWithdrawScripts.length, 9);
   });
 
   it("[HIGH-1] auto-computes Conway min-UTxO for CIP-68 & CIP-113 vaults >= Blaze calculateMinAda and rejects underfunded overrides", async () => {
@@ -1542,7 +1542,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     });
     const regRes = await deployer.registerGlobalWithdrawScripts();
     assert.equal(regRes.registered.length, 0);
-    assert.equal(regRes.skipped.length, 7);
+    assert.equal(regRes.skipped.length, 9);
     const updatedRec = regRes.manifest.registeredWithdrawScripts.find(
       (r) => r.scriptName === GLOBAL_WITHDRAW_ZERO_KEYS[0],
     );

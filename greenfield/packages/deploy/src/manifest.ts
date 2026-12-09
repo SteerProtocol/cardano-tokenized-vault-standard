@@ -25,7 +25,7 @@ import {
 } from "@cvs/tx";
 
 // ----------------------------------------------------------------------------
-// Global Script Specs (10 Unparameterized CVS-3 Validators, 7 Withdraw-Zero)
+// Global Script Specs (12 Unparameterized CVS-3 Validators, 9 Withdraw-Zero)
 // ----------------------------------------------------------------------------
 
 export const GLOBAL_REF_SCRIPT_KEYS = [
@@ -38,6 +38,8 @@ export const GLOBAL_REF_SCRIPT_KEYS = [
   "adminLogic",
   "syncLogic",
   "batchLogic",
+  "managedLogic",
+  "cvsVaultPricer",
   "registryGuard",
 ] as const;
 
@@ -59,6 +61,8 @@ export const GLOBAL_REF_SCRIPT_SPECS: readonly GlobalRefScriptSpec[] = [
   { key: "adminLogic", validatorId: "admin_logic.admin_logic", withdrawZero: true },
   { key: "syncLogic", validatorId: "sync_logic.sync_logic", withdrawZero: true },
   { key: "batchLogic", validatorId: "batch_logic.batch_logic", withdrawZero: true },
+  { key: "managedLogic", validatorId: "managed_logic.managed_logic", withdrawZero: true },
+  { key: "cvsVaultPricer", validatorId: "cvs_vault_pricer.cvs_vault_pricer", withdrawZero: true },
   { key: "registryGuard", validatorId: "factory.registry_guard", withdrawZero: false },
 ] as const;
 
@@ -70,6 +74,8 @@ export const GLOBAL_WITHDRAW_ZERO_KEYS = [
   "batchLogic",
   "adminLogic",
   "lifecycleLogic",
+  "managedLogic",
+  "cvsVaultPricer",
 ] as const satisfies readonly GlobalRefScriptKey[];
 
 export type GlobalWithdrawZeroKey = (typeof GLOBAL_WITHDRAW_ZERO_KEYS)[number];
@@ -146,6 +152,8 @@ export const GlobalRefScriptsMapSchema = z
     adminLogic: GlobalRefScriptRecordSchema.optional(),
     syncLogic: GlobalRefScriptRecordSchema.optional(),
     batchLogic: GlobalRefScriptRecordSchema.optional(),
+    managedLogic: GlobalRefScriptRecordSchema.optional(),
+    cvsVaultPricer: GlobalRefScriptRecordSchema.optional(),
     registryGuard: GlobalRefScriptRecordSchema.optional(),
   })
   .strict();
@@ -395,6 +403,8 @@ export function toGlobalReferenceScripts(manifest: DeploymentManifestV1): Global
     ...(g.adminLogic ? { adminLogic: toRef(g.adminLogic) } : {}),
     ...(g.syncLogic ? { syncLogic: toRef(g.syncLogic) } : {}),
     ...(g.batchLogic ? { batchLogic: toRef(g.batchLogic) } : {}),
+    ...(g.managedLogic ? { managedLogic: toRef(g.managedLogic) } : {}),
+    ...(g.cvsVaultPricer ? { cvsVaultPricer: toRef(g.cvsVaultPricer) } : {}),
     ...(g.registryGuard ? { registryGuard: toRef(g.registryGuard) } : {}),
   };
 }
@@ -544,7 +554,7 @@ export function verifyManifestAgainstBlueprint(
       );
     }
     for (const spec of GLOBAL_REF_SCRIPT_SPECS) {
-      if (spec.key === "registryGuard") continue;
+      if (spec.key === "registryGuard" || spec.key === "cvsVaultPricer") continue;
       const val = blueprint.validators.get(spec.validatorId);
       const recordedModHash = manifest.factory.moduleSet[spec.key];
       if (val && recordedModHash !== null && recordedModHash.toLowerCase() !== val.hash.toLowerCase()) {

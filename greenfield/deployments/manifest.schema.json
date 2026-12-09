@@ -78,6 +78,8 @@
         "adminLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
         "syncLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
         "batchLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "managedLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "cvsVaultPricer": { "$ref": "#/$defs/globalRefScriptRecord" },
         "registryGuard": { "$ref": "#/$defs/globalRefScriptRecord" }
       }
     },

@@ -8,6 +8,8 @@ import {
   encodePlutusData,
   hexToBytes,
   pdBytes,
+  pdInt,
+  pdList,
   type Hash28,
   type HexString,
   type OutputReference,
@@ -572,4 +574,41 @@ export function applyCip113Issuance(index: CvsBlueprintIndex, vaultId: Hash28): 
   }
   const normalizedVaultId = assertHex28(vaultId, "cip113_issuance vaultId");
   return applyUplcParams(v.compiledBytes, [pdBytes(normalizedVaultId)]);
+}
+
+export function applyPullOracleValuation(
+  index: CvsBlueprintIndex,
+  threshold: bigint,
+  committeePubKeys: readonly HexString[],
+): AppliedScript {
+  if (threshold < 1n) {
+    throw new Error(`pull_oracle_valuation threshold must be >= 1, got ${threshold.toString()}`);
+  }
+  if (BigInt(committeePubKeys.length) < threshold) {
+    throw new Error(
+      `pull_oracle_valuation committeePubKeys length (${committeePubKeys.length}) < threshold (${threshold.toString()})`,
+    );
+  }
+  const seenKeys = new Set<string>();
+  const normalizedKeys = committeePubKeys.map((pk, i) => {
+    const norm = assertHex32(pk, `pull_oracle_valuation committeePubKeys[${i}]`);
+    if (seenKeys.has(norm)) {
+      throw new Error(
+        `pull_oracle_valuation duplicate committeePubKeys entry at index ${i}: ${norm}`,
+      );
+    }
+    seenKeys.add(norm);
+    return norm;
+  });
+  const v = index.validators.get("pull_oracle_valuation.pull_oracle_valuation");
+  if (!v) throw new Error("Missing pull_oracle_valuation.pull_oracle_valuation in blueprint");
+  if (!v.parameterized || v.parameterCount !== 2) {
+    throw new Error(
+      `Expected parameterized pull_oracle_valuation.pull_oracle_valuation with parameterCount=2, got parameterized=${v.parameterized} parameterCount=${v.parameterCount}`,
+    );
+  }
+  return applyUplcParams(v.compiledBytes, [
+    pdInt(threshold),
+    pdList(normalizedKeys.map((pk) => pdBytes(hexToBytes(pk)))),
+  ]);
 }

@@ -23,6 +23,7 @@ import {
 import {
   applyCip113Issuance,
   applyFactoryMint,
+  applyPullOracleValuation,
   applyUplcParams,
   applyVaultMint,
   hashPlutusV3Script,
@@ -237,6 +238,11 @@ function extractPlutusV3RefScriptCborHex(innerCborHex: HexString): HexString | u
 export class CvsBlueprintRig {
   readonly blueprint: CvsBlueprintIndex;
   readonly modules: ModuleSet;
+  readonly managedModuleSet: ModuleSet;
+  readonly managedLogicHash: Hash28 | null;
+  readonly managedLogicRef: OutputReference | null;
+  readonly cvsVaultPricerHash: Hash28 | null;
+  readonly cvsVaultPricerRef: OutputReference | null;
   readonly registryGuardHash: Hash28;
   readonly globalRefScripts: GlobalReferenceScripts;
   readonly refScriptUtxos: Utxo[];
@@ -272,11 +278,25 @@ export class CvsBlueprintRig {
       return this.publishScriptUtxo(applied, idx++).ref;
     };
 
+    const publishOptionalFromBlueprint = (
+      id: string,
+    ): { readonly hash: Hash28; readonly ref: OutputReference } | null => {
+      const v = this.blueprint.validators.get(id);
+      if (!v) return null;
+      const applied: AppliedScript = {
+        compiledCodeHex: v.compiledCodeHex,
+        compiledBytes: v.compiledBytes,
+        sizeBytes: v.sizeBytes,
+        hash: v.hash,
+      };
+      return { hash: v.hash, ref: this.publishScriptUtxo(applied, idx++).ref };
+    };
+
     const publishApplied = (script: AppliedScript): OutputReference => {
       return this.publishScriptUtxo(script, idx++).ref;
     };
 
-    // 1. Publish all 10 unparameterized CVS-3 compiled validators as real Plutus V3 script_ref UTxOs
+    // 1. Publish all 10 unparameterized Milestone 1 CVS-3 compiled validators as real Plutus V3 script_ref UTxOs
     const stateGuard = publishFromBlueprint("state_guard.state_guard");
     const requestGuard = publishFromBlueprint("request_guard.request_guard");
     const claimScript = publishFromBlueprint("claim_script.claim_script");
@@ -324,6 +344,18 @@ export class CvsBlueprintRig {
       referenceScriptHash: null,
     });
 
+    // 4. Publish optional Level-2 ManagedVault & Mode-1 VoV validators when present in blueprint
+    const managedLogicPub = publishOptionalFromBlueprint("managed_logic.managed_logic");
+    const cvsVaultPricerPub = publishOptionalFromBlueprint("cvs_vault_pricer.cvs_vault_pricer");
+    this.managedLogicHash = managedLogicPub?.hash ?? null;
+    this.managedLogicRef = managedLogicPub?.ref ?? null;
+    this.cvsVaultPricerHash = cvsVaultPricerPub?.hash ?? null;
+    this.cvsVaultPricerRef = cvsVaultPricerPub?.ref ?? null;
+    this.managedModuleSet = {
+      ...this.modules,
+      managedLogic: this.managedLogicHash,
+    };
+
     this.globalRefScripts = {
       stateGuard,
       requestGuard,
@@ -334,6 +366,8 @@ export class CvsBlueprintRig {
       adminLogic,
       syncLogic,
       batchLogic,
+      ...(managedLogicPub ? { managedLogic: managedLogicPub.ref } : {}),
+      ...(cvsVaultPricerPub ? { cvsVaultPricer: cvsVaultPricerPub.ref } : {}),
       registryGuard,
       cip113Base: plBaseRef,
       cip113Global: plGlobalRef,
@@ -409,6 +443,15 @@ export class CvsBlueprintRig {
     return utxo;
   }
 
+  /** Derive a `ModuleSet` from this rig's loaded blueprint (opt-in `enableManaged`). */
+  makeModuleSet(opts?: {
+    readonly enableSync?: boolean;
+    readonly enableAsync?: boolean;
+    readonly enableManaged?: boolean;
+  }): ModuleSet {
+    return moduleSetFromBlueprint(this.blueprint, opts);
+  }
+
   /** Publish an additional Plutus V3 script (e.g. per-vault `cip113_issuance`) as a reference-script UTxO. */
   publishScriptRef(script: AppliedScript): Utxo {
     return this.publishScriptUtxo(script, this.nextCustomRefIdx++);
@@ -431,6 +474,16 @@ export class CvsBlueprintRig {
   /** Instantiate `cip113_issuance(vaultId)` via pure-TS `@cvs/schemas` and register it. */
   instantiateCip113Issuance(vaultId: Hash28): AppliedScript {
     const applied = applyCip113Issuance(this.blueprint, vaultId);
+    this.scriptsByHash.set(applied.hash.toLowerCase(), applied);
+    return applied;
+  }
+
+  /** Instantiate `pull_oracle_valuation(threshold, committeePubKeys)` via pure-TS `@cvs/schemas` and register it. */
+  instantiatePullOracleValuation(
+    threshold: bigint,
+    committeePubKeys: readonly HexString[],
+  ): AppliedScript {
+    const applied = applyPullOracleValuation(this.blueprint, threshold, committeePubKeys);
     this.scriptsByHash.set(applied.hash.toLowerCase(), applied);
     return applied;
   }

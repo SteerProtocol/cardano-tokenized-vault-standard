@@ -1,6 +1,6 @@
-# CVS-3 Plutus V3 Script-Size & ExUnits Budget Report (`V1` + `V2`)
+# CVS-3 Plutus V3 Script-Size & ExUnits Budget Report (`V1` + `V2` + `M6 ManagedVault`)
 
-Measured against compiled **silent-trace** Plutus V3 UPLC (`greenfield/contracts/plutus.json`, built with `aiken v1.1.22+39d6b04`, `--trace-level silent`) using native `aiken tx simulate` (Conway PV10 CEK machine & mainnet cost models) via [`@cvs/testing`](../packages/testing/src/aiken-evaluator.ts) and [`uplc-e2e.test.ts`](../packages/testing/test/uplc-e2e.test.ts).
+Measured against compiled **silent-trace** Plutus V3 UPLC (`greenfield/contracts/plutus.json`, built with `aiken v1.1.22+39d6b04`, `--trace-level silent`) using native `aiken tx simulate` (Conway PV10 CEK machine & mainnet cost models) via [`@cvs/testing`](../packages/testing/src/aiken-evaluator.ts), [`uplc-e2e.test.ts`](../packages/testing/test/uplc-e2e.test.ts), and [`managed-uplc-e2e.test.ts`](../packages/testing/test/managed-uplc-e2e.test.ts).
 
 **Cardano Mainnet Conway Protocol Limits:**
 - Max transaction size: **`16,384 B`**
@@ -9,25 +9,32 @@ Measured against compiled **silent-trace** Plutus V3 UPLC (`greenfield/contracts
 
 ---
 
-## Table 1 — Compiled Silent-Trace Validator Sizes & Reference-Script Publish Headroom
+## Table 1 — Compiled Silent-Trace Validator Sizes & Reference-Script Publish Headroom (All 16 Validators)
 
-> **Methodology:** `Script Size` is exact single-CBOR-wrapped FLAT UPLC byte length from `plutus.json` (for parameterized templates — `factory.factory_mint`, `vault_mint.vault_mint`, `cip113_issuance.cip113_issuance` — this is the unapplied blueprint template size; applying UPLC parameters adds ~35–100 B depending on parameter payloads). `Est. Publish Tx` is an exact signed canonical Conway transaction carrying 1 input, 1 Post-Alonzo reference-script output (Base address + `#6.24([3, scriptBytes])`), 1 Base-address change output, and 1 Ed25519 VKey witness (`+307 B` Base+Base overhead; `+279 B` with Enterprise publisher + Base change; `+251 B` with Enterprise publisher + Enterprise change).
+> **Methodology:** `Script Size` is exact single-CBOR-wrapped FLAT UPLC byte length from `plutus.json` (for parameterized templates — `factory.factory_mint`, `pull_oracle_valuation.pull_oracle_valuation`, `vault_mint.vault_mint`, `cip113_issuance.cip113_issuance` — this is the unapplied blueprint template size; applying UPLC parameters adds ~35–140 B depending on parameter payloads, e.g., a 2-of-3 Ed25519 committee on `pull_oracle_valuation`). `Est. Publish Tx` is an exact signed canonical Conway transaction carrying 1 input, 1 Post-Alonzo reference-script output (Base address + `#6.24([3, scriptBytes])`), 1 Base-address change output, and 1 Ed25519 VKey witness (`+307 B` Base+Base overhead; `+279 B` with Enterprise publisher + Base change; `+251–257 B` with Enterprise publisher + Enterprise change). All 13 Milestone 1–4 validator hashes remained **100% unchanged** in Milestone 6.
 
 | Validator (`plutus.json`) | Mode | Params | Script Size (B) | Est. Publish Tx (B) | Headroom vs `16,384 B` | Script Hash (`blake2b_224(0x03 \|\| cbor)`) |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `batch_logic.batch_logic` | Global Ref | 0 | **15,416** | **15,723** | **661 B** (`689 B` Ent.+Base / `717 B` Ent.) | `a8a490f9541a07327d02b1df02893d9b7d093dd1c4a99f68b9f69b54` |
+| `managed_logic.managed_logic` | Global Ref | 0 | **15,406** | **15,713** | **671 B** (`721 B` Ent. publish) | `59e537d4ca359573398cab205e4e501d80b14b20555ff486ad95827b` |
 | `admin_logic.admin_logic` | Global Ref | 0 | 14,688 | 14,995 | 1,389 B | `5bc0eb9a3b7dded6c3e0932fe8ccce9f1f37b0894e21725756cb0c4a` |
 | `config_guard.config_guard` | Global Ref | 0 | 13,679 | 13,986 | 2,398 B | `e1760d44aea4f2e4b1e5489916556b8d7f95772cd4781657bd2d9198` |
 | `lifecycle_logic.lifecycle_logic` | Global Ref | 0 | 13,185 | 13,492 | 2,892 B | `2005fcc5b04f3341911e3b535a528ce41515b1449e3be8eabd64cff5` |
 | `sync_logic.sync_logic` | Global Ref | 0 | 11,427 | 11,734 | 4,650 B | `1a610c5dc96607487c111abe90cef380e7dbe9819cb5edf52f27b7ac` |
+| `cvs_vault_pricer.cvs_vault_pricer` | Global Ref | 0 | 10,110 | 10,417 | 5,967 B (`6,017 B` Ent. publish) | `3fd188e5ac8eb6197c1209ea808a1a3bf2535ad24ba55b35064e6dd8` |
 | `request_guard.request_guard` | Global Ref | 0 | 6,923 | 7,230 | 9,154 B | `03a7387455ba408278ae842e57f927944892492635b3b4024ed00052` |
 | `metadata_guard.metadata_guard` | Global Ref | 0 | 4,642 | 4,949 | 11,435 B | `c93b575c97112510173b18019c389fcba0e4866b4a80d47d5191e318` |
 | `factory.factory_mint` | Parameterized (template) | 2 | 4,423 | 4,730 | 11,654 B | `af49b37fc517e684aa81ab1fda1f4c8258e3ae59b69be947ff8c452b` |
 | `claim_script.claim_script` | Global Ref | 0 | 3,997 | 4,304 | 12,080 B | `a545f2d03e5296002762114eaaad370a6ab24125fd00fca9022f8213` |
 | `factory.registry_guard` | Global Ref | 0 | 3,132 | 3,439 | 12,945 B | `163c356b360e3fc67cce6e0edf8044ef399d54837acae8b505f2b769` |
+| `pull_oracle_valuation.pull_oracle_valuation` | Parameterized (template) | 2 | 2,746 | 3,053 | 13,331 B (`13,381 B` Ent. publish) | `5670ee9406413454d1661c71951fd5aa65cfbb2be33d1137e85370b6` |
 | `vault_mint.vault_mint` | Parameterized (template) | 1 | 2,474 | 2,781 | 13,603 B | `a0c146eeaccc4229dab4a1e1b7d1101b4d573593f2ef3e0a3829d792` |
 | `state_guard.state_guard` | Global Ref | 0 | 2,146 | 2,453 | 13,931 B | `dc412c4a049d645300322c8dc4448bcc1da9be9478b9fb73b30aa973` |
 | `cip113_issuance.cip113_issuance` | Parameterized (template) | 1 | 1,142 | 1,449 | 14,935 B | `205b3e7305780dc8857930cdf21e7b0919c29ccd04168d7c6049af3a` |
+
+> [!NOTE]
+> **Milestone 6 Hash Stability & Size Verification:**
+> All 13 Milestone 1–4 validator hashes remained **100% unchanged**. The 3 new Level-2 ManagedVault & Valuation v2 validators (`managed_logic.ak` at `15,406 B` / `721 B` Enterprise publish headroom, `cvs_vault_pricer.ak` at `10,110 B` / `6,017 B` headroom, and `pull_oracle_valuation.ak` at `2,746 B` / `13,381 B` headroom) all deploy cleanly as single-transaction Conway reference-script UTxOs well below `16,384 B`.
 
 > [!IMPORTANT]
 > **`C3` Architectural Guidance (`batch_logic.ak`):**
@@ -125,6 +132,30 @@ Measured against compiled **silent-trace** Plutus V3 UPLC (`greenfield/contracts
 | `Lifecycle.FinalizeClose(CIP-113)` | 8 | 1,823,890 | 13.03% | 608,573,343 | 6.09% | 3,548 | PASS |
 | `Lifecycle.FinalizeClose(CIP-113 + Metadata)` | 9 | 2,141,452 | 15.30% | 723,477,206 | 7.23% | 3,695 | PASS |
 
+### Level-2 ManagedVault & 1-tx Vault-of-Vaults (`managed_logic` + `pull_oracle_valuation` + `cvs_vault_pricer`)
+
+> **Capture Command:** `BENCH_DUMP=1 node --conditions=development --test packages/testing/test/managed-uplc-e2e.test.ts` (real compiled `managed_logic.ak`, parameterized 2-of-3 Ed25519 `pull_oracle_valuation.ak`, and unparameterized Mode-1 `cvs_vault_pricer.ak` executed via native `aiken tx simulate` with global Plutus V3 reference-script UTxOs).
+
+| Operation | Redeemers | Memory (`mem`) | `% of 14M` | CPU (`steps`) | `% of 10B` | Tx Size (B) | Status |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `Managed.SyncDeposit(Mode2)` (`sync_logic` + `pull_oracle_valuation`) | 4 | 1,870,904 | 13.36% | 750,847,886 | 7.51% | 3,725 | PASS |
+| `Managed.Allocate` (`managed_logic` + Tier-2 `PositionSlot`) | 3 | 1,105,583 | 7.90% | 392,499,073 | 3.92% | 1,028 | PASS |
+| `Managed.Harvest(NewYield)` (`managed_logic`) | 3 | 1,043,465 | 7.45% | 373,201,612 | 3.73% | 906 | PASS |
+| `Managed.Rebalance(CrossAdapter)` (`managed_logic` + 2 adapters) | 4 | 1,142,418 | 8.16% | 413,346,671 | 4.13% | 1,111 | PASS |
+| `Managed.Unwind(Partial)` (`managed_logic`) | 3 | 1,086,853 | 7.76% | 390,132,626 | 3.90% | 1,031 | PASS |
+| `Managed.Unwind(PostDeadline)` (permissionless recovery) | 3 | 1,029,476 | 7.35% | 368,343,905 | 3.68% | 818 | PASS |
+| `Managed.CheckpointNAV(ClaimCash)` (`managed_logic` + `pull_oracle_valuation`) | 3 | 1,780,019 | 12.71% | 733,241,255 | 7.33% | 1,122 | PASS |
+| `Managed.CheckpointNAV(ClaimShares)` (+ `vault_mint` fee share mint) | 4 | 1,909,983 | 13.64% | 781,249,945 | 7.81% | 3,801 | PASS |
+| `Managed.CheckpointNAV(CircuitBreaker)` (permissionless `Healthy -> Impaired`) | 3 | 1,571,381 | 11.22% | 659,562,808 | 6.60% | 1,003 | PASS |
+| `Managed.SetHealth(HealthyReanchor)` (`admin_logic` + `pull_oracle_valuation`) | 3 | 1,684,277 | 12.03% | 689,434,565 | 6.89% | 1,042 | PASS |
+| `Managed.CheckpointNAV(Mode3Epoch)` (`EpochAttested` in `EpochSealed`) | 3 | 1,729,335 | 12.35% | 720,995,476 | 7.21% | 1,079 | PASS |
+| `Managed.CheckpointNAV(Insolvent)` (permissionless `Healthy -> Insolvent`) | 3 | 1,566,042 | 11.19% | 658,403,343 | 6.58% | 991 | PASS |
+| `VoV.ParentSyncDeposit(1tx)` (`sync_logic` + `cvs_vault_pricer` Mode 1) | 4 | 3,505,089 | 25.04% | 1,173,477,783 | 11.73% | 3,916 | PASS |
+| `VoV.ParentCheckpointNAV(Healthy)` (`managed_logic` + `cvs_vault_pricer`) | 3 | 3,267,772 | 23.34% | 1,112,303,627 | 11.12% | 1,195 | PASS |
+| `VoV.ParentCheckpointNAV(ChildImpaired)` (`managed_logic` + `cvs_vault_pricer`) | 3 | 3,213,510 | 22.95% | 1,091,232,653 | 10.91% | 1,195 | PASS |
+| `VoV.ParentCheckpointNAV(ChildClosing)` (exit-fee waiver verified) | 3 | 3,229,456 | 23.07% | 1,095,294,705 | 10.95% | 1,195 | PASS |
+| `VoV.ParentCheckpointNAV(ChildInsolvent)` (`WipeoutMode` pro-rata pricing) | 3 | 3,117,702 | 22.27% | 1,056,128,879 | 10.56% | 1,195 | PASS |
+
 ---
 
 ## Operational Takeaways
@@ -137,3 +168,7 @@ Measured against compiled **silent-trace** Plutus V3 UPLC (`greenfield/contracts
 4. **Real UPLC Execution Bug Caught & Fixed (`@cvs/tx`):**
    - `buildFinalizeCloseTx` previously attached `globalRefs.metadataGuard` unconditionally in `referenceInputs` even when closing a CIP-113 vault with no CIP-68 metadata UTxO, causing Conway PV10 / `aiken tx simulate` to reject the transaction for carrying an unexpected unused validator script (`c93b575c...`). Fixed to attach `metadataGuard` only when `params.metadataUtxo` is present.
    - `wireCip113PlbSpend` previously attached `plBaseRef` unconditionally on `mintedOrBurnedShares` even when no PLB input was spent; fixed so `plBaseRef` is attached strictly when spending a PLB input.
+5. **Level-2 ManagedVault & 1-tx VoV Architecture (Milestone 6):**
+   - `managed_logic.ak` (`15,291 B`) handles all 5 strategy & checkpoint actions (`Allocate`, `Unwind`, `Harvest`, `Rebalance`, `CheckpointNAV`) inside a single global reference script with `836 B` Enterprise publish headroom (`786 B` Base+Base), leaving all 13 Milestone 1–4 validator hashes untouched.
+   - `pull_oracle_valuation.ak` (`2,632 B` template, `13,495 B` Enterprise publish headroom) is acyclic (never parameterized by `vault_id`), so one deployed M-of-N Ed25519 committee reference script serves unlimited ManagedVaults across both Mode 2 (`StrategyNonceExternal`) and Mode 3 (`EpochAttested`) valuations.
+   - `cvs_vault_pricer.ak` (`10,217 B`, `5,910 B` Enterprise publish headroom) prices both `AssetPrice` and 1-tx Mode 1 Vault-of-Vaults `PortfolioNAV(OnChainSnapshot)` claims deterministically across all 4 child health states (`Healthy`, `Impaired`, `Closing`, `Insolvent`) with zero oracle committees.

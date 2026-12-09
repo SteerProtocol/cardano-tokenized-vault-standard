@@ -169,22 +169,36 @@ export function moduleSetFromBlueprint(
   opts: {
     readonly enableSync?: boolean;
     readonly enableAsync?: boolean;
+    readonly enableManaged?: boolean;
     readonly managedLogic?: Hash28 | null;
     readonly epochLogic?: Hash28 | null;
   } = {},
 ): ModuleSet {
   const enableSync = opts.enableSync ?? true;
   const enableAsync = opts.enableAsync ?? true;
+  const enableManaged = opts.enableManaged ?? false;
   if (!enableSync && !enableAsync) {
     throw new Error("moduleSetFromBlueprint requires at least one rail (enableSync or enableAsync)");
   }
   if (opts.epochLogic != null && !enableAsync) {
     throw new Error("moduleSetFromBlueprint: epochLogic requires enableAsync to be true");
   }
+  if (opts.enableManaged === true && opts.managedLogic === null) {
+    throw new Error("moduleSetFromBlueprint: enableManaged=true contradicts managedLogic=null");
+  }
+  if (opts.enableManaged === false && opts.managedLogic != null) {
+    throw new Error(
+      "moduleSetFromBlueprint: enableManaged=false contradicts non-null managedLogic",
+    );
+  }
   const managedLogic =
-    opts.managedLogic != null
-      ? assertHex28(opts.managedLogic, "moduleSetFromBlueprint.managedLogic")
-      : null;
+    opts.managedLogic !== undefined
+      ? opts.managedLogic !== null
+        ? assertHex28(opts.managedLogic, "moduleSetFromBlueprint.managedLogic")
+        : null
+      : enableManaged
+        ? requireValidatorHash(index, "managed_logic.managed_logic")
+        : null;
   const epochLogic =
     opts.epochLogic != null
       ? assertHex28(opts.epochLogic, "moduleSetFromBlueprint.epochLogic")

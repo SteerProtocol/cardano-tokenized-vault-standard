@@ -27,6 +27,8 @@ import { runCvsE2eScenario } from "./live-e2e.ts";
 import {
   Cip113ProtocolRecordSchema,
   DeploymentNetworkSchema,
+  GLOBAL_REF_SCRIPT_SPECS,
+  GLOBAL_WITHDRAW_ZERO_KEYS,
   Hash28Schema,
   UnderlyingAssetRecordSchema,
   canonicalJsonStringify,
@@ -145,8 +147,8 @@ function printUsage(write: (s: string) => void): void {
       "",
       "Commands:",
       "  plan              Read-only dry-run: script sizes, Conway min-UTxO ADA, cert deposits, pending actions",
-      "  publish-refs      Phase 1: publish all 10 global unparameterized Plutus V3 reference scripts",
-      "  register-scripts  Phase 2: register all 7 global withdraw-zero stake script credentials",
+      `  publish-refs      Phase 1: publish all ${GLOBAL_REF_SCRIPT_SPECS.length} global unparameterized Plutus V3 reference scripts`,
+      `  register-scripts  Phase 2: register all ${GLOBAL_WITHDRAW_ZERO_KEYS.length} global withdraw-zero stake script credentials`,
       "  init-factory      Phase 3: bootstrap curated Factory Registry (factory_mint + registry_guard)",
       "  deploy-vault      Phase 4: deploy a CIP-68 or CIP-113 vault (standalone or factory-registered)",
       "  verify            Verify manifest hashes against plutus.json (and live UTxOs with --on-chain)",
@@ -311,7 +313,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       } else {
         stdout(`CVS-WIRE-3 Deployment Plan (${summary.network}, networkId=${summary.networkId})`);
         stdout(`Blueprint SHA-256: ${summary.blueprintHash}`);
-        stdout(`Pending global ref scripts: ${summary.pendingRefScriptCount}/10`);
+        stdout(`Pending global ref scripts: ${summary.pendingRefScriptCount}/${GLOBAL_REF_SCRIPT_SPECS.length}`);
         for (const s of summary.refScripts) {
           const status = s.alreadyPublished ? "PUBLISHED" : "PENDING";
           stdout(
@@ -322,7 +324,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           `Total pending ref-script min-UTxO: ${formatAda(summary.totalPendingRefScriptMinLovelace)}`,
         );
         stdout(
-          `Pending withdraw-zero cert registrations: ${summary.pendingWithdrawScripts.length}/7 (${formatAda(summary.totalCertDepositLovelace)})`,
+          `Pending withdraw-zero cert registrations: ${summary.pendingWithdrawScripts.length}/${GLOBAL_WITHDRAW_ZERO_KEYS.length} (${formatAda(summary.totalCertDepositLovelace)})`,
         );
         stdout(`Factory deployed: ${summary.factoryDeployed ? "yes" : "no"}`);
         stdout(
@@ -419,7 +421,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           `  Txs=${report.totals.txCount} mem=${report.totals.totalMem} steps=${report.totals.totalSteps}`,
         );
         stdout(
-          `  Manifest refs=${report.manifest.globalRefScriptCount}/10 withdraw=${report.manifest.registeredWithdrawScriptCount}/7 vaults=${report.manifest.vaultIds.length}`,
+          `  Manifest refs=${report.manifest.globalRefScriptCount}/${GLOBAL_REF_SCRIPT_SPECS.length} withdraw=${report.manifest.registeredWithdrawScriptCount}/${GLOBAL_WITHDRAW_ZERO_KEYS.length} vaults=${report.manifest.vaultIds.length}`,
         );
         stdout(
           `  Resume=${report.idempotentResumeVerified} Blueprint=${report.manifestBlueprintVerified} OnChain=${report.manifestOnChainVerified} Reorg=${report.reorgVerified}`,

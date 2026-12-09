@@ -196,10 +196,10 @@ function makeSampleConfig(mods: ReturnType<typeof moduleSetFromBlueprint>): Conf
 }
 
 describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint", () => {
-  it("loads greenfield/contracts/plutus.json with all 13 validators strictly verified & < 15,500 B", () => {
+  it("loads greenfield/contracts/plutus.json with all 16 validators strictly verified & < 15,500 B", () => {
     const bp = loadCvsBlueprint(readFileSync(blueprintPath, "utf8"));
     assert.equal(bp.plutusVersion, "v3");
-    assert.equal(bp.validators.size, 13);
+    assert.equal(bp.validators.size, 16);
     assertBlueprintUnderCardanoLimit(bp, 15_500);
     // Exact boundary (=== maxSizeBytes) must pass; maxSizeBytes - 1 must throw!
     assertBlueprintUnderCardanoLimit(bp, bp.maxSizeBytes);

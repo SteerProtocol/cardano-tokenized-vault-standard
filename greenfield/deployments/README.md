@@ -38,7 +38,7 @@ MANIFEST_PATH=deployments/preview.manifest.json
 ```
 
 > **Funding Checklist (Preview / Preprod):**
-> Run `cvs-deploy plan` first to compute exact Conway `coinsPerUtxoByte` reference-script min-ADA (~394 tADA across all 10 global scripts), 7 × 2 ADA = 14 ADA stake-script registration deposits, factory/vault storage deposits, and tx fees. Fund the deployer address with **≥ 450–500 tADA** across at least 3 clean pure-ADA UTxOs (keeping one ≥ 5 tADA pure-ADA UTxO free for Plutus V3 collateral).
+> Run `cvs-deploy plan` first to compute exact Conway `coinsPerUtxoByte` reference-script min-ADA (~506 tADA across all 12 global scripts, including `managed_logic` and `cvs_vault_pricer`), 9 × 2 ADA = 18 ADA stake-script registration deposits, factory/vault storage deposits, and tx fees. Fund the deployer address with **≥ 560–600 tADA** across at least 3 clean pure-ADA UTxOs (keeping one ≥ 5 tADA pure-ADA UTxO free for Plutus V3 collateral).
 
 ---
 
@@ -50,12 +50,13 @@ Run from `greenfield/`:
 # Phase 0 — Read-only dry-run (works completely offline without keys!)
 node packages/deploy/src/cli.ts plan --network preview
 
-# Phase 1 — Publish all 10 global unparameterized Plutus V3 reference scripts
+# Phase 1 — Publish all 12 global unparameterized Plutus V3 reference scripts
+# (including managed_logic and cvs_vault_pricer)
 # Checkpoints manifest after every script; re-running skips already-live scripts.
 node packages/deploy/src/cli.ts publish-refs --network preview
 
-# Phase 2 — Register all 7 global withdraw-zero stake credentials
-# (configGuard, requestGuard, claimScript, syncLogic, batchLogic, adminLogic, lifecycleLogic)
+# Phase 2 — Register all 9 global withdraw-zero stake credentials
+# (configGuard, requestGuard, claimScript, syncLogic, batchLogic, adminLogic, lifecycleLogic, managedLogic, cvsVaultPricer)
 node packages/deploy/src/cli.ts register-scripts --network preview
 
 # Phase 3 — Bootstrap curated Factory Registry (factory_mint + registry_guard)

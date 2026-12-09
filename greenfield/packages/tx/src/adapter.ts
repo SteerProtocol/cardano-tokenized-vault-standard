@@ -110,6 +110,7 @@ export interface GlobalReferenceScripts {
   readonly batchLogic?: OutputReference;
   readonly managedLogic?: OutputReference;
   readonly epochLogic?: OutputReference;
+  readonly cvsVaultPricer?: OutputReference;
   readonly registryGuard?: OutputReference;
   readonly cip113Global?: OutputReference;
   readonly cip113Base?: OutputReference;

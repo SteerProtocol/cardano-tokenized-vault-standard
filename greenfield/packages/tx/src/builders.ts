@@ -55,6 +55,7 @@ import {
   type Cip113ProtocolRef,
   type ConfigDatum,
   type DeliveryMode,
+  type EpochState,
   type FeeClaimMode,
   type FeeState,
   type GovernanceConfig,
@@ -63,6 +64,7 @@ import {
   type HexString,
   type ManagedState,
   type ModuleSet,
+  type NavBasis,
   type OutputReference,
   type PauseState,
   type PendingConfigUpdate,
@@ -163,7 +165,7 @@ import { validModuleSet, validRoleAuth, validatePresetConfig } from "./presets.t
 const MIN_BRANCH_B_CLAIM_ADA = 1_600_000n;
 const MIN_BRANCH_B_ESCROW_ADA = 1_800_000n;
 
-function emptyPlanBase(intent: string): TxPlan {
+export function emptyPlanBase(intent: string): TxPlan {
   return {
     intent,
     inputs: [],
@@ -193,11 +195,11 @@ export function expectedStateAddress(cfg: ConfigDatum): Address {
   };
 }
 
-function outRefKey(ref: OutputReference): string {
+export function outRefKey(ref: OutputReference): string {
   return `${ref.transactionId.toLowerCase()}#${ref.outputIndex}`;
 }
 
-function collectRefInputs(refs: (OutputReference | undefined)[]): OutputReference[] {
+export function collectRefInputs(refs: (OutputReference | undefined)[]): OutputReference[] {
   const out: OutputReference[] = [];
   const seen = new Set<string>();
   for (const r of refs) {
@@ -211,7 +213,7 @@ function collectRefInputs(refs: (OutputReference | undefined)[]): OutputReferenc
   return out;
 }
 
-function addInputDedup(inputs: Utxo[], utxo: Utxo): void {
+export function addInputDedup(inputs: Utxo[], utxo: Utxo): void {
   const key = outRefKey(utxo.ref);
   if (!inputs.some((u) => outRefKey(u.ref) === key)) {
     inputs.push(utxo);
@@ -224,7 +226,7 @@ function plutusDataEqual(a: PlutusData | null, b: PlutusData | null): boolean {
   return encodePlutusDataHex(a) === encodePlutusDataHex(b);
 }
 
-function addSpendRedeemerDedup(
+export function addSpendRedeemerDedup(
   spendRedeemers: SpendRedeemerEntry[],
   entry: SpendRedeemerEntry,
 ): void {
@@ -239,7 +241,7 @@ function addSpendRedeemerDedup(
   }
 }
 
-function addWithdrawalDedup(
+export function addWithdrawalDedup(
   withdrawals: PlannedWithdrawal[],
   entry: PlannedWithdrawal,
 ): void {
@@ -404,7 +406,7 @@ function subtractBeaconFromValue(
   return { lovelace: v.lovelace, assets: next };
 }
 
-function snapTxValidity(
+export function snapTxValidity(
   txLower: bigint | null,
   txUpper: bigint | null,
   slotConfig?: SlotConfig,
@@ -606,11 +608,13 @@ export interface ResolvedPortfolioNav {
   readonly grossAssets: bigint;
   readonly totalLiabilities: bigint;
   readonly netEquity: bigint;
+  readonly basis: NavBasis;
 }
 
 /**
- * Validate and resolve a Mode 1 (`OnChainSnapshot`) or Mode 2 (`StrategyNonceExternal`)
- * `PortfolioNAV` claim from `ValuationTxInput` (mirrors `lib/cvs/valuation.ak::resolve_portfolio_nav` 1-to-1)
+ * Validate and resolve a Mode 1 (`OnChainSnapshot`), Mode 2 (`StrategyNonceExternal`), or
+ * (when `allowEpochAttested: true`) Mode 3 (`EpochAttested`) `PortfolioNAV` claim from
+ * `ValuationTxInput` (mirrors `lib/cvs/valuation.ak::resolve_portfolio_nav` 1-to-1)
  * and wire `Withdraw(Script(valuationValidator)) = 0` + reference inputs.
  */
 export function resolvePortfolioNavFromValuation(params: {
@@ -626,6 +630,8 @@ export function resolvePortfolioNavFromValuation(params: {
   readonly txUpper: bigint;
   readonly withdrawals: PlannedWithdrawal[];
   readonly refInputs: (OutputReference | undefined)[];
+  readonly epoch?: EpochState | null;
+  readonly allowEpochAttested?: boolean;
 }): ResolvedPortfolioNav {
   const { valuation, txLower, txUpper } = params;
   const env = valuation.envelope;
@@ -691,8 +697,37 @@ export function resolvePortfolioNavFromValuation(params: {
       }
       eTotal = params.idleAssets + claim.netEquity;
       break;
-    case "EpochAttested":
-      throw new Error("Mode 3 EpochAttested NAV is reserved for LockEpochReady");
+    case "EpochAttested": {
+      if (!params.allowEpochAttested) {
+        throw new Error("Mode 3 EpochAttested NAV is reserved for LockEpochReady");
+      }
+      const ep = params.epoch ?? null;
+      if (ep === null || (ep.phase !== "EpochSealed" && ep.phase !== "EpochRealizing")) {
+        throw new Error(
+          "Mode 3 EpochAttested NAV requires state.epoch phase in {EpochSealed, EpochRealizing}",
+        );
+      }
+      if (ep.sealedSequence === null) {
+        throw new Error("Mode 3 EpochAttested NAV requires epoch.sealedSequence != null");
+      }
+      if (claim.basis.epochId !== ep.epochId) {
+        throw new Error(
+          `EpochAttested epochId mismatch: expected ${ep.epochId}, got ${claim.basis.epochId}`,
+        );
+      }
+      if (claim.basis.sealedSeq !== ep.sealedSequence) {
+        throw new Error(
+          `EpochAttested sealedSeq mismatch: expected ${ep.sealedSequence}, got ${claim.basis.sealedSeq}`,
+        );
+      }
+      if (claim.basis.strategyNonce !== params.strategyNonce) {
+        throw new Error(
+          `EpochAttested strategyNonce mismatch: expected ${params.strategyNonce}, got ${claim.basis.strategyNonce}`,
+        );
+      }
+      eTotal = params.idleAssets + claim.netEquity;
+      break;
+    }
   }
 
   addWithdrawalDedup(params.withdrawals, {
@@ -710,6 +745,7 @@ export function resolvePortfolioNavFromValuation(params: {
     grossAssets: claim.grossAssets,
     totalLiabilities: claim.totalLiabilities,
     netEquity: claim.netEquity,
+    basis: claim.basis,
   };
 }
 
@@ -895,7 +931,7 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
   }
 }
 
-function collectPlbBases(spec: {
+export function collectPlbBases(spec: {
   readonly underlyingCip113?: Cip113ProtocolRef | null;
   readonly shareProfile?: ShareTokenProfile | null;
   readonly cip113?: Cip113TxContext;
@@ -939,7 +975,7 @@ function appendCip113ContextsForProtocol(
   }
 }
 
-function assertStateConfigAndSequence(
+export function assertStateConfigAndSequence(
   config: ConfigDatum,
   state: StateDatum,
   label: string,
@@ -954,7 +990,7 @@ function assertStateConfigAndSequence(
   }
 }
 
-function wireCompanionCustodyDelta(params: {
+export function wireCompanionCustodyDelta(params: {
   readonly underlyingCip113: Cip113ProtocolRef | null;
   readonly underlying: Asset;
   readonly vaultId: Hash28;
@@ -1005,7 +1041,7 @@ function wireCompanionCustodyDelta(params: {
   });
 }
 
-function wireShareSupplyDelta(params: {
+export function wireShareSupplyDelta(params: {
   readonly vaultId: Hash28;
   readonly shareProfile: ShareTokenProfile;
   readonly stateInputRef: OutputReference;
