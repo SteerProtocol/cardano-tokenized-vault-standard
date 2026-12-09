@@ -11,22 +11,22 @@ Every transaction built by `CvsDeployer` unconditionally runs:
 
 ## 1. Environment Variables & `.env` Support
 
-`cvs-deploy` loads `.env` automatically using Node 24's built-in `process.loadEnvFile()` (or specify `--env-file /path/to/.env`):
+`cvs-deploy` loads `.env` automatically using Node 24's built-in `node:util` `parseEnv()` into a scoped config (never mutating global `process.env`; override with `--env-file /path/to/.env`):
 
 ```bash
 # Network: preview | preprod | mainnet | custom
 CVS_NETWORK=preview
 
-# Provider Option A: Blockfrost (recommended for quick Preview/Preprod deploys)
-BLOCKFROST_PROJECT_ID=previewXXXXXXXXXXXXXXXXXXXX
-# Optional custom Blockfrost-compatible URL (e.g. Yaci DevKit or self-hosted Ryo/Dolos)
-# BLOCKFROST_URL=http://localhost:8080/api/v1
-
-# Provider Option B: Kupmios (Kupo + Ogmios v6 — recommended for live ChainSync & ExUnits eval)
+# Provider Option A (Recommended): Kupmios (Kupo + Ogmios v6 — Demeter.run, self-hosted, or Yaci DevKit)
 OGMIOS_URL=ws://127.0.0.1:1337
 KUPO_URL=http://127.0.0.1:1442
 
-# Deployer Wallet (set ONE of the following)
+# Provider Option B: Self-hosted / local Blockfrost-compatible emulators ONLY (Dolos, Yaci Store, Ryo)
+# (Hosted Blockfrost is defunct; use Option A Kupmios or a local Blockfrost-compatible emulator)
+# BLOCKFROST_URL=http://localhost:8080/api/v1
+# BLOCKFROST_PROJECT_ID=local-emulator
+
+# Deployer Wallet (set ONE of the following — keep in gitignored greenfield/.env!)
 DEPLOYER_SEED_PHRASE="word1 word2 ... word24"
 # DEPLOYER_PRIVATE_KEY_HEX=<64-hex-char Ed25519 normal signing key>
 
