@@ -163,6 +163,31 @@ jobs:
             if (sizes.size === 0 || failed) process.exit(1);
           '
 
+      - name: SundaeSwap V4 adapter Aiken check, silent-trace build, blueprint freshness, and size gate (< 16,000 B)
+        run: |
+          aiken check greenfield/adapters/sundaeswap-v4/contracts
+          aiken build --trace-level silent greenfield/adapters/sundaeswap-v4/contracts
+          git diff --exit-code greenfield/adapters/sundaeswap-v4/contracts/plutus.json
+          node -e '
+            const fs = require("node:fs");
+            const bp = JSON.parse(fs.readFileSync("greenfield/adapters/sundaeswap-v4/contracts/plutus.json", "utf8"));
+            const MAX_BYTES = 16000;
+            const sizes = new Map();
+            for (const v of bp.validators) {
+              const name = v.title.split(".").slice(0, 2).join(".");
+              const bytes = v.compiledCode.length / 2;
+              sizes.set(name, Math.max(sizes.get(name) ?? 0, bytes));
+            }
+            let failed = false;
+            for (const [name, bytes] of [...sizes.entries()].sort((a, b) => b[1] - a[1])) {
+              const ok = bytes < MAX_BYTES;
+              console.log(`${ok ? "OK  " : "FAIL"} ${String(bytes).padStart(6)} B  ${name}`);
+              if (!ok) failed = true;
+            }
+            console.log(`Checked ${sizes.size} adapter validators (${bp.validators.length} handlers) against < ${MAX_BYTES} B ceiling.`);
+            if (sizes.size === 0 || failed) process.exit(1);
+          '
+
       - name: Build core + adapter packages and typecheck adapters
         working-directory: greenfield
         run: |
