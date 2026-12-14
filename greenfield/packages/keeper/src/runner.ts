@@ -61,6 +61,8 @@ export interface KeeperRunnerOptions {
   readonly enableFeeCollector?: boolean;
   readonly nowMs?: () => bigint;
   readonly onEvent?: KeeperTelemetryHook;
+  /** Optional lifecycle hook invoked after each completed tick with its wall-clock duration in ms. */
+  readonly onTick?: (result: KeeperTickResult, durationMs: number) => void;
 }
 
 export class KeeperRunner {
@@ -85,12 +87,14 @@ export class KeeperRunner {
   private readonly enableFeeCollector: boolean;
   private readonly nowMs?: () => bigint;
   private readonly onEvent?: KeeperTelemetryHook;
+  private readonly onTick?: (result: KeeperTickResult, durationMs: number) => void;
 
   private readonly vaultCircuits = new Map<string, CircuitState>();
   private readonly claimsCircuit: CircuitState = { consecutiveFailures: 0, openUntilMs: null };
   private running = false;
   private loopGen = 0;
   private abortController: AbortController | null = null;
+  private sleepAbortController: AbortController | null = null;
   private inFlight: Promise<KeeperTickResult> | null = null;
   private timerId: ReturnType<typeof globalThis.setTimeout> | null = null;
 
@@ -135,6 +139,7 @@ export class KeeperRunner {
     this.enableFeeCollector = this.claimsOnly ? false : (opts.enableFeeCollector ?? false);
     this.nowMs = opts.nowMs;
     this.onEvent = opts.onEvent;
+    this.onTick = opts.onTick;
 
     this.navPublisher = new PullOracleNavPublisher({
       client: opts.client,
@@ -360,6 +365,11 @@ export class KeeperRunner {
   }
 
   private async executeTick(opts: { readonly signal?: AbortSignal }): Promise<KeeperTickResult> {
+    const wallStartMs = Date.now();
+    const finish = (result: KeeperTickResult): KeeperTickResult => {
+      this.onTick?.(result, Math.max(0, Date.now() - wallStartMs));
+      return result;
+    };
     const now = this.currentNowMs();
 
     // Determine active vaults for this tick (per-vault circuit isolation + half-open probes)
@@ -390,7 +400,7 @@ export class KeeperRunner {
       (this.vaults.length === 0 && claimsOpenAtStart) ||
       (this.isClaimsOnlyMode() && claimsOpenAtStart)
     ) {
-      return {
+      return finish({
         timestampMs: now,
         circuitBreakerOpen: true,
         navPublished: 0,
@@ -403,7 +413,7 @@ export class KeeperRunner {
         recoveries: [],
         feeCollections: [],
         consecutiveFailures: this.getConsecutiveFailures(),
-      };
+      });
     }
 
     const navPublications: VaultKeeperActionResult[] = [];
@@ -679,7 +689,7 @@ export class KeeperRunner {
     // Do not penalize circuit state if this tick was intentionally aborted via stop()/signal.
     const endNow = this.currentNowMs();
     if (opts.signal?.aborted) {
-      return {
+      return finish({
         timestampMs: endNow,
         circuitBreakerOpen: this.isCircuitOpen(endNow),
         navPublished,
@@ -692,7 +702,7 @@ export class KeeperRunner {
         recoveries,
         feeCollections,
         consecutiveFailures: this.getConsecutiveFailures(),
-      };
+      });
     }
     let emittedVaultCircuitOpen = false;
     const claimsOnlyMode = this.isClaimsOnlyMode();
@@ -742,7 +752,7 @@ export class KeeperRunner {
       }
     }
 
-    return {
+    return finish({
       timestampMs: endNow,
       circuitBreakerOpen: this.isCircuitOpen(endNow),
       navPublished,
@@ -755,7 +765,7 @@ export class KeeperRunner {
       recoveries,
       feeCollections,
       consecutiveFailures: this.getConsecutiveFailures(),
-    };
+    });
   }
 
   /** Start non-overlapping background polling with exponential backoff and circuit breaker. */
@@ -769,8 +779,21 @@ export class KeeperRunner {
 
     const scheduleNext = (delayMs: number): void => {
       if (!this.running || gen !== this.loopGen) return;
+      const sleepCtrl = new AbortController();
+      this.sleepAbortController = sleepCtrl;
+      const onSleepAbort = () => {
+        if (this.timerId !== null) {
+          globalThis.clearTimeout(this.timerId);
+          this.timerId = null;
+        }
+      };
+      sleepCtrl.signal.addEventListener("abort", onSleepAbort, { once: true });
       this.timerId = globalThis.setTimeout(() => {
         this.timerId = null;
+        if (this.sleepAbortController === sleepCtrl) {
+          this.sleepAbortController = null;
+        }
+        sleepCtrl.signal.removeEventListener("abort", onSleepAbort);
         if (!this.running || gen !== this.loopGen) return;
         void this.runOnce({ signal: controller.signal })
           .catch((err) => {
@@ -796,12 +819,45 @@ export class KeeperRunner {
   stop(): void {
     this.running = false;
     this.loopGen += 1;
+    if (this.sleepAbortController !== null) {
+      this.sleepAbortController.abort();
+      this.sleepAbortController = null;
+    }
     if (this.timerId !== null) {
       globalThis.clearTimeout(this.timerId);
       this.timerId = null;
     }
     if (this.abortController !== null) {
       this.abortController.abort();
+      this.abortController = null;
+    }
+  }
+
+  /**
+   * Gracefully stop the background polling loop: prevent new ticks, cancel any pending sleep timer,
+   * and wait for any currently executing in-flight tick to finish before resolving.
+   * Idempotent if called multiple times or when idle.
+   */
+  async stopAndDrain(): Promise<void> {
+    this.running = false;
+    this.loopGen += 1;
+    if (this.sleepAbortController !== null) {
+      this.sleepAbortController.abort();
+      this.sleepAbortController = null;
+    }
+    if (this.timerId !== null) {
+      globalThis.clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+    const pending = this.inFlight;
+    if (pending !== null) {
+      try {
+        await pending;
+      } catch {
+        // Error already surfaced to caller / telemetry hook; drain completes cleanly.
+      }
+    }
+    if (!this.running) {
       this.abortController = null;
     }
   }

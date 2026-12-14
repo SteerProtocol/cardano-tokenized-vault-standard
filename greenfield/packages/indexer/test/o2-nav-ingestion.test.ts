@@ -91,12 +91,12 @@ const aliceAddr: Address = {
   stakeCredential: null,
 };
 
-function makeManagedAndDirectFixture(): {
+async function makeManagedAndDirectFixture(): Promise<{
   readonly db: CvsIndexerDb;
   readonly ingestor: CvsBlockIngestor;
   readonly slot0: number;
   readonly t0Ms: bigint;
-} {
+}> {
   const db = new CvsIndexerDb(":memory:");
   const ingestor = new CvsBlockIngestor({
     db,
@@ -209,7 +209,7 @@ function makeManagedAndDirectFixture(): {
     managed: null,
   };
 
-  ingestor.applyBlock({
+  await ingestor.applyBlock({
     slot: slot0,
     blockHash: "b0".repeat(32),
     height: 1,
@@ -339,7 +339,7 @@ function buildMode2Request(
 
 describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe External-UTxO Invalidation", () => {
   it("fails closed when internalAuth is unconfigured, enforces Bearer & HMAC-SHA256 + clock skew, and supports CvsClient.publishNavSnapshot", async () => {
-    const { db, ingestor, slot0, t0Ms } = makeManagedAndDirectFixture();
+    const { db, ingestor, slot0, t0Ms } = await makeManagedAndDirectFixture();
     try {
       const payload = buildMode2Request(slot0, t0Ms);
 
@@ -475,12 +475,12 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
       assert.equal(pubDefault.id, pub1.id);
       assert.equal(pubDefault.deduplicated, true);
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
   it("enforces mandatory ValuationEnvelope CBOR parity, vault checks, TTL ceiling, and Ed25519 committee verification", async () => {
-    const { db, ingestor, slot0, t0Ms } = makeManagedAndDirectFixture();
+    const { db, ingestor, slot0, t0Ms } = await makeManagedAndDirectFixture();
     try {
       const s0 = makeEd25519Signer();
       const s1 = makeEd25519Signer();
@@ -641,12 +641,12 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
       assert.equal(rNoCommittee.status, 400);
       assert.equal((rNoCommittee.body as { error: string }).error, "INVALID_ENVELOPE_SIGNATURE");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
   it("invalidates dependent NAV snapshots on external UTxO spend (without falling back to older snapshots) and restores + re-arms cleanly on rollback", async () => {
-    const { db, ingestor, slot0, t0Ms } = makeManagedAndDirectFixture();
+    const { db, ingestor, slot0, t0Ms } = await makeManagedAndDirectFixture();
     try {
       const router = createIndexerRouter(ingestor, {
         internalAuth: { bearerTokens: ["inval-token"] },
@@ -696,7 +696,7 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
 
       // Block slot0 + 5 spends `extPoolUtxo` in an unrelated external DeFi transaction!
       const spendSlot = slot0 + 5;
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: spendSlot,
         blockHash: "b5".repeat(32),
         height: 2,
@@ -743,7 +743,7 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
       assert.ok(ingestor.getActiveNavDepUtxos().has(otherExtUtxo));
 
       // Chain reorg: roll back to `slot0`!
-      const rb = ingestor.rollbackToSlot(slot0);
+      const rb = await ingestor.rollbackToSlot(slot0);
       assert.equal(rb.prunedNavSnapshots, 1);
 
       // Orphan dep for pruned post-fork snapshot is deleted from SQLite & cache
@@ -766,7 +766,7 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
 
       // Re-armed dep UTxO triggers invalidation again on the new fork!
       const forkSpendSlot = slot0 + 7;
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: forkSpendSlot,
         blockHash: "b7".repeat(32),
         height: 2,
@@ -786,11 +786,11 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
       assert.equal(forkRead.nav?.staleness.invalidatedAtSlot, forkSpendSlot);
       assert.equal(forkRead.maxLimits?.maxDeposit, "0");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("idempotently upgrades a pre-O2 SQLite database lacking nav_snapshots.invalidated_slot and nav_snapshot_deps", () => {
+  it("idempotently upgrades a pre-O2 SQLite database lacking nav_snapshots.invalidated_slot and nav_snapshot_deps", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cvs-o2-migrate-"));
     const dbFile = join(dir, "legacy.sqlite");
     try {
@@ -831,19 +831,19 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
           .get() as { name?: string } | undefined;
         assert.equal(depTable?.name, "nav_snapshot_deps");
       } finally {
-        upgraded.close();
+        await upgraded.close();
       }
 
       // Opening a second time remains idempotent
       const reopened = new CvsIndexerDb(dbFile);
-      reopened.close();
+      await reopened.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
   it("enforces Round-1 O2 remediation invariants (H1, H2, H3, H4, H5, M1, M2, M4, L3)", async () => {
-    const { db, ingestor, slot0, t0Ms } = makeManagedAndDirectFixture();
+    const { db, ingestor, slot0, t0Ms } = await makeManagedAndDirectFixture();
     try {
       const fixedNowSec = 1_765_000_000;
       const router = createIndexerRouter(ingestor, {
@@ -1190,7 +1190,7 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
         },
         epoch: null,
       };
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot1,
         blockHash: "b1".repeat(32),
         height: 2,
@@ -1287,7 +1287,7 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
 
       // Block slot1 + 5 spends racedExtUtxo -> invalidates snapBeforeId AND records spent_nav_dep_utxos
       const spendSlot = slot1 + 5;
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: spendSlot,
         blockHash: "b6".repeat(32),
         height: 3,
@@ -1342,7 +1342,7 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
       assert.equal(ingestor.getActiveNavDepUtxos().has(`${"fa".repeat(32)}#1`), false);
 
       // Reorg back to slot1: prunes the clamped racing snapshot, deletes spent_nav_dep_utxos, and restores snapBeforeId!
-      const rb = ingestor.rollbackToSlot(slot1);
+      const rb = await ingestor.rollbackToSlot(slot1);
       assert.ok(rb.prunedNavSnapshots >= 1);
       const spentAfterRb = db.sqlite
         .prepare("SELECT spent_slot FROM spent_nav_dep_utxos WHERE utxo_ref = ?")
@@ -1354,7 +1354,7 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
       assert.equal(snapRowAfterRb.invalidated_slot, null);
       assert.ok(ingestor.getActiveNavDepUtxos().has(racedExtUtxo));
     } finally {
-      db.close();
+      await db.close();
     }
   });
 });

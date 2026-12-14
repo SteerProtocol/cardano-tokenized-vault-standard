@@ -161,16 +161,16 @@ async function generateCommitteeMember(): Promise<{ pubHex: string; pkcs8Der: Ui
   return { pubHex: bytesToHex(pubRaw), pkcs8Der, cryptoKey: kp.privateKey };
 }
 
-function seedManagedVaultInIndexer(
+async function seedManagedVaultInIndexer(
   ingestor: CvsBlockIngestor,
   config: ConfigDatum,
   state: StateDatum,
   slot: number,
   txId: string,
-): void {
+): Promise<void> {
   const cfgAddr = { paymentCredential: { type: "Script" as const, hash: config.modules.configGuard }, stakeCredential: null };
   const stAddr = expectedStateAddress(config);
-  ingestor.applyBlock({
+  await ingestor.applyBlock({
     slot,
     blockHash: "b1".repeat(32),
     height: 1,
@@ -347,7 +347,7 @@ describe("@cvs/keeper K3: PullOracleNavPublisher, FeeCollectorWorker & KeeperRun
         trackedVaults: [H_VID],
         trackAllVaults: true,
       });
-      seedManagedVaultInIndexer(ingestor, cfg, st, BASE_SLOT, "a1".repeat(32));
+      await seedManagedVaultInIndexer(ingestor, cfg, st, BASE_SLOT, "a1".repeat(32));
 
       const router = createIndexerRouter(ingestor, {
         serverVersion: "0.1.0-k3-e2e",
@@ -420,7 +420,7 @@ describe("@cvs/keeper K3: PullOracleNavPublisher, FeeCollectorWorker & KeeperRun
       assert.equal(p3.deduplicated, false);
 
       // 4. External-UTxO invalidation on chain -> invalidatedAtSlot != null -> immediate republish!
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: BASE_SLOT + 160,
         blockHash: "b2".repeat(32),
         height: 2,
@@ -454,7 +454,7 @@ describe("@cvs/keeper K3: PullOracleNavPublisher, FeeCollectorWorker & KeeperRun
       assert.ok(events.some((e) => e.type === "nav_published"));
       assert.ok(events.some((e) => e.type === "fee_collected" && e.mode === "ClaimFeeShares"));
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -495,7 +495,7 @@ describe("@cvs/keeper K3: PullOracleNavPublisher, FeeCollectorWorker & KeeperRun
         trackedVaults: [H_VID],
         trackAllVaults: true,
       });
-      seedManagedVaultInIndexer(ingestor, cfg, sealedState, BASE_SLOT, "a2".repeat(32));
+      await seedManagedVaultInIndexer(ingestor, cfg, sealedState, BASE_SLOT, "a2".repeat(32));
       const router = createIndexerRouter(ingestor, {
         internalAuth: { bearerTokens: ["mode3-token"] },
         navCommittees: { [H_VID]: { threshold: 1, committeePubKeys: [m0.pubHex] } },
@@ -556,7 +556,7 @@ describe("@cvs/keeper K3: PullOracleNavPublisher, FeeCollectorWorker & KeeperRun
       assert.equal(mode3Res.basisKey, "7:10:3");
       assert.equal(postCalls, 1);
     } finally {
-      db.close();
+      await db.close();
     }
   });
 

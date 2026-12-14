@@ -294,7 +294,7 @@ function makeStateDatum(vaultId: Hash28, overrides: Partial<StateDatum> = {}): S
 // ----------------------------------------------------------------------------
 
 describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAPI v1 Contract", () => {
-  it("creates all 16 normative relational tables and enforces strict scope filtering", () => {
+  it("creates all 16 normative relational tables and enforces strict scope filtering", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const tables = db.sqlite
@@ -311,7 +311,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
         db,
         trackedFactories: [FACTORY_POLICY],
       });
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_000,
         blockHash: h32("aa"),
         height: 100,
@@ -342,7 +342,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
         0,
       );
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -367,7 +367,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 
       // --- Block 100_000: Factory InitRegistry ---
       const txRegInit = h32("10");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_000,
         blockHash: h32("b0"),
         height: 1000,
@@ -391,7 +391,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 
       // --- Block 100_001: Factory UpdateTemplates ---
       const txRegUpdate = h32("11");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_001,
         blockHash: h32("b1"),
         height: 1001,
@@ -427,7 +427,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       const refNftHex = `${CIP67_REF_PREFIX_HEX}${SHARE_LABEL_113}`;
       const shareNftHex = `${CIP67_FT_PREFIX_HEX}${SHARE_LABEL_113}`;
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_002,
         blockHash: h32("b2"),
         height: 1002,
@@ -511,7 +511,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
         economicSupply: 9_950_248n,
       });
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_003,
         blockHash: h32("b3"),
         height: 1003,
@@ -602,7 +602,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
         pdInt(999n),
       ]);
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_004,
         blockHash: h32("b4"),
         height: 1004,
@@ -677,7 +677,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
         economicBody: { ...reqValid.economicBody, offered: 2_500_000n, minimumOutput: 2_000_000n },
       };
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_005,
         blockHash: h32("b5"),
         height: 1005,
@@ -766,7 +766,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 
       // --- Block 100_006: DeliverClaims (Claim delivered, Bob receives shares!) ---
       const txDeliver = h32("16");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_006,
         blockHash: h32("b6"),
         height: 1006,
@@ -817,7 +817,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
           executableAfter: 1_800_000_000_000n,
         },
       });
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_007,
         blockHash: h32("b7"),
         height: 1007,
@@ -852,7 +852,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 
       // --- Block 100_008: CancelUpdate (in-place UPDATE clearing pending_update_json!) ---
       const txCancelUpd = h32("18");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_008,
         blockHash: h32("b8"),
         height: 1008,
@@ -886,7 +886,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       );
 
       // Ingest an off-chain nav_snapshot at slot 100_008 (MUST be pruned on rollback to 100_005!)
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_CIP113,
         basisKind: "strategy_nonce_external",
         basisKey: "0",
@@ -900,7 +900,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 
       // --- Block 100_009: FinalizeClose (spends CONFIG + STATE with no continuing outputs!) ---
       const txClose = h32("19");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_009,
         blockHash: h32("b9"),
         height: 1009,
@@ -939,7 +939,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       // --- DEEP ROLLBACK REORG back to slot 100_005! ---
       // Must revert FinalizeClose (100_009), CancelUpdate (100_008), off-chain nav_snapshot (100_008),
       // ProposeUpdate (100_007), AND DeliverClaims (100_006)!
-      const rb = ingestor.rollbackToSlot(100_005);
+      const rb = await ingestor.rollbackToSlot(100_005);
       assert.ok(rb.replayedEntries > 0);
       assert.equal(rb.prunedNavSnapshots, 1);
       assert.equal(rb.deletedCursors, 4);
@@ -1003,7 +1003,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 
       // Verify CancelRequest & ExpiryRefund transitions + rollback
       const txRecover = h32("1a");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 100_006,
         blockHash: h32("bb"),
         height: 1006,
@@ -1040,7 +1040,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       assert.equal(expiredList.items.length, 1);
       assert.equal(expiredList.items[0]!.requestRef, `${txSettle}#3`);
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -1150,7 +1150,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       });
 
       const txSeed = h32("30");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("c0"),
         height: 2000,
@@ -1264,7 +1264,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 
       // Ingest Mode 2 pull_oracle raw external-only claim for VAULT_MANAGED (nonce=7):
       // External deployed gross=8_800_000_000, liabilities=0, external net=8_800_000_000
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "strategy_nonce_external",
         basisKey: "7",
@@ -1353,7 +1353,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
         idleAssets: 1_500_000_000n,
         economicSupply: 10_197_000_000n,
       });
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 1,
         blockHash: h32("c1"),
         height: 2001,
@@ -1471,11 +1471,11 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
         (err: unknown) => err instanceof CvsHttpError && err.status === 404,
       );
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("supports ExecuteUpdate historical guard retention, exponential intersection locators, checkpoint pruning, and Ogmios ChainSync rollForward/rollBackward", () => {
+  it("supports ExecuteUpdate historical guard retention, exponential intersection locators, checkpoint pruning, and Ogmios ChainSync rollForward/rollBackward", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -1497,11 +1497,11 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       const stV2 = makeStateDatum(VAULT_DIRECT, { configVersion: 2n, sequence: 1n });
 
       // Feed blocks via Ogmios JSON-RPC RollForward
-      const fiReq = ogmios.buildFindIntersectionRequest(1);
+      const fiReq = await ogmios.buildFindIntersectionRequest(1);
       assert.equal(fiReq.method, "findIntersection");
 
       const tx1 = h32("a1");
-      const out1 = ogmios.handleJsonRpcResponse({
+      const out1 = await ogmios.handleJsonRpcResponse({
         jsonrpc: "2.0",
         id: 2,
         result: {
@@ -1540,7 +1540,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 
       // ExecuteUpdate rotating stateGuard & requestGuard (MODULES_V1 -> MODULES_V2)
       const tx2 = h32("a2");
-      ogmios.handleJsonRpcResponse({
+      await ogmios.handleJsonRpcResponse({
         jsonrpc: "2.0",
         id: 3,
         result: {
@@ -1587,7 +1587,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       assert.ok(guards.requestGuards.has(MODULES_V2.requestGuard));
 
       // Ogmios RollBackward to slot 300_000 reverts ExecuteUpdate AND rebuilds historicalGuards!
-      const back = ogmios.handleJsonRpcResponse({
+      const back = await ogmios.handleJsonRpcResponse({
         jsonrpc: "2.0",
         id: 4,
         result: {
@@ -1609,18 +1609,18 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
           height: 1 + i,
           transactions: [],
         };
-        ingestor.applyBlock(blk);
+        await ingestor.applyBlock(blk);
       }
-      const locators = db.getExponentialIntersectionLocators(10);
+      const locators = await db.getExponentialIntersectionLocators(10);
       assert.ok(locators.length >= 5);
       assert.equal(locators[0]!.slot, 300_020);
 
-      const pruned = db.pruneFinalizedCheckpoints(10);
+      const pruned = await db.pruneFinalizedCheckpoints(10);
       assert.equal(pruned.checkpointSlot, 300_010);
       assert.ok(pruned.prunedLogEntries > 0);
-      assert.equal(db.getFinalizedCheckpointSlot(), 300_010);
+      assert.equal(await db.getFinalizedCheckpointSlot(), 300_010);
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -1670,7 +1670,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 
       const shareAssetKey = `${VAULT_DIRECT}.${CIP67_FT_PREFIX_HEX}${SHARE_LABEL_DIRECT}`;
       const txInit = h32("50");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("e0"),
         height: 4000,
@@ -1745,7 +1745,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
         paymentCredential: { type: "VerificationKey", hash: BOB_VKH },
         stakeCredential: null,
       };
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 1,
         blockHash: h32("e1"),
         height: 4001,
@@ -1779,7 +1779,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       assert.equal(bobAfter.ownership?.balance, "40000000");
 
       // Rollback transfer -> Alice restored to 100M, Bob restored to 0!
-      ingestor.rollbackToSlot(slot0);
+      await ingestor.rollbackToSlot(slot0);
       const aliceRestored = await client.readVault(VAULT_DIRECT, {
         include: ["ownership"],
         owner: `vk:${ALICE_VKH}`,
@@ -1791,7 +1791,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
       });
       assert.equal(bobRestored.ownership?.balance, "0");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 });
@@ -1836,7 +1836,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       };
 
       const txSeed = h32("c1");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 500_000,
         blockHash: h32("c0"),
         height: 5000,
@@ -1889,7 +1889,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         economicSupply: 999_000_000n,
       });
 
-      const ogmiosOutcome = ogmios.processNextBlockResult({
+      const ogmiosOutcome = await ogmios.processNextBlockResult({
         direction: "forward",
         tip: { slot: 500_001, id: h32("c3"), height: 5001 },
         block: {
@@ -2025,7 +2025,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         },
       });
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 500_002,
         blockHash: h32("c4"),
         height: 5002,
@@ -2066,17 +2066,17 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       );
 
       // Rollback cleanly reverts the CBOR collateral spend & return
-      ingestor.rollbackToSlot(500_001);
+      await ingestor.rollbackToSlot(500_001);
       const aliceRestored = db.sqlite
         .prepare("SELECT balance FROM share_holders WHERE vault_id = ? AND holder_credential = ?")
         .get(VAULT_DIRECT, `vk:${ALICE_VKH}`) as { balance: string };
       assert.equal(aliceRestored.balance, "30000000");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("C2: rejects forged ConfigDatum without exact 1 (FACTORY_POLICY, vaultId) beacon and prevents shareAssetIndex collision from overwriting victim vault", () => {
+  it("C2: rejects forged ConfigDatum without exact 1 (FACTORY_POLICY, vaultId) beacon and prevents shareAssetIndex collision from overwriting victim vault", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2093,7 +2093,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       const copycatCfg = makeConfigDatum(COPYCAT_VID, cip113Terms);
       const shareNftHex = `${CIP67_FT_PREFIX_HEX}${SHARE_LABEL_113}`;
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 510_000,
         blockHash: h32("d1"),
         height: 5100,
@@ -2166,7 +2166,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(ingestor.getTrackedVaults().includes(EVIL_VID), false);
 
       // Now mint/transfer shares of (SHARE_POLICY_113, shareNftHex) to Alice -> victim vault MUST NOT be overwritten!
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 510_001,
         blockHash: h32("d3"),
         height: 5101,
@@ -2197,11 +2197,11 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         .get(COPYCAT_VID, `vk:${ALICE_VKH}`) as { balance: string } | undefined;
       assert.equal(copycatBal?.balance, "12345678");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("C3: enforces fail-closed ValuationEnvelope authorization & denomination checks AND sorts Ogmios Bech32 withdrawals via compareLedgerRewardAccount", () => {
+  it("C3: enforces fail-closed ValuationEnvelope authorization & denomination checks AND sorts Ogmios Bech32 withdrawals via compareLedgerRewardAccount", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2241,7 +2241,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         },
       });
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("e0"),
         height: 5200,
@@ -2342,7 +2342,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       // Attack 1: scriptHash === undefined (fail-closed!)
       // Attack 2: cross-vault validator hash (OTHER_VALUATION_VALIDATOR trying to attest VAULT_MANAGED)
       // Attack 3: right validator hash, wrong denomination (USDC instead of Ada)
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 1,
         blockHash: h32("e2"),
         height: 5201,
@@ -2409,7 +2409,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       const translated = translateOgmiosBlock(ogmiosBlock);
       assert.equal(translated.transactions[0]?.redeemers?.[0]?.scriptHash, VALUATION_VALIDATOR);
 
-      ogmios.processNextBlockResult({
+      await ogmios.processNextBlockResult({
         direction: "forward",
         tip: { slot: slot0 + 2, id: h32("e4"), height: 5202 },
         block: ogmiosBlock,
@@ -2438,11 +2438,11 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         envelope_cbor: validEnvHex,
       });
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("C4: blocks permissionless spoofing of RequestDatum, ClaimDatum, PositionSlotDatum, and CIP-113 RequestEscrowDatum via historicalGuards", () => {
+  it("C4: blocks permissionless spoofing of RequestDatum, ClaimDatum, PositionSlotDatum, and CIP-113 RequestEscrowDatum via historicalGuards", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2468,7 +2468,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       });
 
       const txSeed = h32("f0");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 530_000,
         blockHash: h32("f1"),
         height: 5300,
@@ -2574,7 +2574,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       };
 
       // Permissionless attack transaction (NO continuing StateDatum for either vault!)
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 530_001,
         blockHash: h32("f2"),
         height: 5301,
@@ -2662,11 +2662,11 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         0,
       );
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("H1: supports share_utxos composite PK (utxo_ref, vault_id) when a single UTxO holds shares of TWO tracked vaults, debits BOTH on spend, and restores BOTH on rollback", () => {
+  it("H1: supports share_utxos composite PK (utxo_ref, vault_id) when a single UTxO holds shares of TWO tracked vaults, debits BOTH on spend, and restores BOTH on rollback", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2691,7 +2691,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       const shareKey2 = `${VAULT_DIRECT_2}.${CIP67_FT_PREFIX_HEX}${SHARE_LABEL_DIRECT_2}`;
 
       // Block 1: Genesis of both vaults
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 540_000,
         blockHash: h32("1a"),
         height: 5400,
@@ -2729,7 +2729,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
 
       // Block 2: SINGLE UTxO carrying shares of BOTH vaults!
       const txMulti = h32("1c");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 540_001,
         blockHash: h32("1d"),
         height: 5401,
@@ -2768,7 +2768,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(bal2.balance, "25000");
 
       // Block 3: Spend that single UTxO -> debits BOTH vaults!
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 540_002,
         blockHash: h32("1e"),
         height: 5402,
@@ -2795,7 +2795,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       );
 
       // Rollback to Block 2 -> BOTH share_utxos rows unspent & BOTH share_holders balances restored!
-      ingestor.rollbackToSlot(540_001);
+      await ingestor.rollbackToSlot(540_001);
       const restored1 = db.sqlite
         .prepare("SELECT balance FROM share_holders WHERE vault_id = ? AND holder_credential = ?")
         .get(VAULT_DIRECT, `vk:${ALICE_VKH}`) as { balance: string };
@@ -2805,45 +2805,45 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(restored1.balance, "10000");
       assert.equal(restored2.balance, "25000");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("H2: throws explicit error when rollbackToSlot attempts to cross finalized checkpoint boundary", () => {
+  it("H2: throws explicit error when rollbackToSlot attempts to cross finalized checkpoint boundary", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({ db, networkId: 0, rollbackWindowDepth: 5 });
       for (let i = 1; i <= 15; i++) {
-        ingestor.applyBlock({
+        await ingestor.applyBlock({
           slot: 600_000 + i,
           blockHash: h32(i.toString(16).padStart(2, "0")),
           height: i,
           transactions: [],
         });
       }
-      const pruned = db.pruneFinalizedCheckpoints(5);
+      const pruned = await db.pruneFinalizedCheckpoints(5);
       assert.equal(pruned.checkpointSlot, 600_010);
       const cp = pruned.checkpointSlot!;
 
-      assert.throws(
+      await assert.rejects(
         () => ingestor.rollbackToSlot(cp - 1),
         /precedes finalized checkpoint/,
       );
-      assert.throws(
+      await assert.rejects(
         () => db.rollbackToSlot(cp - 1),
         /precedes finalized checkpoint/,
       );
 
       // Rolling back right to `cp` itself is allowed
-      const ok = ingestor.rollbackToSlot(cp);
+      const ok = await ingestor.rollbackToSlot(cp);
       assert.equal(ok.targetSlot, cp);
-      assert.equal(db.getLatestCursor()?.slot, cp);
+      assert.equal((await db.getLatestCursor())?.slot, cp);
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("H3 & H4: preserves >53-bit integer quantities via parseOgmiosJson/translateOgmiosBlock and skips Byron EBB blocks without throwing", () => {
+  it("H3 & H4: preserves >53-bit integer quantities via parseOgmiosJson/translateOgmiosBlock and skips Byron EBB blocks without throwing", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({ db, networkId: 0 });
@@ -2891,7 +2891,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       );
 
       // H4: Byron EBB block (no `slot` field) skipped cleanly without throwing
-      const ebbOutcome = ogmios.processNextBlockResult({
+      const ebbOutcome = await ogmios.processNextBlockResult({
         direction: "forward",
         tip: { slot: 700_001, id: h32("71"), height: 7001 },
         block: {
@@ -2903,15 +2903,15 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       });
       assert.equal(ebbOutcome.action, "rollForward");
       assert.equal(ebbOutcome.slot, 0);
-      assert.equal(db.getLatestCursor(), null);
+      assert.equal(await db.getLatestCursor(), null);
 
       // Apply a real block and confirm a subsequent EBB preserves the real cursor slot
-      ogmios.processNextBlockResult({
+      await ogmios.processNextBlockResult({
         direction: "forward",
         tip: { slot: 700_001, id: h32("71"), height: 7001 },
         block: parsed,
       });
-      const ebbAfterReal = ogmios.processNextBlockResult({
+      const ebbAfterReal = await ogmios.processNextBlockResult({
         direction: "forward",
         tip: { slot: 700_002, id: h32("73"), height: 7002 },
         block: {
@@ -2924,11 +2924,11 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(ebbAfterReal.action, "rollForward");
       assert.equal(ebbAfterReal.slot, 700_001);
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("H5 & H6: enforces exact verifyRequestValueValid parity (excess lovelace, foreign dust, duplicate escrow -> value_valid=0) AND accurate FinalizeClose/CIP-68 metadata burn checks", () => {
+  it("H5 & H6: enforces exact verifyRequestValueValid parity (excess lovelace, foreign dust, duplicate escrow -> value_valid=0) AND accurate FinalizeClose/CIP-68 metadata burn checks", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2946,7 +2946,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       const refNftHex = `${CIP67_REF_PREFIX_HEX}${SHARE_LABEL_113}`;
 
       const txSeed = h32("80");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 800_000,
         blockHash: h32("81"),
         height: 8000,
@@ -3069,7 +3069,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       };
 
       const txReqs = h32("82");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 800_001,
         blockHash: h32("83"),
         height: 8001,
@@ -3178,7 +3178,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(getValValid(6), 0); // foreign dust token on paired CIP-113 escrow
 
       // H6a: Spending ONLY STATE without CONFIG does NOT falsely trigger FinalizeClose!
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 800_002,
         blockHash: h32("84"),
         height: 8002,
@@ -3199,7 +3199,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
 
       // H6b: FinalizeClose on CIP-113 vault spending CONFIG + STATE WITHOUT spending/burning (100) ref NFT
       // closes the vault while leaving metadata_cip68.status === 'active'!
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: 800_003,
         blockHash: h32("86"),
         height: 8003,
@@ -3227,7 +3227,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         .get(VAULT_CIP113) as { status: string };
       assert.equal(metaRow.status, "active");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -3305,7 +3305,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       });
 
       const txM0 = h32("90");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("91"),
         height: 9000,
@@ -3353,7 +3353,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(unattested.maxLimits?.maxRedeem.byIdleLiquidity, "0");
 
       // 2) Mode 1 onchain_valuation: fresh snapshot tied to `${txM0}#1` (idle=1B, gross=5B, liab=200M, net=4.8B)
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "onchain_snapshot",
         basisKey: `${txM0}#1`,
@@ -3389,7 +3389,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         sequence: 11n,
         idleAssets: 1_500_000_000n,
       });
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 1,
         blockHash: h32("93"),
         height: 9001,
@@ -3427,7 +3427,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(afterStateMove.maxLimits?.maxWithdraw.byIdleLiquidity, "0");
 
       // 3) Mode 2: future valid_from (`asOfPosixMs < valid_from`) yields isStale === true & maxLimits === "0"
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "strategy_nonce_external",
         basisKey: "7",
@@ -3452,7 +3452,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(futureValidFrom.maxLimits?.maxWithdraw.byIdleLiquidity, "0");
 
       // 4) Mode 2: oversized window (`valid_to - valid_from > maxValuationAgeMs = 300_000`) yields isStale === true & maxLimits === "0"
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "strategy_nonce_external",
         basisKey: "7",
@@ -3477,7 +3477,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(oversizedWindow.maxLimits?.maxWithdraw.byIdleLiquidity, "0");
 
       // 5) Mode 3: epoch_attested snapshot does NOT poison EpochOpen sync reads when a fresh pull_oracle exists
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "strategy_nonce_external",
         basisKey: "7",
@@ -3492,7 +3492,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         envelopeCbor: "778899",
       });
       // Ingest a NEWER epoch_attested snapshot with a wildly different value
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "epoch_attested",
         basisKey: "1:11:7",
@@ -3518,7 +3518,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(epochOpenRead.context?.valuationEnvelopeCbor, "778899");
       assert.notEqual(epochOpenRead.maxLimits?.maxDeposit, "0");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -3543,7 +3543,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       });
 
       const txSeed = h32("9a");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("9b"),
         height: 9500,
@@ -3612,7 +3612,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       });
 
       // FinalizeClose VAULT_CLOSED
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 1,
         blockHash: h32("9c"),
         height: 9501,
@@ -3756,14 +3756,14 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(r413.status, 413);
 
       // 15. Closed/unhealthy DB returns 503 (NOT 500) on GET /v1/health/ready
-      db.close();
+      await db.close();
       const r503 = await router.handleRequest({ method: "GET", url: "/v1/health/ready" });
       assert.equal(r503.status, 503);
       assert.equal((r503.body as { status: string; dbHealthy: boolean }).status, "not_ready");
       assert.equal((r503.body as { status: string; dbHealthy: boolean }).dbHealthy, false);
     } finally {
       try {
-        db.close();
+        await db.close();
       } catch {
         // already closed above
       }
@@ -3776,7 +3776,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
 // ----------------------------------------------------------------------------
 
 describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2-1..2, Read M1..M4, L1..L2)", () => {
-  it("H-R2-1: enforces strict PositionSlotDatum authorization (rejects standalone overwrite, phantom slot injection, and cross-adapter hijack; allows legitimate spend+recreate)", () => {
+  it("H-R2-1: enforces strict PositionSlotDatum authorization (rejects standalone overwrite, phantom slot injection, and cross-adapter hijack; allows legitimate spend+recreate)", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -3844,7 +3844,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
 
       // Block 1: Genesis + open SLOT_ID_1 & SLOT_ID_2 at ADAPTER_A
       const txInit = h32("a0");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("a1"),
         height: 10100,
@@ -3931,7 +3931,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
 
       // 1) Standalone overwrite of open SLOT_ID_1 WITHOUT spending `${txInit}#2` -> REJECTED
       const txStandaloneSpoof = h32("a2");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 1,
         blockHash: h32("a3"),
         height: 10101,
@@ -3975,7 +3975,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         sequence: 2n,
         idleAssets: 1_100_000n,
       });
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 2,
         blockHash: h32("a5"),
         height: 10102,
@@ -4039,7 +4039,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
 
       // 3) Cross-adapter hijack attempt even when spending SLOT_ID_2's existing UTxO and recreating at allowed ADAPTER_B -> REJECTED (never hijacked to ADAPTER_B)
       const txCrossAdapterSpend = h32("a6");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 3,
         blockHash: h32("a7"),
         height: 10103,
@@ -4075,7 +4075,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       // 4) Legitimate spend of SLOT_ID_1's existing UTxO (`${txInit}#2`) + recreation at ADAPTER_A -> SUCCEEDS
       const txLegitUpdate = h32("a8");
       const updatedState1Cbor = cborHex(pdInt(42n));
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 4,
         blockHash: h32("a9"),
         height: 10104,
@@ -4112,7 +4112,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         },
       );
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -4176,7 +4176,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
 
       // Block 1: Pre-tx StateDatum (`idle = 100`, `deployed = 500`) at `${txPre}#1`
       const txPre = h32("b0");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("b1"),
         height: 10200,
@@ -4240,7 +4240,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         }),
       );
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 1,
         blockHash: h32("b3"),
         height: 10201,
@@ -4299,11 +4299,11 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(readRes.nav?.totals.grossAssets, "800");
       assert.equal(readRes.nav?.totals.netEquity, "800");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("M-R2-1 & M-R2-2: skips unknown/malformed earlier claims in ValuationEnvelope AND indexes pre-tx valuationValidator envelope across ExecuteUpdate rotation", () => {
+  it("M-R2-1 & M-R2-2: skips unknown/malformed earlier claims in ValuationEnvelope AND indexes pre-tx valuationValidator envelope across ExecuteUpdate rotation", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -4360,7 +4360,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       });
 
       const txInit = h32("c0");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("c1"),
         height: 10300,
@@ -4416,7 +4416,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         pdBytes(""),
       ]);
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 1,
         blockHash: h32("c2"),
         height: 10301,
@@ -4475,7 +4475,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         }),
       );
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 2,
         blockHash: h32("c5"),
         height: 10302,
@@ -4568,7 +4568,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
           evidence: pdBytes(""),
         }),
       );
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 3,
         blockHash: h32("c6"),
         height: 10303,
@@ -4593,7 +4593,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         ["750000", "820000", "850000"],
       );
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -4623,7 +4623,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
 
       // Block 1: CIP-113 Vault genesis
       const txInit = h32("d0");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("d1"),
         height: 10400,
@@ -4680,7 +4680,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
           epochId: null,
         },
       };
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 1,
         blockHash: h32("d3"),
         height: 10401,
@@ -4753,7 +4753,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         receiver: BOB_PLB_ADDR,
         carriedLovelace: 2_000_000n,
       };
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 2,
         blockHash: h32("d5"),
         height: 10402,
@@ -4859,7 +4859,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       });
       assert.equal(rValidModes.status, 200);
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -4962,7 +4962,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       });
 
       const txInit = h32("e0");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("e1"),
         height: 10500,
@@ -5015,7 +5015,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       });
 
       // M3a: Ingest valid Mode 2 pull_oracle at slot0 + 1
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "strategy_nonce_external",
         basisKey: "5",
@@ -5032,7 +5032,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
 
       // Advance VAULT_MANAGED state to `${txMove}#0` (spending `${txInit}#1`, idle=1200, same strategyNonce=5)
       const txMove = h32("e2");
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0 + 2,
         blockHash: h32("e3"),
         height: 10502,
@@ -5063,7 +5063,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       });
 
       // Ingest a spent Mode 1 onchain_snapshot (referencing SPENT `${txInit}#1`) at a NEWER slot (slot0 + 2)
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "onchain_snapshot",
         basisKey: `${txInit}#1`,
@@ -5092,7 +5092,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(mode2Read.context?.valuationEnvelopeCbor, "cafe02");
 
       // M3b: Mode 1 snapshot with snapGross (700) < snapIdle (1000) preserves signed deployedValue === "-300" (NOT clamped to "0"!)
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED_NEG,
         basisKind: "onchain_snapshot",
         basisKey: `${txInit}#3`,
@@ -5119,7 +5119,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(negRead.nav?.totals.netEquity, "700");
       assert.equal(negRead.context?.valuationEnvelopeCbor, "feed03");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
@@ -5174,7 +5174,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         },
       });
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot0,
         blockHash: h32("f0"),
         height: 10600,
@@ -5208,7 +5208,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       });
 
       // Snapshot valid only up to slot0Ms + 100_000n (would look fresh at raw slot0Ms, but EXPIRED at clamped lastFeeTimestamp = slot0Ms + 200_000n!)
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "strategy_nonce_external",
         basisKey: "1",
@@ -5236,7 +5236,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(readDefault.context?.valuationEnvelopeCbor, null);
 
       // L1 explicit validity check: fresh snapshot returns envelopeCbor, expired asOfPosixMs clears it to null
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "strategy_nonce_external",
         basisKey: "1",
@@ -5275,7 +5275,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(direct413.status, 413);
       assert.equal((direct413.body as { error: string }).error, "PAYLOAD_TOO_LARGE");
     } finally {
-      db.close();
+      await db.close();
     }
   });
 });

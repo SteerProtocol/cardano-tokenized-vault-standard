@@ -364,6 +364,7 @@ export class OgmiosChainSyncAdapter {
   private blocksSincePrune = 0;
   private ws: WebSocket | null = null;
   private stopped = false;
+  private messageQueue: Promise<void> = Promise.resolve();
 
   constructor(ingestor: CvsBlockIngestor, opts: OgmiosAdapterOptions = {}) {
     this.ingestor = ingestor;
@@ -376,8 +377,8 @@ export class OgmiosChainSyncAdapter {
    * Build an Ogmios v6 `findIntersection` JSON-RPC request using exponential backward locators
    * (`1, 2, 4, 8, ..., 2048, k=2160`) from `block_cursors`, falling back to `fallbackPoints`.
    */
-  buildFindIntersectionRequest(id?: string | number): OgmiosJsonRpcRequest {
-    const locators = this.ingestor.db.getExponentialIntersectionLocators(
+  async buildFindIntersectionRequest(id?: string | number): Promise<OgmiosJsonRpcRequest> {
+    const locators = await this.ingestor.db.getExponentialIntersectionLocators(
       this.ingestor.rollbackWindowDepth,
     );
     const points: OgmiosPoint[] = [
@@ -411,31 +412,31 @@ export class OgmiosChainSyncAdapter {
   /**
    * Process an Ogmios v6 `nextBlock` result (`forward` -> `applyBlock`, `backward` -> `rollbackToSlot`).
    */
-  processNextBlockResult(res: OgmiosNextBlockResult): OgmiosSyncStepOutcome {
+  async processNextBlockResult(res: OgmiosNextBlockResult): Promise<OgmiosSyncStepOutcome> {
     if (res.direction === "forward") {
       const tip = this.updateTip(res.tip);
       // Skip Byron Epoch Boundary Blocks (EBBs) which have no slot
       if (res.block.type === "ebb" || res.block.slot === undefined) {
-        const latestSlot = this.ingestor.db.getLatestCursor()?.slot ?? 0;
+        const latestSlot = (await this.ingestor.db.getLatestCursor())?.slot ?? 0;
         return { action: "rollForward", slot: latestSlot, tip };
       }
       const chainBlock = translateOgmiosBlock(res.block);
-      this.ingestor.applyBlock(chainBlock);
+      await this.ingestor.applyBlock(chainBlock);
       this.blocksSincePrune += 1;
       if (this.pruneIntervalBlocks > 0 && this.blocksSincePrune >= this.pruneIntervalBlocks) {
         this.blocksSincePrune = 0;
-        this.ingestor.db.pruneFinalizedCheckpoints(this.ingestor.rollbackWindowDepth);
+        await this.ingestor.db.pruneFinalizedCheckpoints(this.ingestor.rollbackWindowDepth);
       }
       return { action: "rollForward", slot: chainBlock.slot, tip };
     }
     const targetSlot = res.point === "origin" ? 0 : res.point.slot;
-    this.ingestor.rollbackToSlot(targetSlot);
+    await this.ingestor.rollbackToSlot(targetSlot);
     const tip = this.updateTip(res.tip);
     return { action: "rollBackward", slot: targetSlot, tip };
   }
 
   /** Dispatch a parsed Ogmios JSON-RPC response message directly. */
-  handleJsonRpcResponse(msg: OgmiosJsonRpcResponse): OgmiosSyncStepOutcome {
+  async handleJsonRpcResponse(msg: OgmiosJsonRpcResponse): Promise<OgmiosSyncStepOutcome> {
     if (msg.error) {
       throw new Error(`Ogmios JSON-RPC error ${msg.error.code}: ${msg.error.message}`);
     }
@@ -454,29 +455,44 @@ export class OgmiosChainSyncAdapter {
 
   /**
    * Start streaming ChainSync over native Node WebSocket (`globalThis.WebSocket`).
+   * Serializes incoming messages via an internal async queue so blocks/rollbacks never interleave.
    */
   start(onOutcome?: (outcome: OgmiosSyncStepOutcome) => void, onError?: (err: unknown) => void): void {
     this.stopped = false;
+    this.messageQueue = Promise.resolve();
     const ws = new WebSocket(this.url);
     this.ws = ws;
 
     ws.addEventListener("open", () => {
-      ws.send(JSON.stringify(this.buildFindIntersectionRequest()));
+      this.messageQueue = this.messageQueue.then(async () => {
+        if (this.stopped || ws.readyState !== WebSocket.OPEN) return;
+        try {
+          const req = await this.buildFindIntersectionRequest();
+          if (!this.stopped && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify(req));
+          }
+        } catch (err) {
+          onError?.(err);
+        }
+      });
     });
 
     ws.addEventListener("message", (event) => {
       if (this.stopped) return;
-      try {
-        const text = typeof event.data === "string" ? event.data : String(event.data);
-        const parsed = parseOgmiosJson<OgmiosJsonRpcResponse>(text);
-        const outcome = this.handleJsonRpcResponse(parsed);
-        onOutcome?.(outcome);
-        if (!this.stopped && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(this.buildNextBlockRequest()));
+      const text = typeof event.data === "string" ? event.data : String(event.data);
+      this.messageQueue = this.messageQueue.then(async () => {
+        if (this.stopped) return;
+        try {
+          const parsed = parseOgmiosJson<OgmiosJsonRpcResponse>(text);
+          const outcome = await this.handleJsonRpcResponse(parsed);
+          onOutcome?.(outcome);
+          if (!this.stopped && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify(this.buildNextBlockRequest()));
+          }
+        } catch (err) {
+          onError?.(err);
         }
-      } catch (err) {
-        onError?.(err);
-      }
+      });
     });
 
     ws.addEventListener("error", (err) => {

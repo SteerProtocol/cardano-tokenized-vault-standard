@@ -1,6 +1,7 @@
 // Single-Pass CVS-WIRE-3 Block Ingestor & Off-Chain NAV Snapshot Ingestion (CVS-ECOSYSTEM §6.1–§6.2)
 // Strictly scope-filtered: NEVER stores unrelated chain UTxOs, NEVER clones state per block.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   CIP67_REF_PREFIX_HEX,
   DATUM_TAGS,
@@ -54,7 +55,7 @@ import {
   type CardanoNetworkId,
   type SlotConfig,
 } from "@cvs/tx";
-import type { CvsIndexerDb, HistoricalGuardsIndex, RollbackResult } from "./db.ts";
+import type { HistoricalGuardsIndex, IndexerStore, RollbackResult } from "./db.ts";
 import {
   encodeAddressBech32,
   formatCredential,
@@ -178,7 +179,7 @@ export interface IngestNavSnapshotResult {
 }
 
 export interface CvsBlockIngestorOptions {
-  readonly db: CvsIndexerDb;
+  readonly db: IndexerStore;
   readonly networkId?: CardanoNetworkId;
   readonly networkMagic?: number;
   readonly slotConfig?: SlotConfig;
@@ -230,6 +231,14 @@ interface IndexedRequestEscrow {
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 const DEP_UTXO_REF_RE = /^[0-9a-fA-F]{64}#(0|[1-9][0-9]*)$/;
+const PG_INGESTOR_WRITE_ADVISORY_LOCK_KEY = 739182645;
+
+interface IngestorWriteTxContext {
+  readonly pendingNavDepAdds: Set<string>;
+  readonly pendingNavDepDeletes: Set<string>;
+  readonly onCommit: (() => void)[];
+  cachesDirty: boolean;
+}
 
 function normalizeDepUtxos(refs: readonly string[] | undefined): string[] {
   if (!refs || refs.length === 0) return [];
@@ -398,12 +407,31 @@ function extractEpochForStorage(st: StateDatum): string | null {
   });
 }
 
+function emptyHistoricalGuards(): HistoricalGuardsIndex {
+  return {
+    allGuards: new Set<Hash28>(),
+    stateGuards: new Set<Hash28>(),
+    configGuards: new Set<Hash28>(),
+    requestGuards: new Set<Hash28>(),
+    claimScripts: new Set<Hash28>(),
+    metadataGuards: new Set<Hash28>(),
+    plBases: new Set<Hash28>(),
+    vaultsByStateGuard: new Map<Hash28, ReadonlySet<Hash28>>(),
+    vaultsByConfigGuard: new Map<Hash28, ReadonlySet<Hash28>>(),
+    vaultsByRequestGuard: new Map<Hash28, ReadonlySet<Hash28>>(),
+    vaultsByClaimScript: new Map<Hash28, ReadonlySet<Hash28>>(),
+    vaultsByMetadataGuard: new Map<Hash28, ReadonlySet<Hash28>>(),
+    vaultsByBatchLogic: new Map<Hash28, ReadonlySet<Hash28>>(),
+    vaultsByPlBase: new Map<Hash28, ReadonlySet<Hash28>>(),
+  };
+}
+
 // ----------------------------------------------------------------------------
 // CvsBlockIngestor
 // ----------------------------------------------------------------------------
 
 export class CvsBlockIngestor {
-  readonly db: CvsIndexerDb;
+  readonly db: IndexerStore;
   readonly networkId: CardanoNetworkId;
   readonly networkMagic: number;
   readonly slotConfig: SlotConfig;
@@ -420,11 +448,15 @@ export class CvsBlockIngestor {
 
   private trackedFactories = new Set<Hash28>();
   private trackedVaults = new Set<Hash28>();
-  private historicalGuards!: HistoricalGuardsIndex;
+  private historicalGuards: HistoricalGuardsIndex = emptyHistoricalGuards();
   private shareAssetIndex = new Map<string, ShareAssetTrackInfo[]>();
   private valuationValidatorToVaults = new Map<Hash28, Set<Hash28>>();
   private activeNavDepUtxos = new Set<string>();
   private observedChainTip: ChainTip | null = null;
+  private initialized = false;
+  private initPromise: Promise<void> | null = null;
+  private readonly writeTxStorage = new AsyncLocalStorage<IngestorWriteTxContext>();
+  private writeLockTail: Promise<void> = Promise.resolve();
 
   constructor(opts: CvsBlockIngestorOptions) {
     this.db = opts.db;
@@ -448,90 +480,250 @@ export class CvsBlockIngestor {
     this.maxReadyLagSlots = opts.maxReadyLagSlots ?? 60;
     this.rollbackWindowDepth = opts.rollbackWindowDepth ?? 2160;
     this.referenceScripts = opts.referenceScripts ?? {};
-
-    this.rebuildCachesFromDb();
+    this.trackedFactories = new Set<Hash28>(this.configuredFactories);
+    this.trackedVaults = new Set<Hash28>(this.configuredVaults);
   }
 
-  /** Rebuild all in-memory scope sets & `historicalGuards` strictly from SQLite tables. */
-  rebuildCachesFromDb(): void {
-    this.trackedFactories = new Set<Hash28>(this.configuredFactories);
-    const regRows = this.db.sqlite
-      .prepare("SELECT factory_policy FROM factory_registries")
-      .all() as { factory_policy: Hash28 }[];
-    for (const r of regRows) {
-      this.trackedFactories.add(r.factory_policy.toLowerCase());
+  /** Eagerly load scope sets, `historicalGuards`, and active NAV deps from the backing store. */
+  async init(): Promise<void> {
+    await this.ensureInitialized();
+  }
+
+  /** Idempotent, serialized lazy initialization executed before first write/read mutation. */
+  async ensureInitialized(): Promise<void> {
+    if (this.initialized) return;
+    if (this.initPromise === null) {
+      this.initPromise = this.rebuildCachesFromDb()
+        .then(() => {
+          this.initialized = true;
+        })
+        .catch((err) => {
+          this.initPromise = null;
+          throw err;
+        });
+    }
+    await this.initPromise;
+  }
+
+  /** In-process async write mutex serializing all ingestor mutations (reentrant within active write tx). */
+  private async withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.writeTxStorage.getStore() !== undefined) {
+      return fn();
+    }
+    let release!: () => void;
+    const prev = this.writeLockTail;
+    this.writeLockTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Execute a write unit inside the ingestor's serialized mutex + DB transaction
+   * (acquiring a PostgreSQL transaction-scoped advisory lock for multi-replica safety).
+   * Mutations to `activeNavDepUtxos` and `onCommit` hooks are deferred until AFTER commit.
+   */
+  async withWriteTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    await this.ensureInitialized();
+    const outerCtx = this.writeTxStorage.getStore();
+    if (outerCtx !== undefined) {
+      const childCtx: IngestorWriteTxContext = {
+        pendingNavDepAdds: new Set<string>(),
+        pendingNavDepDeletes: new Set<string>(),
+        onCommit: [],
+        cachesDirty: false,
+      };
+      const res = await this.db.transaction(() => this.writeTxStorage.run(childCtx, fn));
+      for (const ref of childCtx.pendingNavDepDeletes) {
+        outerCtx.pendingNavDepAdds.delete(ref);
+        outerCtx.pendingNavDepDeletes.add(ref);
+      }
+      for (const ref of childCtx.pendingNavDepAdds) {
+        outerCtx.pendingNavDepDeletes.delete(ref);
+        outerCtx.pendingNavDepAdds.add(ref);
+      }
+      for (const cb of childCtx.onCommit) {
+        outerCtx.onCommit.push(cb);
+      }
+      if (childCtx.cachesDirty) {
+        outerCtx.cachesDirty = true;
+      }
+      return res;
     }
 
-    this.trackedVaults = new Set<Hash28>(this.configuredVaults);
-    this.shareAssetIndex = new Map<string, ShareAssetTrackInfo[]>();
-    this.valuationValidatorToVaults = new Map<Hash28, Set<Hash28>>();
-
-    const vaultRows = this.db.sqlite.prepare("SELECT * FROM vaults").all() as unknown as VaultRow[];
-    const currentConfigs = this.db.sqlite
-      .prepare("SELECT vault_id, terms_json FROM vault_configs WHERE is_current = 1")
-      .all() as { vault_id: Hash28; terms_json: string }[];
-    const termsByVault = new Map<Hash28, Record<string, unknown>>();
-    for (const cfg of currentConfigs) {
-      termsByVault.set(cfg.vault_id.toLowerCase(), JSON.parse(cfg.terms_json) as Record<string, unknown>);
-    }
-
-    for (const v of vaultRows) {
-      const vid = v.vault_id.toLowerCase();
-      this.trackedVaults.add(vid);
-      const terms = termsByVault.get(vid);
-      let plBase: Hash28 | null = null;
-      if (terms) {
-        const sp = terms["shareProfile"] as
-          | { kind?: string; protocol?: { programmableLogicBase?: string } }
-          | undefined;
-        if (sp?.kind === "Cip113Programmable" && sp.protocol?.programmableLogicBase) {
-          plBase = sp.protocol.programmableLogicBase.toLowerCase();
-        }
-        const ap = terms["accountingProfile"] as
-          | { kind?: string; valuationValidator?: string }
-          | undefined;
-        if (ap?.kind === "ManagedVault" && ap.valuationValidator) {
-          const vv = ap.valuationValidator.toLowerCase();
-          let set = this.valuationValidatorToVaults.get(vv);
-          if (!set) {
-            set = new Set<Hash28>();
-            this.valuationValidatorToVaults.set(vv, set);
+    return this.withWriteLock(async () => {
+      const ctx: IngestorWriteTxContext = {
+        pendingNavDepAdds: new Set<string>(),
+        pendingNavDepDeletes: new Set<string>(),
+        onCommit: [],
+        cachesDirty: false,
+      };
+      try {
+        const res = await this.db.transaction(async () => {
+          if (this.db.dialect === "postgres") {
+            await this.db.execute(`SELECT pg_advisory_xact_lock(${PG_INGESTOR_WRITE_ADVISORY_LOCK_KEY})`);
           }
-          set.add(vid);
+          return this.writeTxStorage.run(ctx, fn);
+        });
+        for (const ref of ctx.pendingNavDepDeletes) {
+          this.activeNavDepUtxos.delete(ref);
         }
+        for (const ref of ctx.pendingNavDepAdds) {
+          this.activeNavDepUtxos.add(ref);
+        }
+        for (const cb of ctx.onCommit) {
+          cb();
+        }
+        return res;
+      } catch (err) {
+        if (ctx.cachesDirty) {
+          await this.rebuildCachesFromDb().catch(() => undefined);
+        }
+        throw err;
       }
-      const sKey = assetKey(v.share_asset_policy, v.share_asset_name);
-      let list = this.shareAssetIndex.get(sKey);
-      if (!list) {
-        list = [];
-        this.shareAssetIndex.set(sKey, list);
-      }
-      list.push({
-        vaultId: vid,
-        shareProfileKind: v.share_profile_kind,
-        sharePolicy: v.share_asset_policy.toLowerCase(),
-        shareAssetName: v.share_asset_name.toLowerCase(),
-        plBase,
-      });
+    });
+  }
+
+  private stageNavDepAdd(ref: string): void {
+    const ctx = this.writeTxStorage.getStore();
+    if (ctx) {
+      ctx.pendingNavDepDeletes.delete(ref);
+      ctx.pendingNavDepAdds.add(ref);
+    } else {
+      this.activeNavDepUtxos.add(ref);
     }
+  }
 
-    this.historicalGuards = this.db.deriveHistoricalGuards(
-      this.registryGuards,
-      this.extraReceiptPlBasesByVault,
-    );
+  private stageNavDepDelete(ref: string): void {
+    const ctx = this.writeTxStorage.getStore();
+    if (ctx) {
+      ctx.pendingNavDepAdds.delete(ref);
+      ctx.pendingNavDepDeletes.add(ref);
+    } else {
+      this.activeNavDepUtxos.delete(ref);
+    }
+  }
 
-    this.activeNavDepUtxos = new Set<string>();
-    const activeDepRows = this.db.sqlite
-      .prepare(
+  private isNavDepActive(ref: string): boolean {
+    const ctx = this.writeTxStorage.getStore();
+    if (ctx) {
+      if (ctx.pendingNavDepDeletes.has(ref)) return false;
+      if (ctx.pendingNavDepAdds.has(ref)) return true;
+    }
+    return this.activeNavDepUtxos.has(ref);
+  }
+
+  private hasAnyActiveNavDeps(): boolean {
+    const ctx = this.writeTxStorage.getStore();
+    if (ctx && ctx.pendingNavDepAdds.size > 0) return true;
+    return this.activeNavDepUtxos.size > 0;
+  }
+
+  /** Rebuild all in-memory scope sets & `historicalGuards` strictly from backing store tables. */
+  async rebuildCachesFromDb(): Promise<void> {
+    const snapshot = await this.db.readSnapshot(async () => {
+      const nextTrackedFactories = new Set<Hash28>(this.configuredFactories);
+      const regRows = await this.db.queryAll<{ factory_policy: Hash28 }>(
+        "SELECT factory_policy FROM factory_registries",
+      );
+      for (const r of regRows) {
+        nextTrackedFactories.add(r.factory_policy.toLowerCase());
+      }
+
+      const nextTrackedVaults = new Set<Hash28>(this.configuredVaults);
+      const nextShareAssetIndex = new Map<string, ShareAssetTrackInfo[]>();
+      const nextValuationValidatorToVaults = new Map<Hash28, Set<Hash28>>();
+
+      const vaultRows = await this.db.queryAll<VaultRow>("SELECT * FROM vaults");
+      const currentConfigs = await this.db.queryAll<{ vault_id: Hash28; terms_json: string }>(
+        "SELECT vault_id, terms_json FROM vault_configs WHERE is_current = 1",
+      );
+      const termsByVault = new Map<Hash28, Record<string, unknown>>();
+      for (const cfg of currentConfigs) {
+        termsByVault.set(
+          cfg.vault_id.toLowerCase(),
+          JSON.parse(cfg.terms_json) as Record<string, unknown>,
+        );
+      }
+
+      for (const v of vaultRows) {
+        const vid = v.vault_id.toLowerCase();
+        nextTrackedVaults.add(vid);
+        const terms = termsByVault.get(vid);
+        let plBase: Hash28 | null = null;
+        if (terms) {
+          const sp = terms["shareProfile"] as
+            | { kind?: string; protocol?: { programmableLogicBase?: string } }
+            | undefined;
+          if (sp?.kind === "Cip113Programmable" && sp.protocol?.programmableLogicBase) {
+            plBase = sp.protocol.programmableLogicBase.toLowerCase();
+          }
+          const ap = terms["accountingProfile"] as
+            | { kind?: string; valuationValidator?: string }
+            | undefined;
+          if (ap?.kind === "ManagedVault" && ap.valuationValidator) {
+            const vv = ap.valuationValidator.toLowerCase();
+            let set = nextValuationValidatorToVaults.get(vv);
+            if (!set) {
+              set = new Set<Hash28>();
+              nextValuationValidatorToVaults.set(vv, set);
+            }
+            set.add(vid);
+          }
+        }
+        const sKey = assetKey(v.share_asset_policy, v.share_asset_name);
+        let list = nextShareAssetIndex.get(sKey);
+        if (!list) {
+          list = [];
+          nextShareAssetIndex.set(sKey, list);
+        }
+        list.push({
+          vaultId: vid,
+          shareProfileKind: v.share_profile_kind,
+          sharePolicy: v.share_asset_policy.toLowerCase(),
+          shareAssetName: v.share_asset_name.toLowerCase(),
+          plBase,
+        });
+      }
+
+      const nextHistoricalGuards = await this.db.deriveHistoricalGuards(
+        this.registryGuards,
+        this.extraReceiptPlBasesByVault,
+      );
+
+      const nextActiveNavDepUtxos = new Set<string>();
+      const activeDepRows = await this.db.queryAll<{ utxo_ref: string }>(
         `SELECT DISTINCT d.utxo_ref
          FROM nav_snapshot_deps d
          INNER JOIN nav_snapshots s ON s.id = d.snapshot_id
          WHERE s.invalidated_slot IS NULL`,
-      )
-      .all() as { utxo_ref: string }[];
-    for (const dep of activeDepRows) {
-      this.activeNavDepUtxos.add(dep.utxo_ref.toLowerCase());
-    }
+      );
+      for (const dep of activeDepRows) {
+        nextActiveNavDepUtxos.add(dep.utxo_ref.toLowerCase());
+      }
+
+      return {
+        nextTrackedFactories,
+        nextTrackedVaults,
+        nextShareAssetIndex,
+        nextValuationValidatorToVaults,
+        nextHistoricalGuards,
+        nextActiveNavDepUtxos,
+      };
+    });
+
+    this.trackedFactories = snapshot.nextTrackedFactories;
+    this.trackedVaults = snapshot.nextTrackedVaults;
+    this.shareAssetIndex = snapshot.nextShareAssetIndex;
+    this.valuationValidatorToVaults = snapshot.nextValuationValidatorToVaults;
+    this.historicalGuards = snapshot.nextHistoricalGuards;
+    this.activeNavDepUtxos = snapshot.nextActiveNavDepUtxos;
+    this.initialized = true;
   }
 
   getActiveNavDepUtxos(): ReadonlySet<string> {
@@ -558,11 +750,11 @@ export class CvsBlockIngestor {
     };
   }
 
-  getChainTip(): ChainTip {
+  async getChainTip(): Promise<ChainTip> {
     if (this.observedChainTip !== null) {
       return this.observedChainTip;
     }
-    const cursor = this.db.getLatestCursor();
+    const cursor = await this.db.getLatestCursor();
     if (cursor) {
       return {
         slot: cursor.slot,
@@ -574,56 +766,76 @@ export class CvsBlockIngestor {
   }
 
   /**
-   * Apply an entire Cardano block inside ONE atomic SQLite transaction (`BEGIN IMMEDIATE ... COMMIT`).
+   * Apply an entire Cardano block inside ONE serialized, atomic database transaction.
    */
-  applyBlock(block: ChainBlock): void {
+  async applyBlock(block: ChainBlock): Promise<void> {
+    await this.ensureInitialized();
     const blockHash = block.blockHash.toLowerCase();
-    const latest = this.db.getLatestCursor();
-    if (latest !== null && block.slot <= latest.slot) {
-      throw new Error(
-        `Non-monotonic block slot ${block.slot}: must be strictly greater than latest indexed slot ${latest.slot}`,
-      );
-    }
 
-    try {
-      this.db.transaction(() => {
-        this.db.upsertBlockCursor(block.slot, blockHash, block.height, false);
-        for (const rawTx of block.transactions) {
-          const tx = this.expandRawTxIfNeeded(rawTx);
-          this.processTransaction(block.slot, blockHash, tx);
+    await this.withWriteTransaction(async () => {
+      const latest = await this.db.getLatestCursor();
+      if (latest !== null && block.slot <= latest.slot) {
+        throw new Error(
+          `Non-monotonic block slot ${block.slot}: must be strictly greater than latest indexed slot ${latest.slot}`,
+        );
+      }
+      const ctx = this.writeTxStorage.getStore();
+      if (ctx) {
+        ctx.cachesDirty = true;
+      }
+      await this.db.upsertBlockCursor(block.slot, blockHash, block.height, false);
+      for (const rawTx of block.transactions) {
+        const tx = this.expandRawTxIfNeeded(rawTx);
+        await this.processTransaction(block.slot, blockHash, tx);
+      }
+      const updateTip = () => {
+        if (this.observedChainTip === null || block.slot >= this.observedChainTip.slot) {
+          this.observedChainTip = {
+            slot: block.slot,
+            blockHash,
+            height: block.height,
+          };
         }
-      });
-    } catch (err) {
-      this.rebuildCachesFromDb();
-      throw err;
-    }
-
-    if (this.observedChainTip === null || block.slot >= this.observedChainTip.slot) {
-      this.observedChainTip = {
-        slot: block.slot,
-        blockHash,
-        height: block.height,
       };
-    }
+      if (ctx) {
+        ctx.onCommit.push(updateTip);
+      } else {
+        updateTip();
+      }
+    });
   }
 
   /**
    * Atomically roll back to `targetSlot`, prune post-reorg `nav_snapshots`, and rebuild `historicalGuards`.
    */
-  rollbackToSlot(targetSlot: number): RollbackResult {
-    const result = this.db.rollbackToSlot(targetSlot);
-    this.rebuildCachesFromDb();
-    const latest = this.db.getLatestCursor();
-    if (latest) {
-      this.observedChainTip = {
-        slot: latest.slot,
-        blockHash: latest.block_hash,
-        height: latest.block_height,
+  async rollbackToSlot(targetSlot: number): Promise<RollbackResult> {
+    await this.ensureInitialized();
+    return this.withWriteTransaction(async () => {
+      const ctx = this.writeTxStorage.getStore();
+      const result = await this.db.rollbackToSlot(targetSlot);
+      if (ctx) {
+        ctx.cachesDirty = true;
+      }
+      await this.rebuildCachesFromDb();
+      const latest = await this.db.getLatestCursor();
+      const updateTip = () => {
+        if (latest) {
+          this.observedChainTip = {
+            slot: latest.slot,
+            blockHash: latest.block_hash,
+            height: latest.block_height,
+          };
+        } else {
+          this.observedChainTip = null;
+        }
       };
-    } else {
-      this.observedChainTip = null;
-    }
-    return result;
+      if (ctx) {
+        ctx.onCommit.push(updateTip);
+      } else {
+        updateTip();
+      }
+      return result;
+    });
   }
 
   /**
@@ -634,8 +846,9 @@ export class CvsBlockIngestor {
    * dynamically compose `live_idle_assets + claim.net_equity` (CVS-ECOSYSTEM §6.2 & §6.3.2).
    * Automatically pruned whenever `rollbackToSlot(targetSlot)` runs with `as_of_slot > targetSlot`.
    */
-  ingestNavSnapshot(input: IngestNavSnapshotInput): number {
-    return this.insertNavSnapshotRow(input, false).id;
+  async ingestNavSnapshot(input: IngestNavSnapshotInput): Promise<number> {
+    await this.ensureInitialized();
+    return (await this.insertNavSnapshotRow(input, false)).id;
   }
 
   /**
@@ -643,11 +856,12 @@ export class CvsBlockIngestor {
    * Replays with identical `(vaultId, basisKind, basisKey, envelopeCbor)` return
    * `{ deduplicated: true }` while atomically merging any newly supplied `dependsOnUtxos`.
    */
-  ingestNavSnapshotIdempotent(input: IngestNavSnapshotInput): IngestNavSnapshotResult {
+  async ingestNavSnapshotIdempotent(input: IngestNavSnapshotInput): Promise<IngestNavSnapshotResult> {
+    await this.ensureInitialized();
     return this.insertNavSnapshotRow(input, true);
   }
 
-  private findMaxSpentDepSlot(depRefs: readonly string[]): number | null {
+  private async findMaxSpentDepSlot(depRefs: readonly string[]): Promise<number | null> {
     if (depRefs.length === 0) return null;
     let maxSlot: number | null = null;
     const consider = (slot: number | null | undefined): void => {
@@ -657,136 +871,164 @@ export class CvsBlockIngestor {
         }
       }
     };
-    const spentDepStmt = this.db.sqlite.prepare(
-      "SELECT spent_slot FROM spent_nav_dep_utxos WHERE utxo_ref = ?",
-    );
-    const custodyStmt = this.db.sqlite.prepare(
-      "SELECT spent_slot FROM cip113_custody_utxos WHERE utxo_ref = ? AND spent_slot IS NOT NULL",
-    );
-    const shareStmt = this.db.sqlite.prepare(
-      "SELECT MAX(spent_slot) AS spent_slot FROM share_utxos WHERE utxo_ref = ? AND spent_slot IS NOT NULL",
-    );
-    const reqStmt = this.db.sqlite.prepare(
-      "SELECT resolved_slot AS spent_slot FROM requests WHERE request_ref = ? AND status != 'open' AND resolved_slot IS NOT NULL",
-    );
-    const claimStmt = this.db.sqlite.prepare(
-      "SELECT delivered_slot AS spent_slot FROM claims WHERE claim_ref = ? AND status != 'unclaimed' AND delivered_slot IS NOT NULL",
-    );
-    const posSlotStmt = this.db.sqlite.prepare(
-      "SELECT closed_slot AS spent_slot FROM position_slots WHERE slot_utxo_ref = ? AND status = 'closed' AND closed_slot IS NOT NULL",
-    );
 
     for (const ref of depRefs) {
-      consider((spentDepStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
-      consider((custodyStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
-      consider((shareStmt.get(ref) as { spent_slot?: number | null } | undefined)?.spent_slot);
-      consider((reqStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
-      consider((claimStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
-      consider((posSlotStmt.get(ref) as { spent_slot?: number } | undefined)?.spent_slot);
+      consider(
+        (
+          await this.db.queryOne<{ spent_slot?: number }>(
+            "SELECT spent_slot FROM spent_nav_dep_utxos WHERE utxo_ref = ?",
+            [ref],
+          )
+        )?.spent_slot,
+      );
+      consider(
+        (
+          await this.db.queryOne<{ spent_slot?: number }>(
+            "SELECT spent_slot FROM cip113_custody_utxos WHERE utxo_ref = ? AND spent_slot IS NOT NULL",
+            [ref],
+          )
+        )?.spent_slot,
+      );
+      consider(
+        (
+          await this.db.queryOne<{ spent_slot?: number | null }>(
+            "SELECT MAX(spent_slot) AS spent_slot FROM share_utxos WHERE utxo_ref = ? AND spent_slot IS NOT NULL",
+            [ref],
+          )
+        )?.spent_slot,
+      );
+      consider(
+        (
+          await this.db.queryOne<{ spent_slot?: number }>(
+            "SELECT resolved_slot AS spent_slot FROM requests WHERE request_ref = ? AND status != 'open' AND resolved_slot IS NOT NULL",
+            [ref],
+          )
+        )?.spent_slot,
+      );
+      consider(
+        (
+          await this.db.queryOne<{ spent_slot?: number }>(
+            "SELECT delivered_slot AS spent_slot FROM claims WHERE claim_ref = ? AND status != 'unclaimed' AND delivered_slot IS NOT NULL",
+            [ref],
+          )
+        )?.spent_slot,
+      );
+      consider(
+        (
+          await this.db.queryOne<{ spent_slot?: number }>(
+            "SELECT closed_slot AS spent_slot FROM position_slots WHERE slot_utxo_ref = ? AND status = 'closed' AND closed_slot IS NOT NULL",
+            [ref],
+          )
+        )?.spent_slot,
+      );
     }
     return maxSlot;
   }
 
-  private getBlockHashForSlot(slot: number): Hash32 {
-    const row = this.db.sqlite
-      .prepare("SELECT block_hash FROM block_cursors WHERE slot = ?")
-      .get(slot) as { block_hash: Hash32 } | undefined;
+  private async getBlockHashForSlot(slot: number): Promise<Hash32> {
+    const row = await this.db.queryOne<{ block_hash: Hash32 }>(
+      "SELECT block_hash FROM block_cursors WHERE slot = ?",
+      [slot],
+    );
     return row?.block_hash ?? "00".repeat(32);
   }
 
-  private pruneInactiveNavDepUtxos(candidateRefs: Iterable<string>): void {
-    const stillActiveStmt = this.db.sqlite.prepare(
-      `SELECT 1 AS ok
-       FROM nav_snapshot_deps d
-       INNER JOIN nav_snapshots s ON s.id = d.snapshot_id
-       WHERE d.utxo_ref = ? AND s.invalidated_slot IS NULL
-       LIMIT 1`,
-    );
+  private async pruneInactiveNavDepUtxos(candidateRefs: Iterable<string>): Promise<void> {
     for (const ref of candidateRefs) {
-      const row = stillActiveStmt.get(ref) as { ok?: number } | undefined;
+      const row = await this.db.queryOne<{ ok?: number }>(
+        `SELECT 1 AS ok
+         FROM nav_snapshot_deps d
+         INNER JOIN nav_snapshots s ON s.id = d.snapshot_id
+         WHERE d.utxo_ref = ? AND s.invalidated_slot IS NULL
+         LIMIT 1`,
+        [ref],
+      );
       if (!row) {
-        this.activeNavDepUtxos.delete(ref);
+        this.stageNavDepDelete(ref);
       }
     }
   }
 
-  private insertNavSnapshotRow(
+  private async insertNavSnapshotRow(
     input: IngestNavSnapshotInput,
     deduplicate: boolean,
-  ): IngestNavSnapshotResult {
+  ): Promise<IngestNavSnapshotResult> {
     const vid = input.vaultId.toLowerCase();
     const normalizedDeps = normalizeDepUtxos(input.dependsOnUtxos);
     const normalizedEnvelope = input.envelopeCbor ? input.envelopeCbor.toLowerCase() : null;
 
-    return this.db.transaction(() => {
+    return this.withWriteTransaction(async () => {
       if (deduplicate && normalizedEnvelope !== null) {
-        const existing = this.db.sqlite
-          .prepare(
-            `SELECT id, as_of_slot, invalidated_slot, created_at
-             FROM nav_snapshots
-             WHERE vault_id = ? AND basis_kind = ? AND basis_key = ? AND envelope_cbor = ?
-             ORDER BY id DESC LIMIT 1`,
-          )
-          .get(vid, input.basisKind, input.basisKey, normalizedEnvelope) as
-          | {
-              id: number;
-              as_of_slot: number;
-              invalidated_slot: number | null;
-              created_at: string;
-            }
-          | undefined;
+        const existing = await this.db.queryOne<{
+          id: number;
+          as_of_slot: number;
+          invalidated_slot: number | null;
+          created_at: string;
+        }>(
+          `SELECT id, as_of_slot, invalidated_slot, created_at
+           FROM nav_snapshots
+           WHERE vault_id = ? AND basis_kind = ? AND basis_key = ? AND envelope_cbor = ?
+           ORDER BY id DESC LIMIT 1`,
+          [vid, input.basisKind, input.basisKey, normalizedEnvelope],
+        );
 
         if (existing) {
           if (normalizedDeps.length > 0) {
-            const depStmt = this.db.sqlite.prepare(
-              "INSERT OR IGNORE INTO nav_snapshot_deps (snapshot_id, utxo_ref) VALUES (?, ?)",
-            );
             for (const depRef of normalizedDeps) {
-              depStmt.run(existing.id, depRef);
+              await this.db.execute(
+                "INSERT INTO nav_snapshot_deps (snapshot_id, utxo_ref) VALUES (?, ?) ON CONFLICT (snapshot_id, utxo_ref) DO NOTHING",
+                [existing.id, depRef],
+              );
             }
             if (existing.invalidated_slot === null) {
-              const alreadySpentSlot = this.findMaxSpentDepSlot(normalizedDeps);
+              const alreadySpentSlot = await this.findMaxSpentDepSlot(normalizedDeps);
               if (alreadySpentSlot !== null) {
-                this.db.loggedUpdate(
+                await this.db.loggedUpdate(
                   alreadySpentSlot,
-                  this.getBlockHashForSlot(alreadySpentSlot),
+                  await this.getBlockHashForSlot(alreadySpentSlot),
                   "nav_snapshots",
                   { id: existing.id },
                   { invalidated_slot: alreadySpentSlot },
                 );
-                const allExistingDeps = this.db.sqlite
-                  .prepare("SELECT utxo_ref FROM nav_snapshot_deps WHERE snapshot_id = ?")
-                  .all(existing.id) as { utxo_ref: string }[];
-                this.pruneInactiveNavDepUtxos(allExistingDeps.map((d) => d.utxo_ref.toLowerCase()));
+                const allExistingDeps = await this.db.queryAll<{ utxo_ref: string }>(
+                  "SELECT utxo_ref FROM nav_snapshot_deps WHERE snapshot_id = ?",
+                  [existing.id],
+                );
+                await this.pruneInactiveNavDepUtxos(
+                  allExistingDeps.map((d) => d.utxo_ref.toLowerCase()),
+                );
               } else {
                 for (const depRef of normalizedDeps) {
-                  this.activeNavDepUtxos.add(depRef);
+                  this.stageNavDepAdd(depRef);
                 }
               }
             }
           }
-          const cntRow = this.db.sqlite
-            .prepare("SELECT COUNT(*) AS cnt FROM nav_snapshot_deps WHERE snapshot_id = ?")
-            .get(existing.id) as { cnt: number };
+          const cntRow = await this.db.queryOne<{ cnt: number }>(
+            "SELECT COUNT(*) AS cnt FROM nav_snapshot_deps WHERE snapshot_id = ?",
+            [existing.id],
+          );
           return {
             id: existing.id,
             asOfSlot: existing.as_of_slot,
             deduplicated: true,
-            dependsOnUtxosCount: cntRow.cnt,
+            dependsOnUtxosCount: cntRow?.cnt ?? 0,
             createdAt: existing.created_at,
           };
         }
       }
 
-      const state = this.db.sqlite
-        .prepare(
-          "SELECT idle_assets, economic_supply, slot FROM vault_states WHERE vault_id = ? AND is_current = 1",
-        )
-        .get(vid) as { idle_assets: string; economic_supply: string; slot: number } | undefined;
+      const state = await this.db.queryOne<{
+        idle_assets: string;
+        economic_supply: string;
+        slot: number;
+      }>("SELECT idle_assets, economic_supply, slot FROM vault_states WHERE vault_id = ? AND is_current = 1", [
+        vid,
+      ]);
 
-      const tipSlot = this.db.getLatestCursor()?.slot ?? 0;
+      const tipSlot = (await this.db.getLatestCursor())?.slot ?? 0;
       const effectiveAsOfSlot = Math.max(input.asOfSlot, state?.slot ?? 0, tipSlot);
-      const alreadySpentSlot = this.findMaxSpentDepSlot(normalizedDeps);
+      const alreadySpentSlot = await this.findMaxSpentDepSlot(normalizedDeps);
 
       const idleAssets =
         input.idleAssets !== undefined
@@ -813,16 +1055,14 @@ export class CvsBlockIngestor {
             : null;
 
       const createdAt = new Date().toISOString();
-      const info = this.db.sqlite
-        .prepare(
-          `INSERT INTO nav_snapshots (
-             vault_id, basis_kind, basis_key, strategy_nonce, as_of_slot,
-             valid_from, valid_to, gross_assets, total_liabilities, net_equity,
-             idle_assets, economic_supply, provenance, positions_json, envelope_cbor,
-             invalidated_slot, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+      const snapshotId = await this.db.executeReturningId(
+        `INSERT INTO nav_snapshots (
+           vault_id, basis_kind, basis_key, strategy_nonce, as_of_slot,
+           valid_from, valid_to, gross_assets, total_liabilities, net_equity,
+           idle_assets, economic_supply, provenance, positions_json, envelope_cbor,
+           invalidated_slot, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
           vid,
           input.basisKind,
           input.basisKey,
@@ -840,17 +1080,17 @@ export class CvsBlockIngestor {
           normalizedEnvelope,
           alreadySpentSlot,
           createdAt,
-        );
-      const snapshotId = Number(info.lastInsertRowid);
+        ],
+      );
 
       if (normalizedDeps.length > 0) {
-        const depStmt = this.db.sqlite.prepare(
-          "INSERT OR IGNORE INTO nav_snapshot_deps (snapshot_id, utxo_ref) VALUES (?, ?)",
-        );
         for (const depRef of normalizedDeps) {
-          depStmt.run(snapshotId, depRef);
+          await this.db.execute(
+            "INSERT INTO nav_snapshot_deps (snapshot_id, utxo_ref) VALUES (?, ?) ON CONFLICT (snapshot_id, utxo_ref) DO NOTHING",
+            [snapshotId, depRef],
+          );
           if (alreadySpentSlot === null) {
-            this.activeNavDepUtxos.add(depRef);
+            this.stageNavDepAdd(depRef);
           }
         }
       }
@@ -1026,7 +1266,7 @@ export class CvsBlockIngestor {
     };
   }
 
-  private processTransaction(blockSlot: number, blockHash: Hash32, tx: ChainTx): void {
+  private async processTransaction(blockSlot: number, blockHash: Hash32, tx: ChainTx): Promise<void> {
     const txId = tx.txId.toLowerCase();
     const preTxValuationValidators = new Map<Hash28, Set<Hash28>>();
     for (const [validatorHash, vaults] of this.valuationValidatorToVaults.entries()) {
@@ -1162,10 +1402,11 @@ export class CvsBlockIngestor {
           const fp = reg.factoryPolicy.toLowerCase();
           const hasBeacon = (out.assets.get(assetKey(fp, TOKEN_REGISTRY_HEX)) ?? 0n) === 1n;
           if (hasBeacon && (this.trackAllFactories || this.trackedFactories.has(fp))) {
-            const existing = this.db.sqlite
-              .prepare("SELECT created_slot FROM factory_registries WHERE factory_policy = ?")
-              .get(fp) as { created_slot: number } | undefined;
-            this.db.loggedUpsert(
+            const existing = await this.db.queryOne<{ created_slot: number }>(
+              "SELECT created_slot FROM factory_registries WHERE factory_policy = ?",
+              [fp],
+            );
+            await this.db.loggedUpsert(
               blockSlot,
               blockHash,
               "factory_registries",
@@ -1215,7 +1456,7 @@ export class CvsBlockIngestor {
                     null)
                 : null;
             continuingConfigVaults.add(vid);
-            this.indexConfigOutput(
+            await this.indexConfigOutput(
               blockSlot,
               blockHash,
               txId,
@@ -1248,7 +1489,7 @@ export class CvsBlockIngestor {
               ?.has(vid) === true;
           if (hasExactStateBeacon && atStateGuard && this.trackedVaults.has(vid)) {
             continuingStateVaults.add(vid);
-            this.indexStateOutput(blockSlot, blockHash, txId, out.index, st, out.datumHex);
+            await this.indexStateOutput(blockSlot, blockHash, txId, out.index, st, out.datumHex);
           }
         } catch {
           // ignore
@@ -1281,9 +1522,10 @@ export class CvsBlockIngestor {
           if (this.historicalGuards.vaultsByMetadataGuard.get(payScriptHash)?.has(policy) !== true) {
             continue;
           }
-          const vRow = this.db.sqlite
-            .prepare("SELECT ref_nft_name FROM vaults WHERE vault_id = ?")
-            .get(policy) as { ref_nft_name: string | null } | undefined;
+          const vRow = await this.db.queryOne<{ ref_nft_name: string | null }>(
+            "SELECT ref_nft_name FROM vaults WHERE vault_id = ?",
+            [policy],
+          );
           if (!vRow) continue;
           if (vRow.ref_nft_name !== null && !hexEq(vRow.ref_nft_name, nameHex)) {
             continue;
@@ -1296,9 +1538,10 @@ export class CvsBlockIngestor {
               tx.auxiliaryData?.cip25 !== undefined && tx.auxiliaryData.cip25 !== null
                 ? toJsonCanonical(tx.auxiliaryData.cip25)
                 : null;
-            const existingMeta = this.db.sqlite
-              .prepare("SELECT cip25_fallback_json FROM metadata_cip68 WHERE vault_id = ?")
-              .get(policy) as { cip25_fallback_json: string | null } | undefined;
+            const existingMeta = await this.db.queryOne<{ cip25_fallback_json: string | null }>(
+              "SELECT cip25_fallback_json FROM metadata_cip68 WHERE vault_id = ?",
+              [policy],
+            );
             const cip25Json = incomingCip25Json ?? existingMeta?.cip25_fallback_json ?? null;
             const rawMetaObj: Record<string, unknown> = {
               name: meta.name,
@@ -1312,7 +1555,7 @@ export class CvsBlockIngestor {
               vault_id: meta.vaultId,
               factory_policy: meta.factoryPolicy,
             };
-            this.db.loggedUpsert(
+            await this.db.loggedUpsert(
               blockSlot,
               blockHash,
               "metadata_cip68",
@@ -1335,7 +1578,7 @@ export class CvsBlockIngestor {
               },
             );
             if (vRow.ref_nft_name === null) {
-              this.db.loggedUpdate(
+              await this.db.loggedUpdate(
                 blockSlot,
                 blockHash,
                 "vaults",
@@ -1363,12 +1606,13 @@ export class CvsBlockIngestor {
             this.trackedVaults.has(vid) &&
             out.address.paymentCredential.type === "Script" &&
             hexEq(out.address.paymentCredential.hash, adapterHash) &&
-            this.isAllowedVaultAdapter(vid, adapterHash)
+            (await this.isAllowedVaultAdapter(vid, adapterHash))
           ) {
             const sid = ps.slotId.toLowerCase();
-            const existing = this.db.sqlite
-              .prepare("SELECT * FROM position_slots WHERE vault_id = ? AND slot_id = ?")
-              .get(vid, sid) as PositionSlotRow | undefined;
+            const existing = await this.db.queryOne<PositionSlotRow>(
+              "SELECT * FROM position_slots WHERE vault_id = ? AND slot_id = ?",
+              [vid, sid],
+            );
             if (!existing || existing.status !== "open" || !hexEq(existing.adapter_hash, adapterHash)) {
               continue;
             }
@@ -1381,7 +1625,7 @@ export class CvsBlockIngestor {
             }
             recreatedPositionSlots.add(`${vid}:${sid}`);
             const adapterStateCbor = bytesToHex(encodePlutusData(ps.adapterState));
-            this.db.loggedUpsert(
+            await this.db.loggedUpsert(
               blockSlot,
               blockHash,
               "position_slots",
@@ -1438,11 +1682,12 @@ export class CvsBlockIngestor {
 
     // Close spent position_slots UTxOs that were not recreated
     for (const inRef of inputRefStrs) {
-      const psRow = this.db.sqlite
-        .prepare("SELECT vault_id, slot_id FROM position_slots WHERE slot_utxo_ref = ? AND status = 'open'")
-        .get(inRef) as { vault_id: Hash28; slot_id: Hash32 } | undefined;
+      const psRow = await this.db.queryOne<{ vault_id: Hash28; slot_id: Hash32 }>(
+        "SELECT vault_id, slot_id FROM position_slots WHERE slot_utxo_ref = ? AND status = 'open'",
+        [inRef],
+      );
       if (psRow && !recreatedPositionSlots.has(`${psRow.vault_id}:${psRow.slot_id}`)) {
-        this.db.loggedUpdate(
+        await this.db.loggedUpdate(
           blockSlot,
           blockHash,
           "position_slots",
@@ -1458,18 +1703,16 @@ export class CvsBlockIngestor {
     const spentConfigVaults = new Set<Hash28>();
     const spentStateVaults = new Set<Hash28>();
     for (const ref of inputRefs) {
-      const cfgRow = this.db.sqlite
-        .prepare(
-          "SELECT vault_id FROM vault_configs WHERE utxo_tx_id = ? AND utxo_index = ? AND is_current = 1",
-        )
-        .get(ref.transactionId, ref.outputIndex) as { vault_id: Hash28 } | undefined;
+      const cfgRow = await this.db.queryOne<{ vault_id: Hash28 }>(
+        "SELECT vault_id FROM vault_configs WHERE utxo_tx_id = ? AND utxo_index = ? AND is_current = 1",
+        [ref.transactionId, ref.outputIndex],
+      );
       if (cfgRow) spentConfigVaults.add(cfgRow.vault_id);
 
-      const stRow = this.db.sqlite
-        .prepare(
-          "SELECT vault_id FROM vault_states WHERE utxo_tx_id = ? AND utxo_index = ? AND is_current = 1",
-        )
-        .get(ref.transactionId, ref.outputIndex) as { vault_id: Hash28 } | undefined;
+      const stRow = await this.db.queryOne<{ vault_id: Hash28 }>(
+        "SELECT vault_id FROM vault_states WHERE utxo_tx_id = ? AND utxo_index = ? AND is_current = 1",
+        [ref.transactionId, ref.outputIndex],
+      );
       if (stRow) spentStateVaults.add(stRow.vault_id);
     }
 
@@ -1486,7 +1729,7 @@ export class CvsBlockIngestor {
         ) {
           continue;
         }
-        this.indexFinalizeClose(blockSlot, blockHash, vid, inputRefSet, mintMap);
+        await this.indexFinalizeClose(blockSlot, blockHash, vid, inputRefSet, mintMap);
       }
     }
 
@@ -1494,11 +1737,12 @@ export class CvsBlockIngestor {
     // Pass 4: CIP-113 Companion Custody & Escrow UTxOs (`cip113_custody_utxos`)
     // ------------------------------------------------------------------
     for (const inRef of inputRefStrs) {
-      const cust = this.db.sqlite
-        .prepare("SELECT utxo_ref FROM cip113_custody_utxos WHERE utxo_ref = ? AND status = 'unspent'")
-        .get(inRef) as { utxo_ref: string } | undefined;
+      const cust = await this.db.queryOne<{ utxo_ref: string }>(
+        "SELECT utxo_ref FROM cip113_custody_utxos WHERE utxo_ref = ? AND status = 'unspent'",
+        [inRef],
+      );
       if (cust) {
-        this.db.loggedUpdate(
+        await this.db.loggedUpdate(
           blockSlot,
           blockHash,
           "cip113_custody_utxos",
@@ -1532,7 +1776,7 @@ export class CvsBlockIngestor {
       if (this.trackedVaults.has(stakeHash)) {
         if (
           this.historicalGuards.vaultsByPlBase.get(plBase)?.has(stakeHash) === true &&
-          this.isValidVaultCustodyPlBase(stakeHash, plBase)
+          (await this.isValidVaultCustodyPlBase(stakeHash, plBase))
         ) {
           role = "vault_custody";
           vaultId = stakeHash;
@@ -1570,9 +1814,10 @@ export class CvsBlockIngestor {
             resolvedVid = pairedClaim.vaultId.toLowerCase();
           } else {
             const reqRef = formatOutRef(esc.requestRef.transactionId, esc.requestRef.outputIndex);
-            const reqRow = this.db.sqlite
-              .prepare("SELECT vault_id FROM requests WHERE request_ref = ?")
-              .get(reqRef) as { vault_id: Hash28 } | undefined;
+            const reqRow = await this.db.queryOne<{ vault_id: Hash28 }>(
+              "SELECT vault_id FROM requests WHERE request_ref = ?",
+              [reqRef],
+            );
             if (reqRow && continuingStateVaults.has(reqRow.vault_id)) {
               resolvedVid = reqRow.vault_id;
             }
@@ -1591,7 +1836,7 @@ export class CvsBlockIngestor {
       }
 
       if (role !== null && vaultId !== null) {
-        const assetEntry = this.pickPrimaryCustodyAsset(vaultId, role, out.assets);
+        const assetEntry = await this.pickPrimaryCustodyAsset(vaultId, role, out.assets);
         const row: Cip113CustodyUtxoRow = {
           utxo_ref: out.utxoRef,
           vault_id: vaultId,
@@ -1607,7 +1852,7 @@ export class CvsBlockIngestor {
           created_slot: blockSlot,
           spent_slot: null,
         };
-        this.db.loggedInsert(blockSlot, blockHash, "cip113_custody_utxos", { ...row });
+        await this.db.loggedInsert(blockSlot, blockHash, "cip113_custody_utxos", { ...row });
         if (role === "request_escrow" && pairedRef !== null && reqEscrowRecovery !== null) {
           if (requestEscrowByPairedRef.has(pairedRef)) {
             duplicatePairedRefs.add(pairedRef);
@@ -1626,9 +1871,10 @@ export class CvsBlockIngestor {
     // Pass 5: Spent Requests & Created Requests (Tag 2 — opaque-body first!)
     // ------------------------------------------------------------------
     for (const inRef of inputRefStrs) {
-      const reqRow = this.db.sqlite
-        .prepare("SELECT request_ref, vault_id FROM requests WHERE request_ref = ? AND status = 'open'")
-        .get(inRef) as { request_ref: string; vault_id: Hash28 } | undefined;
+      const reqRow = await this.db.queryOne<{ request_ref: string; vault_id: Hash28 }>(
+        "SELECT request_ref, vault_id FROM requests WHERE request_ref = ? AND status = 'open'",
+        [inRef],
+      );
       if (reqRow) {
         const spendRed = guardSpendByInputRef.get(inRef);
         let nextStatus: RequestRow["status"];
@@ -1641,7 +1887,7 @@ export class CvsBlockIngestor {
         } else {
           nextStatus = continuingStateVaults.has(reqRow.vault_id) ? "settled" : "cancelled";
         }
-        this.db.loggedUpdate(
+        await this.db.loggedUpdate(
           blockSlot,
           blockHash,
           "requests",
@@ -1681,9 +1927,10 @@ export class CvsBlockIngestor {
         continue;
       }
 
-      const vaultRow = this.db.sqlite
-        .prepare("SELECT * FROM vaults WHERE vault_id = ?")
-        .get(vid) as VaultRow | undefined;
+      const vaultRow = await this.db.queryOne<VaultRow>(
+        "SELECT * FROM vaults WHERE vault_id = ?",
+        [vid],
+      );
       if (!vaultRow) continue;
 
       let bodyValid = false;
@@ -1717,7 +1964,7 @@ export class CvsBlockIngestor {
         allowPartialFill = body.allowPartialFill ? 1 : 0;
         epochId = body.epochId !== null ? body.epochId.toString() : null;
 
-        valueValid = this.verifyRequestValueValid(
+        valueValid = await this.verifyRequestValueValid(
           vaultRow,
           out,
           projected.recovery,
@@ -1749,7 +1996,7 @@ export class CvsBlockIngestor {
         }
       }
 
-      this.db.loggedInsert(blockSlot, blockHash, "requests", {
+      await this.db.loggedInsert(blockSlot, blockHash, "requests", {
         request_ref: out.utxoRef,
         vault_id: vid,
         parent_request_ref: parentRef,
@@ -1781,11 +2028,12 @@ export class CvsBlockIngestor {
     // Pass 6: Spent Claims & Created Claims (Tag 3)
     // ------------------------------------------------------------------
     for (const inRef of inputRefStrs) {
-      const claimRow = this.db.sqlite
-        .prepare("SELECT claim_ref FROM claims WHERE claim_ref = ? AND status = 'unclaimed'")
-        .get(inRef) as Pick<ClaimRow, "claim_ref"> | undefined;
+      const claimRow = await this.db.queryOne<Pick<ClaimRow, "claim_ref">>(
+        "SELECT claim_ref FROM claims WHERE claim_ref = ? AND status = 'unclaimed'",
+        [inRef],
+      );
       if (claimRow) {
-        this.db.loggedUpdate(
+        await this.db.loggedUpdate(
           blockSlot,
           blockHash,
           "claims",
@@ -1801,7 +2049,7 @@ export class CvsBlockIngestor {
 
     for (const [outIdx, claim] of claimOutputsByIndex.entries()) {
       const outRef = formatOutRef(txId, outIdx);
-      this.db.loggedInsert(blockSlot, blockHash, "claims", {
+      await this.db.loggedInsert(blockSlot, blockHash, "claims", {
         claim_ref: outRef,
         vault_id: claim.vaultId.toLowerCase(),
         request_ref: formatOutRef(claim.requestRef.transactionId, claim.requestRef.outputIndex),
@@ -1822,18 +2070,19 @@ export class CvsBlockIngestor {
     // Pass 7: Share UTxO & Holder Balance Tracking (`share_utxos` -> `share_holders`)
     // ------------------------------------------------------------------
     for (const inRef of inputRefStrs) {
-      const sUtxos = this.db.sqlite
-        .prepare("SELECT * FROM share_utxos WHERE utxo_ref = ? AND spent_slot IS NULL")
-        .all(inRef) as unknown as ShareUtxoRow[];
+      const sUtxos = await this.db.queryAll<ShareUtxoRow>(
+        "SELECT * FROM share_utxos WHERE utxo_ref = ? AND spent_slot IS NULL",
+        [inRef],
+      );
       for (const sUtxo of sUtxos) {
-        this.db.loggedUpdate(
+        await this.db.loggedUpdate(
           blockSlot,
           blockHash,
           "share_utxos",
           { utxo_ref: inRef, vault_id: sUtxo.vault_id },
           { spent_slot: blockSlot },
         );
-        this.adjustShareHolderBalance(
+        await this.adjustShareHolderBalance(
           blockSlot,
           blockHash,
           sUtxo.vault_id,
@@ -1865,7 +2114,7 @@ export class CvsBlockIngestor {
 
           if (holderCred === null) continue;
 
-          this.db.loggedInsert(blockSlot, blockHash, "share_utxos", {
+          await this.db.loggedInsert(blockSlot, blockHash, "share_utxos", {
             utxo_ref: out.utxoRef,
             vault_id: shareInfo.vaultId,
             holder_credential: holderCred,
@@ -1876,7 +2125,7 @@ export class CvsBlockIngestor {
             created_slot: blockSlot,
             spent_slot: null,
           });
-          this.adjustShareHolderBalance(blockSlot, blockHash, shareInfo.vaultId, holderCred, qty);
+          await this.adjustShareHolderBalance(blockSlot, blockHash, shareInfo.vaultId, holderCred, qty);
         }
       }
     }
@@ -1914,15 +2163,13 @@ export class CvsBlockIngestor {
             continue;
           }
 
-          const vaultRow = this.db.sqlite
-            .prepare("SELECT status, underlying_policy, underlying_name FROM vaults WHERE vault_id = ?")
-            .get(vid) as
-            | {
-                status: string;
-                underlying_policy: Hash28 | null;
-                underlying_name: HexString | null;
-              }
-            | undefined;
+          const vaultRow = await this.db.queryOne<{
+            status: string;
+            underlying_policy: Hash28 | null;
+            underlying_name: HexString | null;
+          }>("SELECT status, underlying_policy, underlying_name FROM vaults WHERE vault_id = ?", [
+            vid,
+          ]);
           if (!vaultRow || vaultRow.status !== "active") continue;
 
           const denomMatches =
@@ -1939,27 +2186,29 @@ export class CvsBlockIngestor {
           if (!validSQty(claim.netEquity)) continue;
           if (claim.netEquity !== claim.grossAssets - claim.totalLiabilities) continue;
 
-          const stateRow = this.db.sqlite
-            .prepare(
-              "SELECT idle_assets, economic_supply, managed_json FROM vault_states WHERE vault_id = ? AND is_current = 1",
-            )
-            .get(vid) as
-            | { idle_assets: string; economic_supply: string; managed_json: string | null }
-            | undefined;
+          const stateRow = await this.db.queryOne<{
+            idle_assets: string;
+            economic_supply: string;
+            managed_json: string | null;
+          }>(
+            "SELECT idle_assets, economic_supply, managed_json FROM vault_states WHERE vault_id = ? AND is_current = 1",
+            [vid],
+          );
 
           const refStateRow =
             claim.basis.kind === "OnChainSnapshot"
-              ? (this.db.sqlite
-                  .prepare(
-                    "SELECT idle_assets, economic_supply, managed_json FROM vault_states WHERE vault_id = ? AND utxo_tx_id = ? AND utxo_index = ?",
-                  )
-                  .get(
+              ? await this.db.queryOne<{
+                  idle_assets: string;
+                  economic_supply: string;
+                  managed_json: string | null;
+                }>(
+                  "SELECT idle_assets, economic_supply, managed_json FROM vault_states WHERE vault_id = ? AND utxo_tx_id = ? AND utxo_index = ?",
+                  [
                     vid,
                     claim.basis.stateRef.transactionId.toLowerCase(),
                     claim.basis.stateRef.outputIndex,
-                  ) as
-                  | { idle_assets: string; economic_supply: string; managed_json: string | null }
-                  | undefined)
+                  ],
+                )
               : undefined;
           const snapshotStateRow =
             claim.basis.kind === "OnChainSnapshot" ? (refStateRow ?? stateRow) : stateRow;
@@ -1998,7 +2247,7 @@ export class CvsBlockIngestor {
             provenance = "epoch_attested";
           }
 
-          this.db.loggedInsert(blockSlot, blockHash, "nav_snapshots", {
+          await this.db.loggedInsert(blockSlot, blockHash, "nav_snapshots", {
             vault_id: vid,
             basis_kind: basisKind,
             basis_key: basisKey,
@@ -2026,16 +2275,16 @@ export class CvsBlockIngestor {
     // ------------------------------------------------------------------
     // Pass 9: External-UTxO NAV Snapshot Invalidation (rollback-safe)
     // ------------------------------------------------------------------
-    if (this.activeNavDepUtxos.size > 0 && inputRefStrs.length > 0) {
+    if (this.hasAnyActiveNavDeps() && inputRefStrs.length > 0) {
       const hitRefs: string[] = [];
       for (const inRef of inputRefStrs) {
-        if (this.activeNavDepUtxos.has(inRef)) {
+        if (this.isNavDepActive(inRef)) {
           hitRefs.push(inRef);
         }
       }
       if (hitRefs.length > 0) {
         for (const ref of hitRefs) {
-          this.db.loggedUpsert(
+          await this.db.loggedUpsert(
             blockSlot,
             blockHash,
             "spent_nav_dep_utxos",
@@ -2044,20 +2293,20 @@ export class CvsBlockIngestor {
           );
         }
         const affectedSnapshotIds = new Set<number>();
-        const depStmt = this.db.sqlite.prepare(
-          `SELECT d.snapshot_id
-           FROM nav_snapshot_deps d
-           INNER JOIN nav_snapshots s ON s.id = d.snapshot_id
-           WHERE d.utxo_ref = ? AND s.invalidated_slot IS NULL`,
-        );
         for (const ref of hitRefs) {
-          const rows = depStmt.all(ref) as { snapshot_id: number }[];
+          const rows = await this.db.queryAll<{ snapshot_id: number }>(
+            `SELECT d.snapshot_id
+             FROM nav_snapshot_deps d
+             INNER JOIN nav_snapshots s ON s.id = d.snapshot_id
+             WHERE d.utxo_ref = ? AND s.invalidated_slot IS NULL`,
+            [ref],
+          );
           for (const row of rows) {
             affectedSnapshotIds.add(row.snapshot_id);
           }
         }
         for (const snapId of affectedSnapshotIds) {
-          this.db.loggedUpdate(
+          await this.db.loggedUpdate(
             blockSlot,
             blockHash,
             "nav_snapshots",
@@ -2067,22 +2316,22 @@ export class CvsBlockIngestor {
         }
         if (affectedSnapshotIds.size > 0) {
           const candidateRefs = new Set<string>(hitRefs);
-          const snapDepsStmt = this.db.sqlite.prepare(
-            "SELECT utxo_ref FROM nav_snapshot_deps WHERE snapshot_id = ?",
-          );
           for (const snapId of affectedSnapshotIds) {
-            const deps = snapDepsStmt.all(snapId) as { utxo_ref: string }[];
+            const deps = await this.db.queryAll<{ utxo_ref: string }>(
+              "SELECT utxo_ref FROM nav_snapshot_deps WHERE snapshot_id = ?",
+              [snapId],
+            );
             for (const d of deps) {
               candidateRefs.add(d.utxo_ref.toLowerCase());
             }
           }
-          this.pruneInactiveNavDepUtxos(candidateRefs);
+          await this.pruneInactiveNavDepUtxos(candidateRefs);
         }
       }
     }
   }
 
-  private indexConfigOutput(
+  private async indexConfigOutput(
     blockSlot: number,
     blockHash: Hash32,
     txId: Hash32,
@@ -2090,7 +2339,7 @@ export class CvsBlockIngestor {
     cfg: ConfigDatum,
     datumHex: HexString,
     templateVersion: number | null,
-  ): void {
+  ): Promise<void> {
     const vid = cfg.vaultId.toLowerCase();
     const cfgVer = clampSafeInt(cfg.configVersion);
     const termsJson = toJsonCanonical(extractVaultTermsForStorage(cfg));
@@ -2102,9 +2351,10 @@ export class CvsBlockIngestor {
     const shareKind =
       cfg.terms.shareProfile.kind === "Cip68Default" ? "cip68_default" : "cip113_programmable";
 
-    const existingVault = this.db.sqlite
-      .prepare("SELECT vault_id FROM vaults WHERE vault_id = ?")
-      .get(vid) as { vault_id: Hash28 } | undefined;
+    const existingVault = await this.db.queryOne<{ vault_id: Hash28 }>(
+      "SELECT vault_id FROM vaults WHERE vault_id = ?",
+      [vid],
+    );
 
     if (!existingVault) {
       const shareAsset = shareAssetOf(vid, cfg.terms.shareProfile);
@@ -2115,7 +2365,7 @@ export class CvsBlockIngestor {
           ? refNftNameOf(cfg.terms.shareProfile).toLowerCase()
           : null;
 
-      this.db.loggedInsert(blockSlot, blockHash, "vaults", {
+      await this.db.loggedInsert(blockSlot, blockHash, "vaults", {
         vault_id: vid,
         factory_policy: cfg.factoryPolicy?.toLowerCase() ?? null,
         template_version: templateVersion,
@@ -2140,7 +2390,7 @@ export class CvsBlockIngestor {
         closed_slot: null,
       });
 
-      this.db.loggedInsert(blockSlot, blockHash, "vault_configs", {
+      await this.db.loggedInsert(blockSlot, blockHash, "vault_configs", {
         vault_id: vid,
         config_version: cfgVer,
         utxo_tx_id: txId,
@@ -2155,18 +2405,19 @@ export class CvsBlockIngestor {
         slot: blockSlot,
       });
 
-      this.rebuildCachesFromDb();
+      await this.rebuildCachesFromDb();
       return;
     }
 
     // Existing vault: distinguish in-place ProposeUpdate/CancelUpdate vs ExecuteUpdate
-    const existingCfg = this.db.sqlite
-      .prepare("SELECT config_version FROM vault_configs WHERE vault_id = ? AND config_version = ?")
-      .get(vid, cfgVer) as Pick<VaultConfigRow, "config_version"> | undefined;
+    const existingCfg = await this.db.queryOne<Pick<VaultConfigRow, "config_version">>(
+      "SELECT config_version FROM vault_configs WHERE vault_id = ? AND config_version = ?",
+      [vid, cfgVer],
+    );
 
     if (existingCfg) {
       // In-place UPDATE (ProposeUpdate / CancelUpdate) — full prev_row_json logged!
-      this.db.loggedUpdate(
+      await this.db.loggedUpdate(
         blockSlot,
         blockHash,
         "vault_configs",
@@ -2184,7 +2435,7 @@ export class CvsBlockIngestor {
           slot: blockSlot,
         },
       );
-      this.db.loggedUpdate(
+      await this.db.loggedUpdate(
         blockSlot,
         blockHash,
         "vaults",
@@ -2193,11 +2444,12 @@ export class CvsBlockIngestor {
       );
     } else {
       // New config_version (ExecuteUpdate)
-      const prevCurrent = this.db.sqlite
-        .prepare("SELECT config_version FROM vault_configs WHERE vault_id = ? AND is_current = 1")
-        .get(vid) as Pick<VaultConfigRow, "config_version"> | undefined;
+      const prevCurrent = await this.db.queryOne<Pick<VaultConfigRow, "config_version">>(
+        "SELECT config_version FROM vault_configs WHERE vault_id = ? AND is_current = 1",
+        [vid],
+      );
       if (prevCurrent) {
-        this.db.loggedUpdate(
+        await this.db.loggedUpdate(
           blockSlot,
           blockHash,
           "vault_configs",
@@ -2205,7 +2457,7 @@ export class CvsBlockIngestor {
           { is_current: 0 },
         );
       }
-      this.db.loggedInsert(blockSlot, blockHash, "vault_configs", {
+      await this.db.loggedInsert(blockSlot, blockHash, "vault_configs", {
         vault_id: vid,
         config_version: cfgVer,
         utxo_tx_id: txId,
@@ -2219,7 +2471,7 @@ export class CvsBlockIngestor {
         is_current: 1,
         slot: blockSlot,
       });
-      this.db.loggedUpdate(
+      await this.db.loggedUpdate(
         blockSlot,
         blockHash,
         "vaults",
@@ -2230,26 +2482,27 @@ export class CvsBlockIngestor {
           updated_slot: blockSlot,
         },
       );
-      this.rebuildCachesFromDb();
+      await this.rebuildCachesFromDb();
     }
   }
 
-  private indexStateOutput(
+  private async indexStateOutput(
     blockSlot: number,
     blockHash: Hash32,
     txId: Hash32,
     outIdx: number,
     st: StateDatum,
     datumHex: HexString,
-  ): void {
+  ): Promise<void> {
     const vid = st.vaultId.toLowerCase();
     const seq = st.sequence.toString();
 
-    const prevCurrent = this.db.sqlite
-      .prepare("SELECT sequence FROM vault_states WHERE vault_id = ? AND is_current = 1")
-      .get(vid) as Pick<VaultStateRow, "sequence"> | undefined;
+    const prevCurrent = await this.db.queryOne<Pick<VaultStateRow, "sequence">>(
+      "SELECT sequence FROM vault_states WHERE vault_id = ? AND is_current = 1",
+      [vid],
+    );
     if (prevCurrent && prevCurrent.sequence !== seq) {
-      this.db.loggedUpdate(
+      await this.db.loggedUpdate(
         blockSlot,
         blockHash,
         "vault_states",
@@ -2258,7 +2511,7 @@ export class CvsBlockIngestor {
       );
     }
 
-    this.db.loggedUpsert(
+    await this.db.loggedUpsert(
       blockSlot,
       blockHash,
       "vault_states",
@@ -2286,7 +2539,7 @@ export class CvsBlockIngestor {
       },
     );
 
-    this.db.loggedUpdate(
+    await this.db.loggedUpdate(
       blockSlot,
       blockHash,
       "vaults",
@@ -2300,10 +2553,11 @@ export class CvsBlockIngestor {
       for (const ps of st.managed.positionSlots) {
         const sid = ps.slotId.toLowerCase();
         activeIds.add(sid);
-        const existing = this.db.sqlite
-          .prepare("SELECT * FROM position_slots WHERE vault_id = ? AND slot_id = ?")
-          .get(vid, sid) as PositionSlotRow | undefined;
-        this.db.loggedUpsert(
+        const existing = await this.db.queryOne<PositionSlotRow>(
+          "SELECT * FROM position_slots WHERE vault_id = ? AND slot_id = ?",
+          [vid, sid],
+        );
+        await this.db.loggedUpsert(
           blockSlot,
           blockHash,
           "position_slots",
@@ -2322,12 +2576,13 @@ export class CvsBlockIngestor {
           },
         );
       }
-      const openRows = this.db.sqlite
-        .prepare("SELECT slot_id FROM position_slots WHERE vault_id = ? AND status = 'open'")
-        .all(vid) as { slot_id: Hash32 }[];
+      const openRows = await this.db.queryAll<{ slot_id: Hash32 }>(
+        "SELECT slot_id FROM position_slots WHERE vault_id = ? AND status = 'open'",
+        [vid],
+      );
       for (const row of openRows) {
         if (!activeIds.has(row.slot_id)) {
-          this.db.loggedUpdate(
+          await this.db.loggedUpdate(
             blockSlot,
             blockHash,
             "position_slots",
@@ -2339,19 +2594,20 @@ export class CvsBlockIngestor {
     }
   }
 
-  private indexFinalizeClose(
+  private async indexFinalizeClose(
     blockSlot: number,
     blockHash: Hash32,
     vaultId: Hash28,
     inputRefSet: ReadonlySet<string>,
     mintMap: ReadonlyMap<string, bigint>,
-  ): void {
-    const vault = this.db.sqlite
-      .prepare("SELECT status, ref_nft_name FROM vaults WHERE vault_id = ?")
-      .get(vaultId) as { status: string; ref_nft_name: HexString | null } | undefined;
+  ): Promise<void> {
+    const vault = await this.db.queryOne<{ status: string; ref_nft_name: HexString | null }>(
+      "SELECT status, ref_nft_name FROM vaults WHERE vault_id = ?",
+      [vaultId],
+    );
     if (!vault || vault.status === "closed") return;
 
-    this.db.loggedUpdate(
+    await this.db.loggedUpdate(
       blockSlot,
       blockHash,
       "vaults",
@@ -2363,11 +2619,12 @@ export class CvsBlockIngestor {
       },
     );
 
-    const curCfg = this.db.sqlite
-      .prepare("SELECT config_version FROM vault_configs WHERE vault_id = ? AND is_current = 1")
-      .get(vaultId) as { config_version: number } | undefined;
+    const curCfg = await this.db.queryOne<{ config_version: number }>(
+      "SELECT config_version FROM vault_configs WHERE vault_id = ? AND is_current = 1",
+      [vaultId],
+    );
     if (curCfg) {
-      this.db.loggedUpdate(
+      await this.db.loggedUpdate(
         blockSlot,
         blockHash,
         "vault_configs",
@@ -2376,11 +2633,12 @@ export class CvsBlockIngestor {
       );
     }
 
-    const curSt = this.db.sqlite
-      .prepare("SELECT sequence FROM vault_states WHERE vault_id = ? AND is_current = 1")
-      .get(vaultId) as { sequence: string } | undefined;
+    const curSt = await this.db.queryOne<{ sequence: string }>(
+      "SELECT sequence FROM vault_states WHERE vault_id = ? AND is_current = 1",
+      [vaultId],
+    );
     if (curSt) {
-      this.db.loggedUpdate(
+      await this.db.loggedUpdate(
         blockSlot,
         blockHash,
         "vault_states",
@@ -2389,14 +2647,14 @@ export class CvsBlockIngestor {
       );
     }
 
-    const meta = this.db.sqlite
-      .prepare("SELECT vault_id, ref_utxo_ref, status FROM metadata_cip68 WHERE vault_id = ?")
-      .get(vaultId) as Pick<MetadataCip68Row, "vault_id" | "ref_utxo_ref" | "status"> | undefined;
+    const meta = await this.db.queryOne<
+      Pick<MetadataCip68Row, "vault_id" | "ref_utxo_ref" | "status">
+    >("SELECT vault_id, ref_utxo_ref, status FROM metadata_cip68 WHERE vault_id = ?", [vaultId]);
     const refNftBurned =
       (meta !== undefined && inputRefSet.has(meta.ref_utxo_ref)) ||
       (vault.ref_nft_name !== null && mintMap.get(assetKey(vaultId, vault.ref_nft_name)) === -1n);
     if (meta && meta.status !== "burned" && refNftBurned) {
-      this.db.loggedUpdate(
+      await this.db.loggedUpdate(
         blockSlot,
         blockHash,
         "metadata_cip68",
@@ -2405,13 +2663,14 @@ export class CvsBlockIngestor {
       );
     }
 
-    this.rebuildCachesFromDb();
+    await this.rebuildCachesFromDb();
   }
 
-  private isAllowedVaultAdapter(vaultId: Hash28, adapterHash: Hash28): boolean {
-    const cfgRow = this.db.sqlite
-      .prepare("SELECT terms_json FROM vault_configs WHERE vault_id = ? AND is_current = 1")
-      .get(vaultId) as { terms_json: string } | undefined;
+  private async isAllowedVaultAdapter(vaultId: Hash28, adapterHash: Hash28): Promise<boolean> {
+    const cfgRow = await this.db.queryOne<{ terms_json: string }>(
+      "SELECT terms_json FROM vault_configs WHERE vault_id = ? AND is_current = 1",
+      [vaultId],
+    );
     if (!cfgRow) return false;
     try {
       const terms = JSON.parse(cfgRow.terms_json) as {
@@ -2425,10 +2684,11 @@ export class CvsBlockIngestor {
     }
   }
 
-  private isValidVaultCustodyPlBase(vaultId: Hash28, plBase: Hash28): boolean {
-    const vRow = this.db.sqlite
-      .prepare("SELECT underlying_cip113_json FROM vaults WHERE vault_id = ?")
-      .get(vaultId) as { underlying_cip113_json: string | null } | undefined;
+  private async isValidVaultCustodyPlBase(vaultId: Hash28, plBase: Hash28): Promise<boolean> {
+    const vRow = await this.db.queryOne<{ underlying_cip113_json: string | null }>(
+      "SELECT underlying_cip113_json FROM vaults WHERE vault_id = ?",
+      [vaultId],
+    );
     if (vRow?.underlying_cip113_json) {
       try {
         const ref = JSON.parse(vRow.underlying_cip113_json) as { programmableLogicBase?: string };
@@ -2446,10 +2706,10 @@ export class CvsBlockIngestor {
     return false;
   }
 
-  private getExpectedCip113PlBaseForOffer(
+  private async getExpectedCip113PlBaseForOffer(
     vault: VaultRow,
     kind: "deposit" | "redeem",
-  ): Hash28 | null {
+  ): Promise<Hash28 | null> {
     if (kind === "deposit") {
       if (!vault.underlying_cip113_json) return null;
       try {
@@ -2459,9 +2719,10 @@ export class CvsBlockIngestor {
         return null;
       }
     }
-    const cfgRow = this.db.sqlite
-      .prepare("SELECT terms_json FROM vault_configs WHERE vault_id = ? AND is_current = 1")
-      .get(vault.vault_id) as { terms_json: string } | undefined;
+    const cfgRow = await this.db.queryOne<{ terms_json: string }>(
+      "SELECT terms_json FROM vault_configs WHERE vault_id = ? AND is_current = 1",
+      [vault.vault_id],
+    );
     if (!cfgRow) return null;
     try {
       const terms = JSON.parse(cfgRow.terms_json) as {
@@ -2474,16 +2735,17 @@ export class CvsBlockIngestor {
     }
   }
 
-  private pickPrimaryCustodyAsset(
+  private async pickPrimaryCustodyAsset(
     vaultId: Hash28,
     role: "vault_custody" | "request_escrow" | "claim_escrow",
     assets: ReadonlyMap<string, bigint>,
-  ): { readonly policy: Hash28; readonly name: HexString; readonly quantity: bigint } {
-    const v = this.db.sqlite
-      .prepare("SELECT underlying_policy, underlying_name, share_asset_policy, share_asset_name FROM vaults WHERE vault_id = ?")
-      .get(vaultId) as
-      | Pick<VaultRow, "underlying_policy" | "underlying_name" | "share_asset_policy" | "share_asset_name">
-      | undefined;
+  ): Promise<{ readonly policy: Hash28; readonly name: HexString; readonly quantity: bigint }> {
+    const v = await this.db.queryOne<
+      Pick<VaultRow, "underlying_policy" | "underlying_name" | "share_asset_policy" | "share_asset_name">
+    >(
+      "SELECT underlying_policy, underlying_name, share_asset_policy, share_asset_name FROM vaults WHERE vault_id = ?",
+      [vaultId],
+    );
 
     if (v?.underlying_policy && v.underlying_name !== null) {
       const uk = assetKey(v.underlying_policy, v.underlying_name);
@@ -2515,7 +2777,7 @@ export class CvsBlockIngestor {
     return { policy: "00".repeat(28), name: "", quantity: 0n };
   }
 
-  private verifyRequestValueValid(
+  private async verifyRequestValueValid(
     vault: VaultRow,
     out: ParsedOutput,
     reqRecovery: RecoveryHeader,
@@ -2525,7 +2787,7 @@ export class CvsBlockIngestor {
     settlerFee: bigint,
     pairedEscrow: IndexedRequestEscrow | null,
     hasDuplicatePairedEscrow: boolean,
-  ): boolean {
+  ): Promise<boolean> {
     const minAda = carryLovelace + settlerFee;
     const isCip113Offered =
       (kind === "deposit" && vault.underlying_cip113_json !== null) ||
@@ -2539,7 +2801,7 @@ export class CvsBlockIngestor {
         kind === "deposit" ? vault.underlying_policy : vault.share_asset_policy;
       const expectedName =
         kind === "deposit" ? vault.underlying_name : vault.share_asset_name;
-      const expectedPlBase = this.getExpectedCip113PlBaseForOffer(vault, kind);
+      const expectedPlBase = await this.getExpectedCip113PlBaseForOffer(vault, kind);
       if (expectedPolicy === null || expectedName === null || expectedPlBase === null) {
         return false;
       }
@@ -2590,23 +2852,24 @@ export class CvsBlockIngestor {
     return out.lovelace === minAda && out.assets.size === 1 && heldShares === offered;
   }
 
-  private adjustShareHolderBalance(
+  private async adjustShareHolderBalance(
     blockSlot: number,
     blockHash: Hash32,
     vaultId: Hash28,
     holderCredential: string,
     delta: bigint,
-  ): void {
-    const existing = this.db.sqlite
-      .prepare("SELECT balance FROM share_holders WHERE vault_id = ? AND holder_credential = ?")
-      .get(vaultId, holderCredential) as Pick<ShareHolderRow, "balance"> | undefined;
+  ): Promise<void> {
+    const existing = await this.db.queryOne<Pick<ShareHolderRow, "balance">>(
+      "SELECT balance FROM share_holders WHERE vault_id = ? AND holder_credential = ?",
+      [vaultId, holderCredential],
+    );
 
     const prev = existing ? BigInt(existing.balance) : 0n;
     const next = prev + delta;
 
     if (next <= 0n) {
       if (existing) {
-        this.db.loggedDelete(blockSlot, blockHash, "share_holders", {
+        await this.db.loggedDelete(blockSlot, blockHash, "share_holders", {
           vault_id: vaultId,
           holder_credential: holderCredential,
         });
@@ -2614,7 +2877,7 @@ export class CvsBlockIngestor {
       return;
     }
 
-    this.db.loggedUpsert(
+    await this.db.loggedUpsert(
       blockSlot,
       blockHash,
       "share_holders",

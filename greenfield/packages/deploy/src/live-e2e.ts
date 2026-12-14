@@ -935,7 +935,7 @@ async function runUplcE2eScenario(opts: RunCvsE2eScenarioOptions): Promise<CvsE2
       `canonical fork rollForward slot=${canonicalForkSlot}`,
     );
 
-    const latestCursor = db.getLatestCursor();
+    const latestCursor = await db.getLatestCursor();
     const reorgVerified =
       latestCursor !== null &&
       latestCursor.slot === canonicalForkSlot &&
@@ -1003,7 +1003,7 @@ async function runUplcE2eScenario(opts: RunCvsE2eScenarioOptions): Promise<CvsE2
     if (ogmiosServer) {
       await ogmiosServer.close();
     }
-    db?.close();
+    await db?.close();
   }
 }
 

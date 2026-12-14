@@ -3273,7 +3273,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 6: Closed-Loop Keeper Pipeline", () 
     const cfg = decodeConfigDatum(genOut[0]!.datum!);
     let slot = Number((NOW_MS - SLOT_CFG.zeroTimeMs) / SLOT_CFG.slotLengthMs + SLOT_CFG.zeroSlot);
 
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot,
       blockHash: "b1".repeat(32),
       height: 1,
@@ -3329,7 +3329,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 6: Closed-Loop Keeper Pipeline", () 
     );
 
     slot += 20;
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot,
       blockHash: "b2".repeat(32),
       height: 2,
@@ -3339,7 +3339,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 6: Closed-Loop Keeper Pipeline", () 
     // Advance chain time past req2's deadline (+150s) while req1 remains active (+3000s)
     const keeperNowMs = NOW_MS + 150_000n;
     slot = Number((keeperNowMs - SLOT_CFG.zeroTimeMs) / SLOT_CFG.slotLengthMs + SLOT_CFG.zeroSlot);
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot,
       blockHash: "b3".repeat(32),
       height: 3,
@@ -3399,7 +3399,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 6: Closed-Loop Keeper Pipeline", () 
     }
 
     slot += 10;
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot,
       blockHash: "b4".repeat(32),
       height: 4,
@@ -3425,7 +3425,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 6: Closed-Loop Keeper Pipeline", () 
     }
 
     slot += 10;
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot,
       blockHash: "b5".repeat(32),
       height: 5,

@@ -18,6 +18,20 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: cvs_ci_password
+          POSTGRES_DB: cvs_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -70,6 +84,8 @@ jobs:
 
       - name: Run full test suite (compiled dist/ and dev src/)
         working-directory: greenfield
+        env:
+          CVS_TEST_POSTGRES_URL: postgres://postgres:cvs_ci_password@127.0.0.1:5432/cvs_test
         run: |
           npm run test:dist
           npm test

@@ -18,20 +18,20 @@ export function registerHealthRoutes(
   engine: CvsReadEngine,
   helpers: HttpResponseHelpers,
 ): void {
-  app.get("/v1/health/live", (c) => {
-    const res = engine.healthLive();
+  app.get("/v1/health/live", async (c) => {
+    const res = await engine.healthLive();
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/health/live", helpers.methodNotAllowed(["GET"]));
 
-  app.get("/v1/health/ready", (c) => {
-    const res = engine.healthReady();
+  app.get("/v1/health/ready", async (c) => {
+    const res = await engine.healthReady();
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/health/ready", helpers.methodNotAllowed(["GET"]));
 
-  app.get("/v1/status", (c) => {
-    const res = engine.getStatus();
+  app.get("/v1/status", async (c) => {
+    const res = await engine.getStatus();
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/status", helpers.methodNotAllowed(["GET"]));

@@ -4,6 +4,12 @@
 // including live `findIntersection`, `nextBlock` (`forward`), and chain-reorg `backward` rollbacks.
 
 import { createHash } from "node:crypto";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { hexToBytes, type Hash32, type HexString } from "@cvs/core";
@@ -169,6 +175,7 @@ export interface OgmiosWsTestServerOptions {
   readonly port?: number;
   readonly initialSlot?: number;
   readonly slotStep?: number;
+  readonly network?: string;
 }
 
 export interface PushBlockOptions {
@@ -179,13 +186,17 @@ export interface PushBlockOptions {
 interface ClientSession {
   readonly ws: WebSocket;
   readonly queue: OgmiosNextBlockResult[];
-  readonly pendingNextBlockIds: (string | number)[];
+  readonly pendingNextBlockIds: unknown[];
 }
 
 export class OgmiosWsTestServer {
   private readonly host: string;
   private readonly requestedPort: number;
   private readonly slotStep: number;
+  private readonly network: string;
+  private readonly startTimeIso: string = new Date().toISOString();
+  private lastTipUpdateIso: string = new Date().toISOString();
+  private httpServer: HttpServer | null = null;
   private wss: WebSocketServer | null = null;
   private startPromise: Promise<string> | null = null;
   private boundPort: number | null = null;
@@ -193,11 +204,14 @@ export class OgmiosWsTestServer {
   private readonly blocks: OgmiosBlock[] = [];
   private nextDefaultSlot: number;
   private blockSeq = 0;
+  private totalConnections = 0;
+  private totalMessages = 0;
 
   constructor(opts: OgmiosWsTestServerOptions = {}) {
     this.host = opts.host ?? "127.0.0.1";
     this.requestedPort = opts.port ?? 0;
     this.slotStep = opts.slotStep ?? 20;
+    this.network = opts.network ?? "preview";
     this.nextDefaultSlot = opts.initialSlot ?? 100;
   }
 
@@ -226,22 +240,26 @@ export class OgmiosWsTestServer {
   }
 
   async start(): Promise<string> {
-    if (this.wss !== null && this.boundPort !== null) return this.url;
+    if (this.wss !== null && this.httpServer !== null && this.boundPort !== null) return this.url;
     if (this.startPromise !== null) return this.startPromise;
 
     const runStart = async (): Promise<string> => {
-      const wss = new WebSocketServer({ host: this.host, port: this.requestedPort });
+      const httpServer = createServer((req, res) => {
+        this.handleHttpRequest(req, res);
+      });
+      const wss = new WebSocketServer({ server: httpServer });
+      this.httpServer = httpServer;
       this.wss = wss;
 
       try {
         await new Promise<void>((resolve, reject) => {
           const onError = (err: Error) => {
-            wss.off("listening", onListening);
+            httpServer.off("listening", onListening);
             reject(err);
           };
           const onListening = () => {
-            wss.off("error", onError);
-            const addr = wss.address() as AddressInfo | null;
+            httpServer.off("error", onError);
+            const addr = httpServer.address() as AddressInfo | null;
             if (!addr || typeof addr === "string") {
               reject(new Error("OgmiosWsTestServer failed to resolve bound address"));
               return;
@@ -249,25 +267,37 @@ export class OgmiosWsTestServer {
             this.boundPort = addr.port;
             resolve();
           };
-          wss.once("error", onError);
-          wss.once("listening", onListening);
+          httpServer.once("error", onError);
+          httpServer.once("listening", onListening);
+          httpServer.listen(this.requestedPort, this.host);
         });
       } catch (err) {
         this.wss = null;
+        this.httpServer = null;
         this.boundPort = null;
         try {
           wss.close();
         } catch {
           // ignore
         }
+        try {
+          httpServer.close();
+        } catch {
+          // ignore
+        }
         throw err;
       }
+
+      httpServer.on("error", () => {
+        // prevent unhandled server error event from crashing the process
+      });
 
       wss.on("error", () => {
         // prevent unhandled server error event from crashing the process
       });
 
       wss.on("connection", (ws) => {
+        this.totalConnections += 1;
         const session: ClientSession = {
           ws,
           queue: [],
@@ -276,6 +306,7 @@ export class OgmiosWsTestServer {
         this.clients.add(session);
 
         ws.on("message", (raw) => {
+          this.totalMessages += 1;
           this.handleClientMessage(session, raw.toString("utf8"));
         });
         ws.on("close", () => {
@@ -295,9 +326,27 @@ export class OgmiosWsTestServer {
     return this.startPromise;
   }
 
+  /** Force-disconnect all connected WebSocket clients (for testing reconnect/resume flows). */
+  disconnectAllClients(code = 1012, reason = "server-reset"): void {
+    for (const session of [...this.clients]) {
+      try {
+        session.ws.close(code, reason);
+      } catch {
+        try {
+          session.ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.clients.clear();
+  }
+
   async close(): Promise<void> {
     const wss = this.wss;
+    const httpServer = this.httpServer;
     this.wss = null;
+    this.httpServer = null;
     this.boundPort = null;
     for (const session of this.clients) {
       try {
@@ -307,10 +356,65 @@ export class OgmiosWsTestServer {
       }
     }
     this.clients.clear();
-    if (!wss) return;
-    await new Promise<void>((resolve) => {
-      wss.close(() => resolve());
+    if (wss) {
+      await new Promise<void>((resolve) => {
+        wss.close(() => resolve());
+      });
+    }
+    if (httpServer) {
+      httpServer.closeIdleConnections?.();
+      httpServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+      });
+    }
+  }
+
+  private handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
+    const pathname = (req.url ?? "/").split("?")[0] ?? "/";
+    if (req.method === "GET" && pathname === "/health") {
+      const tip = this.getTip();
+      const payload = {
+        startTime: this.startTimeIso,
+        lastKnownTip: tip,
+        lastTipUpdate: this.lastTipUpdateIso,
+        networkSynchronization: 1.0,
+        currentEra: "conway",
+        metrics: {
+          activeConnections: this.clients.size,
+          runtimeStats: {
+            cpuTime: 0,
+            currentHeapSize: 0,
+            gcCpuTime: 0,
+            maxHeapSize: 0,
+          },
+          sessionDurations: { max: 0, mean: 0, min: 0 },
+          totalConnections: this.totalConnections,
+          totalMessages: this.totalMessages,
+          totalUnrouted: 0,
+        },
+        connectionStatus: "connected",
+        currentEpoch: 0,
+        slotInEpoch: 0,
+        version: "v6.11.0",
+        network: this.network,
+      };
+      const body = JSON.stringify(payload);
+      res.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+        "content-length": Buffer.byteLength(body, "utf8"),
+      });
+      res.end(body);
+      return;
+    }
+
+    const notFound = JSON.stringify({ error: "Not Found" });
+    res.writeHead(404, {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": Buffer.byteLength(notFound, "utf8"),
     });
+    res.end(notFound);
   }
 
   /**
@@ -348,6 +452,7 @@ export class OgmiosWsTestServer {
     };
 
     this.blocks.push(block);
+    this.lastTipUpdateIso = new Date().toISOString();
     const tip = this.getTip();
     this.broadcast({ direction: "forward", tip, block });
     return block;
@@ -378,6 +483,7 @@ export class OgmiosWsTestServer {
       targetPoint = { slot: target.slot!, id: target.id };
     }
 
+    this.lastTipUpdateIso = new Date().toISOString();
     const tip = this.getTip();
     this.broadcast({ direction: "backward", tip, point: targetPoint });
     return targetPoint;
@@ -405,13 +511,13 @@ export class OgmiosWsTestServer {
       session.queue.length > 0 &&
       session.ws.readyState === session.ws.OPEN
     ) {
-      const reqId = session.pendingNextBlockIds.shift()!;
+      const reqId = session.pendingNextBlockIds.shift();
       const nextEvent = session.queue.shift()!;
       this.sendJson(session, {
         jsonrpc: "2.0",
         method: "nextBlock",
         result: nextEvent,
-        id: reqId,
+        ...(reqId !== undefined ? { id: reqId } : {}),
       });
     }
   }
@@ -440,8 +546,7 @@ export class OgmiosWsTestServer {
 
     const reqObj = rawParsed as Record<string, unknown>;
     const rawId = reqObj["id"];
-    const reqId: string | number | null =
-      typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
+    const reqId: unknown = rawId === undefined ? null : rawId;
     const method = reqObj["method"];
     if (typeof method !== "string") {
       this.sendJson(session, {
@@ -562,15 +667,7 @@ export class OgmiosWsTestServer {
     }
 
     if (method === "nextBlock") {
-      if (reqId === null) {
-        this.sendJson(session, {
-          jsonrpc: "2.0",
-          error: { code: -32600, message: "Invalid Request: nextBlock requires string or number id" },
-          id: null,
-        });
-        return;
-      }
-      session.pendingNextBlockIds.push(reqId);
+      session.pendingNextBlockIds.push(rawId);
       this.flushClient(session);
       return;
     }

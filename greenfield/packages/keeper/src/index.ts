@@ -7,6 +7,19 @@ export * from "./claims.ts";
 export * from "./recovery.ts";
 export * from "./fee-collector.ts";
 export * from "./runner.ts";
+export * from "./daemon/config.ts";
+export * from "./daemon/live-adapter.ts";
+export * from "./daemon/ops.ts";
+export {
+  formatKeeperUsage,
+  main as runKeeperCli,
+  runKeeperDaemon,
+  type KeeperCliIo,
+  type KeeperDaemonHandle,
+  type KeeperSignalTarget,
+  type RunKeeperDaemonOptions,
+  type RunKeeperDaemonResult,
+} from "./cli.ts";
 export {
   bech32Decode,
   enrichManagedCompanionCustody,

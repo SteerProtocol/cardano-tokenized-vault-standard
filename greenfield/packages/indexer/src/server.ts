@@ -144,7 +144,13 @@ export function createIndexerRouter(
         return { status: 204, headers: resHeaders, body: null };
       }
       const text = await res.text();
-      const parsedBody = text.length > 0 ? (JSON.parse(text) as unknown) : null;
+      const contentType = resHeaders["content-type"] ?? "";
+      const parsedBody =
+        text.length === 0
+          ? null
+          : contentType.includes("application/json")
+            ? (JSON.parse(text) as unknown)
+            : text;
       return { status: res.status, headers: resHeaders, body: parsedBody };
     } catch (err) {
       if (err instanceof ReadEngineHttpError) {
@@ -308,7 +314,13 @@ export function createFetchHandler(router: IndexerRouter): typeof fetch {
       body: bodyBytes,
     });
 
-    const payload = res.body === null ? null : JSON.stringify(res.body);
+    const contentType = res.headers["content-type"] ?? "";
+    const payload =
+      res.body === null
+        ? null
+        : typeof res.body === "string" && !contentType.includes("application/json")
+          ? res.body
+          : JSON.stringify(res.body);
     return new Response(payload, {
       status: res.status,
       headers: res.headers,

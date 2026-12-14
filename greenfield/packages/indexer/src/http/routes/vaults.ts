@@ -105,7 +105,7 @@ export function registerVaultRoutes(
   helpers: VaultRouteHelpers,
 ): void {
   // 4. GET /v1/vaults
-  app.get("/v1/vaults", (c: Context) => {
+  app.get("/v1/vaults", async (c: Context) => {
     const rawQuery = ListVaultsQuerySchema.parse(extractSearchParamsRecord(c.req.url));
     const params: ListVaultsParams = {
       ...(rawQuery.factory !== undefined ? { factory: rawQuery.factory } : {}),
@@ -125,22 +125,22 @@ export function registerVaultRoutes(
         ? { limit: parseOptionalIntParam(rawQuery.limit, "limit") }
         : {}),
     };
-    const res = engine.listVaults(params);
+    const res = await engine.listVaults(params);
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/vaults", helpers.methodNotAllowed(["GET"]));
 
   // 10. GET /v1/discover
-  app.get("/v1/discover", (c: Context) => {
+  app.get("/v1/discover", async (c: Context) => {
     const share = new URL(c.req.url).searchParams.get("share");
-    const res = engine.discoverByShare(share);
+    const res = await engine.discoverByShare(share);
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/discover", helpers.methodNotAllowed(["GET"]));
 
   // 5. GET /v1/vaults/{vaultId}
-  app.get("/v1/vaults/:vaultId", (c) => {
-    const res = engine.getVault(c.req.param("vaultId") ?? "");
+  app.get("/v1/vaults/:vaultId", async (c) => {
+    const res = await engine.getVault(c.req.param("vaultId") ?? "");
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/vaults/:vaultId", helpers.methodNotAllowed(["GET"]));
@@ -149,13 +149,13 @@ export function registerVaultRoutes(
   app.post("/v1/vaults/:vaultId/read", async (c) => {
     const rawBytes = await helpers.readRawBodyBytes(c.req.raw);
     const bodyObj = parseReadRequestBody(rawBytes);
-    const res = engine.readVault(c.req.param("vaultId") ?? "", bodyObj);
+    const res = await engine.readVault(c.req.param("vaultId") ?? "", bodyObj);
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/vaults/:vaultId/read", helpers.methodNotAllowed(["POST"]));
 
   // 7. GET /v1/vaults/{vaultId}/requests
-  app.get("/v1/vaults/:vaultId/requests", (c) => {
+  app.get("/v1/vaults/:vaultId/requests", async (c) => {
     const rawQuery = ListRequestsQuerySchema.parse(extractSearchParamsRecord(c.req.url));
     const params: ListRequestsParams = {
       ...(rawQuery.status !== undefined
@@ -173,13 +173,13 @@ export function registerVaultRoutes(
         ? { limit: parseOptionalIntParam(rawQuery.limit, "limit") }
         : {}),
     };
-    const res = engine.listRequests(c.req.param("vaultId") ?? "", params);
+    const res = await engine.listRequests(c.req.param("vaultId") ?? "", params);
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/vaults/:vaultId/requests", helpers.methodNotAllowed(["GET"]));
 
   // 8. GET /v1/vaults/{vaultId}/claims
-  app.get("/v1/vaults/:vaultId/claims", (c) => {
+  app.get("/v1/vaults/:vaultId/claims", async (c) => {
     const rawQuery = ListClaimsQuerySchema.parse(extractSearchParamsRecord(c.req.url));
     const params: ListClaimsParams = {
       ...(rawQuery.status !== undefined
@@ -192,14 +192,14 @@ export function registerVaultRoutes(
         ? { limit: parseOptionalIntParam(rawQuery.limit, "limit") }
         : {}),
     };
-    const res = engine.listClaims(c.req.param("vaultId") ?? "", params);
+    const res = await engine.listClaims(c.req.param("vaultId") ?? "", params);
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/vaults/:vaultId/claims", helpers.methodNotAllowed(["GET"]));
 
   // 9. GET /v1/vaults/{vaultId}/nav
-  app.get("/v1/vaults/:vaultId/nav", (c) => {
-    const res = engine.getNav(c.req.param("vaultId") ?? "");
+  app.get("/v1/vaults/:vaultId/nav", async (c) => {
+    const res = await engine.getNav(c.req.param("vaultId") ?? "");
     return helpers.json(c, res.status, res.body);
   });
   app.all("/v1/vaults/:vaultId/nav", helpers.methodNotAllowed(["GET"]));

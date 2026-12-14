@@ -207,7 +207,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     // Block 1: Ingest Genesis Conway CBOR directly into @cvs/indexer
     const baseSlot = 100_000;
     const basePosixMs = SLOT_CFG.zeroTimeMs + BigInt(baseSlot - Number(SLOT_CFG.zeroSlot)) * 1000n;
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot: baseSlot,
       blockHash: "b1".repeat(32),
       height: 1,
@@ -283,7 +283,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     );
 
     const badReqTxId = "22".repeat(32);
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot: baseSlot + 10,
       blockHash: "b2".repeat(32),
       height: 2,
@@ -368,7 +368,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     assert.equal(tick1Submitted.length, 2); // SettleBatch + ExpiryRefund!
 
     // 5. Block 3: Ingest Keeper's real Conway CBOR SettleBatch + ExpiryRefund into @cvs/indexer!
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot: baseSlot + 40,
       blockHash: "b3".repeat(32),
       height: 3,
@@ -395,7 +395,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     assert.equal(tick2Submitted.length, 1);
 
     // 7. Block 4: Ingest Keeper's DeliverClaims Conway CBOR into @cvs/indexer!
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot: baseSlot + 60,
       blockHash: "b4".repeat(32),
       height: 4,
@@ -413,7 +413,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     assert.equal(readOwn.ownership?.claims.length, 0);
 
     // 8. Chain Rollback Reorg back to Block 3 (undoing DeliverClaims cleanly!)
-    const rb = ingestor.rollbackToSlot(baseSlot + 40);
+    const rb = await ingestor.rollbackToSlot(baseSlot + 40);
     assert.ok(rb.replayedEntries > 0);
     const unclaimedAfterReorg = await client.listClaims(vaultId, { status: "unclaimed" });
     assert.equal(unclaimedAfterReorg.items.length, 1);
@@ -424,7 +424,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     assert.equal(readOwnAfterReorg.ownership?.balance, "0");
     assert.equal(readOwnAfterReorg.ownership?.claims.length, 1);
 
-    db.close();
+    await db.close();
   });
 
   it("C9: runs real ADA vault closed-loop E2E: Genesis -> Deposit 50 ADA -> SettleBatch (52 ADA state) -> Redeem 20 ADA -> SettleBatch (32 ADA state) -> Rollback Reorg", async () => {
@@ -552,7 +552,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     // Block 1: Ingest ADA Vault Genesis Conway CBOR
     const baseSlot = 200_000;
     const basePosixMs = SLOT_CFG.zeroTimeMs + BigInt(baseSlot - Number(SLOT_CFG.zeroSlot)) * 1000n;
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot: baseSlot,
       blockHash: "a1".repeat(32),
       height: 1,
@@ -590,7 +590,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     const depSigned = await adapter.signTx(depEval);
     await adapter.submitTx(depSigned);
 
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot: baseSlot + 10,
       blockHash: "a2".repeat(32),
       height: 2,
@@ -651,7 +651,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     const userShareOut = settleDepDecoded.body.outputs[userShareOutIdx]!;
 
     // Block 3: Ingest Deposit SettleBatch Conway CBOR
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot: baseSlot + 20,
       blockHash: "a3".repeat(32),
       height: 3,
@@ -714,7 +714,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     const redeemSigned = await adapter.signTx(redeemEval);
     await adapter.submitTx(redeemSigned);
 
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot: baseSlot + 30,
       blockHash: "a4".repeat(32),
       height: 4,
@@ -764,7 +764,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     );
 
     // Block 5: Ingest Redeem SettleBatch Conway CBOR
-    ingestor.applyBlock({
+    await ingestor.applyBlock({
       slot: baseSlot + 40,
       blockHash: "a5".repeat(32),
       height: 5,
@@ -782,7 +782,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     assert.equal(afterRedRead.ownership?.balance, "30000000000");
 
     // 7. Rollback Reorg back to Block 3 (pre-redeem state cleanly restored!)
-    const rb = ingestor.rollbackToSlot(baseSlot + 20);
+    const rb = await ingestor.rollbackToSlot(baseSlot + 20);
     assert.ok(rb.replayedEntries > 0);
     const restoredRead = await client.readVault(vaultId, {
       include: ["snapshot", "context", "ownership"],
@@ -796,6 +796,6 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     const openAfterReorg = await client.listRequests(vaultId, { status: "open" });
     assert.equal(openAfterReorg.items.length, 0);
 
-    db.close();
+    await db.close();
   });
 });

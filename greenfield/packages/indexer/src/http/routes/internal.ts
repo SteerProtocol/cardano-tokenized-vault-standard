@@ -23,6 +23,7 @@ import { z } from "zod";
 import { CvsReadEngine, ReadEngineHttpError } from "../../read-engine.ts";
 import type { VaultConfigRow, VaultRow } from "../../schema.ts";
 import type { CompiledInternalAuth } from "../auth.ts";
+import type { IndexerMetrics } from "../../ops/metrics.ts";
 import type { VaultRouteHelpers } from "./vaults.ts";
 
 export interface NavCommitteeConfig {
@@ -34,6 +35,7 @@ export interface InternalNavRouteOptions {
   readonly auth: CompiledInternalAuth;
   readonly navCommittees?: Readonly<Record<string, NavCommitteeConfig>>;
   readonly requireCommitteeVerification?: boolean;
+  readonly metrics?: IndexerMetrics;
 }
 
 const UQTY_RE = /^(0|[1-9][0-9]*)$/;
@@ -265,20 +267,22 @@ export function registerInternalRoutes(
     const vaultId: Hash28 = body.vaultId;
 
     // Authoritative vault, config, and indexed tip lookup inside a coherent read snapshot
-    const vaultContext = engine.ingestor.db.readSnapshot(() => {
-      const tipSlot = engine.ingestor.db.getLatestCursor()?.slot ?? 0;
-      const vault = engine.ingestor.db.sqlite
-        .prepare("SELECT * FROM vaults WHERE vault_id = ?")
-        .get(vaultId) as VaultRow | undefined;
+    const vaultContext = await engine.ingestor.db.readSnapshot(async () => {
+      const tipSlot = (await engine.ingestor.db.getLatestCursor())?.slot ?? 0;
+      const vault = await engine.ingestor.db.queryOne<VaultRow>(
+        "SELECT * FROM vaults WHERE vault_id = ?",
+        [vaultId],
+      );
       if (!vault) return null;
-      const cfg = (engine.ingestor.db.sqlite
-        .prepare("SELECT * FROM vault_configs WHERE vault_id = ? AND is_current = 1 LIMIT 1")
-        .get(vaultId) ??
-        engine.ingestor.db.sqlite
-          .prepare(
-            "SELECT * FROM vault_configs WHERE vault_id = ? ORDER BY config_version DESC LIMIT 1",
-          )
-          .get(vaultId)) as VaultConfigRow | undefined;
+      const cfg =
+        (await engine.ingestor.db.queryOne<VaultConfigRow>(
+          "SELECT * FROM vault_configs WHERE vault_id = ? AND is_current = 1 LIMIT 1",
+          [vaultId],
+        )) ??
+        (await engine.ingestor.db.queryOne<VaultConfigRow>(
+          "SELECT * FROM vault_configs WHERE vault_id = ? ORDER BY config_version DESC LIMIT 1",
+          [vaultId],
+        ));
       return cfg ? { vault, cfg, tipSlot } : null;
     });
 
@@ -484,37 +488,6 @@ export function registerInternalRoutes(
           err instanceof Error ? err.message : "ValuationEnvelope Ed25519 committee signature verification failed",
         );
       }
-
-      // Re-verify tipSlot and active ManagedVault status synchronously after async WebCrypto
-      // verification to close any concurrent rollback/close TOCTOU window.
-      const postAwaitTipSlot = engine.ingestor.db.getLatestCursor()?.slot ?? 0;
-      if (postAwaitTipSlot > 0 && body.asOfSlot > postAwaitTipSlot) {
-        throw new ReadEngineHttpError(
-          400,
-          "INVALID_NAV_SNAPSHOT",
-          "asOfSlot cannot exceed indexed chain tip slot",
-        );
-      }
-      const postAwaitVault = engine.ingestor.db.sqlite
-        .prepare("SELECT status, accounting_profile_kind FROM vaults WHERE vault_id = ?")
-        .get(vaultId) as { status: string; accounting_profile_kind: string } | undefined;
-      if (!postAwaitVault) {
-        return helpers.json(c, 404, {
-          error: "VAULT_NOT_FOUND",
-          message: `Unknown vault ${vaultId}`,
-          vaultId,
-        });
-      }
-      if (
-        postAwaitVault.status !== "active" ||
-        postAwaitVault.accounting_profile_kind !== "managed_vault"
-      ) {
-        throw new ReadEngineHttpError(
-          400,
-          "VAULT_NOT_MANAGED",
-          `Vault ${vaultId} is not an active ManagedVault`,
-        );
-      }
     }
 
     const enrichedPositionsJson =
@@ -533,22 +506,80 @@ export function registerInternalRoutes(
           )
         : null;
 
-    const ingested = engine.ingestor.ingestNavSnapshotIdempotent({
-      vaultId,
-      basisKind: dbBasisKind,
-      basisKey: dbBasisKey,
-      strategyNonce: resolvedStrategyNonce,
-      asOfSlot: body.asOfSlot,
-      validFrom: Number(claim.validity.validFrom),
-      validTo: Number(claim.validity.validTo),
-      grossAssets: claim.grossAssets,
-      totalLiabilities: claim.totalLiabilities,
-      netEquity: claim.netEquity,
-      provenance: dbProvenance,
-      rawPositionsJson: enrichedPositionsJson,
-      envelopeCbor: canonicalEnvelopeCbor,
-      dependsOnUtxos: body.dependsOnUtxos,
+    // Atomically re-verify tipSlot, active ManagedVault status, and config_version together with
+    // idempotent ingestion inside ONE serialized write transaction to close any concurrent
+    // block/rollback/ExecuteUpdate TOCTOU window on both SQLite & PostgreSQL.
+    const txOutcome = await engine.ingestor.withWriteTransaction(async () => {
+      const postAwaitTipSlot = (await engine.ingestor.db.getLatestCursor())?.slot ?? 0;
+      if (postAwaitTipSlot > 0 && body.asOfSlot > postAwaitTipSlot) {
+        throw new ReadEngineHttpError(
+          400,
+          "INVALID_NAV_SNAPSHOT",
+          "asOfSlot cannot exceed indexed chain tip slot",
+        );
+      }
+      const postAwaitVault = await engine.ingestor.db.queryOne<{
+        status: string;
+        accounting_profile_kind: string;
+      }>("SELECT status, accounting_profile_kind FROM vaults WHERE vault_id = ?", [vaultId]);
+      if (!postAwaitVault) {
+        return { found: false as const };
+      }
+      if (
+        postAwaitVault.status !== "active" ||
+        postAwaitVault.accounting_profile_kind !== "managed_vault"
+      ) {
+        throw new ReadEngineHttpError(
+          400,
+          "VAULT_NOT_MANAGED",
+          `Vault ${vaultId} is not an active ManagedVault`,
+        );
+      }
+      const postAwaitCfg =
+        (await engine.ingestor.db.queryOne<{ config_version: number }>(
+          "SELECT config_version FROM vault_configs WHERE vault_id = ? AND is_current = 1 LIMIT 1",
+          [vaultId],
+        )) ??
+        (await engine.ingestor.db.queryOne<{ config_version: number }>(
+          "SELECT config_version FROM vault_configs WHERE vault_id = ? ORDER BY config_version DESC LIMIT 1",
+          [vaultId],
+        ));
+      if (!postAwaitCfg || postAwaitCfg.config_version !== cfg.config_version) {
+        throw new ReadEngineHttpError(
+          409,
+          "CONFIG_VERSION_CHANGED",
+          `Vault ${vaultId} configuration changed during verification (expected config_version ${cfg.config_version}, found ${postAwaitCfg?.config_version ?? "none"})`,
+        );
+      }
+
+      const ingested = await engine.ingestor.ingestNavSnapshotIdempotent({
+        vaultId,
+        basisKind: dbBasisKind,
+        basisKey: dbBasisKey,
+        strategyNonce: resolvedStrategyNonce,
+        asOfSlot: body.asOfSlot,
+        validFrom: Number(claim.validity.validFrom),
+        validTo: Number(claim.validity.validTo),
+        grossAssets: claim.grossAssets,
+        totalLiabilities: claim.totalLiabilities,
+        netEquity: claim.netEquity,
+        provenance: dbProvenance,
+        rawPositionsJson: enrichedPositionsJson,
+        envelopeCbor: canonicalEnvelopeCbor,
+        dependsOnUtxos: body.dependsOnUtxos,
+      });
+      return { found: true as const, ingested };
     });
+
+    if (!txOutcome.found) {
+      return helpers.json(c, 404, {
+        error: "VAULT_NOT_FOUND",
+        message: `Unknown vault ${vaultId}`,
+        vaultId,
+      });
+    }
+    const { ingested } = txOutcome;
+    opts.metrics?.recordNavSnapshotIngested(dbProvenance, ingested.deduplicated);
 
     const responseBody: PublishNavSnapshotResponse = {
       id: ingested.id,

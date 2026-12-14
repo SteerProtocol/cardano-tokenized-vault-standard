@@ -3,6 +3,8 @@
 // and consistent `content-type` + `cache-control: no-store` headers on every JSON response.
 
 import { Hono, type Context } from "hono";
+import { redactUrlCredentialsInText, type Logger } from "../ops/logger.ts";
+import { normalizeMetricsMethod, type IndexerMetrics } from "../ops/metrics.ts";
 import { CvsReadEngine, ReadEngineHttpError } from "../read-engine.ts";
 import { compileInternalAuth, type InternalNavAuthConfig } from "./auth.ts";
 import { registerHealthRoutes, type HttpResponseHelpers } from "./routes/health.ts";
@@ -24,6 +26,12 @@ export interface IndexerAppOptions {
   readonly navCommittees?: Readonly<Record<string, NavCommitteeConfig>>;
   /** When `true`, reject `POST /v1/internal/nav-snapshots` unless a matching committee verifies signatures. */
   readonly requireCommitteeVerification?: boolean;
+  /** Optional isolated Prometheus metrics collector for HTTP & internal NAV telemetry. */
+  readonly metrics?: IndexerMetrics;
+  /** Optional structured Pino logger for HTTP request/error logging. */
+  readonly logger?: Logger;
+  /** When `true` and `metrics` is supplied, mounts `GET /metrics` outside `/v1/*` (default `false`). */
+  readonly exposeMetricsEndpoint?: boolean;
 }
 
 export interface IndexerHonoApp {
@@ -167,6 +175,42 @@ export function createIndexerApp(
   const corsOrigin = opts.corsOrigin;
   const app = new Hono({ strict: false });
 
+  // Optional Prometheus metrics & structured request logging middleware
+  if (opts.metrics !== undefined || opts.logger !== undefined) {
+    const metrics = opts.metrics;
+    const logger = opts.logger;
+    app.use("*", async (c: Context, next) => {
+      const startNs = process.hrtime.bigint();
+      try {
+        await next();
+      } finally {
+        const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
+        let pathname = c.req.path;
+        try {
+          pathname = new URL(c.req.url).pathname.replace(/\/+$/, "") || "/";
+        } catch {
+          // keep c.req.path
+        }
+        const method = c.req.method.toUpperCase();
+        const status = c.res.status;
+        metrics?.recordHttpRequest(
+          normalizeMetricsMethod(method),
+          pathname,
+          status,
+          durationSec,
+        );
+        logger?.info(
+          {
+            req: { method, path: pathname },
+            status,
+            durationMs: Math.round(durationSec * 1000 * 100) / 100,
+          },
+          "http request",
+        );
+      }
+    });
+  }
+
   // CORS preflight runs BEFORE 405 method guards on all paths when corsOrigin is configured.
   app.use("*", async (c: Context, next) => {
     if (corsOrigin !== undefined && c.req.method.toUpperCase() === "OPTIONS") {
@@ -209,7 +253,25 @@ export function createIndexerApp(
     auth: compileInternalAuth(opts.internalAuth),
     navCommittees: opts.navCommittees,
     requireCommitteeVerification: opts.requireCommitteeVerification,
+    metrics: opts.metrics,
   });
+
+  if (opts.exposeMetricsEndpoint === true && opts.metrics !== undefined) {
+    const metrics = opts.metrics;
+    app.get("/metrics", async () => {
+      await metrics.refreshNavStaleness(engine.ingestor.db).catch(() => undefined);
+      const body = await metrics.renderMetrics();
+      const headers: Record<string, string> = {
+        "content-type": metrics.contentType,
+        "cache-control": "no-store",
+      };
+      if (corsOrigin !== undefined) {
+        headers["access-control-allow-origin"] = corsOrigin;
+      }
+      return new Response(body, { status: 200, headers });
+    });
+    app.all("/metrics", baseHelpers.methodNotAllowed(["GET"]));
+  }
 
   app.notFound((c: Context) => {
     let pathname = "/";
@@ -229,7 +291,7 @@ export function createIndexerApp(
     );
   });
 
-  app.onError((err: Error, _c: Context) => {
+  app.onError((err: Error, c: Context) => {
     if (err instanceof ReadEngineHttpError) {
       return makeJsonWebResponse(
         err.status,
@@ -238,6 +300,16 @@ export function createIndexerApp(
         err.status === 413 ? { connection: "close" } : undefined,
       );
     }
+    opts.logger?.error(
+      {
+        err: redactUrlCredentialsInText(err.message),
+        req: {
+          method: c.req.method.toUpperCase(),
+          path: c.req.path,
+        },
+      },
+      "unhandled http error",
+    );
     return makeJsonWebResponse(
       500,
       { error: "INTERNAL_ERROR", message: "Internal server error" },
@@ -246,13 +318,27 @@ export function createIndexerApp(
   });
 
   async function fetch(request: Request): Promise<Response> {
+    const startNs = opts.metrics !== undefined ? process.hrtime.bigint() : 0n;
+    const recordEarlyRejection = (status: number): void => {
+      if (opts.metrics === undefined) return;
+      const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
+      opts.metrics.recordHttpRequest(
+        normalizeMetricsMethod(request.method),
+        "/unmatched",
+        status,
+        durationSec,
+      );
+    };
+
     let normalizedUrl: string;
     try {
       ({ normalizedUrl } = normalizeAndValidateUrl(request.url));
     } catch (err) {
       if (err instanceof ReadEngineHttpError) {
+        recordEarlyRejection(err.status);
         return makeJsonWebResponse(err.status, { error: err.code, message: err.message }, corsOrigin);
       }
+      recordEarlyRejection(400);
       return makeJsonWebResponse(
         400,
         { error: "INVALID_URL", message: "Malformed request URL" },
@@ -264,6 +350,7 @@ export function createIndexerApp(
     if (clHeader !== null) {
       const clNum = Number(clHeader.trim());
       if (Number.isFinite(clNum) && clNum > MAX_BODY_BYTES) {
+        recordEarlyRejection(413);
         return makeJsonWebResponse(
           413,
           { error: "PAYLOAD_TOO_LARGE", message: "Request body exceeds 1 MiB" },

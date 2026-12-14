@@ -1116,9 +1116,9 @@ function extractPackageName(specifier: string): string | null {
   return slashIdx === -1 ? specifier : specifier.slice(0, slashIdx);
 }
 
-const PURE_PACKAGES = ["core", "schemas", "client", "tx", "keeper"] as const;
-const NODE_PACKAGES = ["indexer", "testing", "deploy"] as const;
-const FORBIDDEN_TRANSITIVE_PACKAGES = ["@cvs/indexer", "@cvs/testing", "@cvs/deploy"] as const;
+const PURE_PACKAGES = ["core", "schemas", "client", "tx"] as const;
+const NODE_PACKAGES = ["indexer", "keeper", "testing", "deploy"] as const;
+const FORBIDDEN_TRANSITIVE_PACKAGES = ["@cvs/indexer", "@cvs/keeper", "@cvs/testing", "@cvs/deploy"] as const;
 const FORBIDDEN_WASM_SPECIFIER_RE =
   /(?:(?:^|[-/@])wasm(?:$|[-/])|wasm-bindgen|cardano-serialization-lib|cardano-multiplatform-lib|cardano-message-signing|lucid-cardano|@lucid-evolution\/uplc|libsodium|\.wasm(?:\b|$))/i;
 
@@ -2435,7 +2435,7 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
       });
 
       const tx1Id: Hash32 = "c1".repeat(32);
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot1,
         blockHash: "b1".repeat(32),
         height: 1,
@@ -2515,7 +2515,7 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
       };
 
       const reqCbor = encodePlutusData(encodeRequestDatum(requestDatum));
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot2,
         blockHash: "b2".repeat(32),
         height: 2,
@@ -2561,7 +2561,7 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
         carriedLovelace: 2_000_000n,
       };
 
-      ingestor.applyBlock({
+      await ingestor.applyBlock({
         slot: slot3,
         blockHash: "b3".repeat(32),
         height: 3,
@@ -2593,7 +2593,7 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
       });
 
       // Seed Mode 2 pull-oracle NAV snapshot with open position mark
-      ingestor.ingestNavSnapshot({
+      await ingestor.ingestNavSnapshot({
         vaultId: VAULT_ID,
         basisKind: "strategy_nonce_external",
         basisKey: "strategy_nonce:1",
@@ -2923,7 +2923,7 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
       assertConformsToOpenApi(openapiDoc, getOpenApiResponseSchema(openapiDoc, "/v1/internal/nav-snapshots", "post", 413), rInt413.body, "POST /v1/internal/nav-snapshots 413");
 
       // Error 503: Unhealthy / closed DB on GET /v1/health/ready
-      db.close();
+      await db.close();
       dbClosed = true;
       const r503 = await router.handleRequest({ method: "GET", url: "/v1/health/ready" });
       assert.equal(r503.status, 503);
@@ -2932,7 +2932,7 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
       assert.equal(b503["status"], "not_ready");
       assert.equal(b503["dbHealthy"], false);
     } finally {
-      if (!dbClosed) db.close();
+      if (!dbClosed) await db.close();
     }
   });
 });
@@ -2989,6 +2989,7 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
       "must catch Buffer after member keyword `obj.default / y`",
     );
     assert.ok(checkAll('import { x } from "@cvs/indexer";').length > 0, "must catch @cvs/indexer transitive import");
+    assert.ok(checkAll('import { x } from "@cvs/keeper";').length > 0, "must catch @cvs/keeper transitive import");
     assert.ok(checkAll('import { x } from "@cvs/testing";').length > 0, "must catch @cvs/testing transitive import");
     assert.ok(checkAll('import { x } from "@cvs/deploy";').length > 0, "must catch @cvs/deploy transitive import");
     assert.ok(
@@ -3063,7 +3064,7 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
     );
   });
 
-  it("enforces ZERO Node built-in imports, globals, or forbidden transitive imports across packages/{core,schemas,client,tx,keeper}/src", () => {
+  it("enforces ZERO Node built-in imports, globals, or forbidden transitive imports across packages/{core,schemas,client,tx}/src", () => {
     const violations: string[] = [];
 
     for (const pkg of PURE_PACKAGES) {

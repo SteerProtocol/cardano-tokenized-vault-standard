@@ -82,7 +82,7 @@ import type {
   VaultStateDto,
   VaultSummaryDto,
 } from "@cvs/client";
-import type { SQLInputValue } from "node:sqlite";
+import type { SqlValue } from "./db.ts";
 import type { CvsBlockIngestor } from "./ingestor.ts";
 import {
   formatCredential,
@@ -701,8 +701,8 @@ export class CvsReadEngine {
     this.serverVersion = opts.serverVersion ?? "0.1.0";
   }
 
-  private getIndexedTipCursor(): TipCursor & { readonly height: number } {
-    const c = this.ingestor.db.getLatestCursor();
+  private async getIndexedTipCursor(): Promise<TipCursor & { readonly height: number }> {
+    const c = await this.ingestor.db.getLatestCursor();
     if (!c) {
       return { slot: 0, blockHash: "00".repeat(32), height: 0 };
     }
@@ -747,42 +747,48 @@ export class CvsReadEngine {
     return defaultAsOf;
   }
 
-  private loadVaultBundle(vaultId: Hash28): {
+  private async loadVaultBundle(vaultId: Hash28): Promise<{
     readonly tip: TipCursor & { readonly height: number };
     readonly vault: VaultRow;
     readonly configRow: VaultConfigRow;
     readonly stateRow: VaultStateRow;
     readonly metadataRow: MetadataCip68Row | null;
     readonly basis: BasisCursor;
-  } | null {
-    const tip = this.getIndexedTipCursor();
-    const vault = this.ingestor.db.sqlite
-      .prepare("SELECT * FROM vaults WHERE vault_id = ?")
-      .get(vaultId) as VaultRow | undefined;
+  } | null> {
+    const tip = await this.getIndexedTipCursor();
+    const vault = await this.ingestor.db.queryOne<VaultRow>(
+      "SELECT * FROM vaults WHERE vault_id = ?",
+      [vaultId],
+    );
     if (!vault) return null;
 
-    const configRow = (this.ingestor.db.sqlite
-      .prepare("SELECT * FROM vault_configs WHERE vault_id = ? AND is_current = 1 LIMIT 1")
-      .get(vaultId) ??
-      this.ingestor.db.sqlite
-        .prepare("SELECT * FROM vault_configs WHERE vault_id = ? ORDER BY config_version DESC LIMIT 1")
-        .get(vaultId)) as VaultConfigRow | undefined;
+    const configRow =
+      (await this.ingestor.db.queryOne<VaultConfigRow>(
+        "SELECT * FROM vault_configs WHERE vault_id = ? AND is_current = 1 LIMIT 1",
+        [vaultId],
+      )) ??
+      (await this.ingestor.db.queryOne<VaultConfigRow>(
+        "SELECT * FROM vault_configs WHERE vault_id = ? ORDER BY config_version DESC LIMIT 1",
+        [vaultId],
+      ));
 
-    const stateRow = (this.ingestor.db.sqlite
-      .prepare("SELECT * FROM vault_states WHERE vault_id = ? AND is_current = 1 LIMIT 1")
-      .get(vaultId) ??
-      this.ingestor.db.sqlite
-        .prepare(
-          "SELECT * FROM vault_states WHERE vault_id = ? ORDER BY LENGTH(sequence) DESC, sequence DESC LIMIT 1",
-        )
-        .get(vaultId)) as VaultStateRow | undefined;
+    const stateRow =
+      (await this.ingestor.db.queryOne<VaultStateRow>(
+        "SELECT * FROM vault_states WHERE vault_id = ? AND is_current = 1 LIMIT 1",
+        [vaultId],
+      )) ??
+      (await this.ingestor.db.queryOne<VaultStateRow>(
+        `SELECT * FROM vault_states WHERE vault_id = ? ORDER BY ${this.ingestor.db.numericDescExpr("sequence")} LIMIT 1`,
+        [vaultId],
+      ));
 
     if (!configRow || !stateRow) return null;
 
     const metadataRow =
-      (this.ingestor.db.sqlite
-        .prepare("SELECT * FROM metadata_cip68 WHERE vault_id = ?")
-        .get(vaultId) as MetadataCip68Row | undefined) ?? null;
+      (await this.ingestor.db.queryOne<MetadataCip68Row>(
+        "SELECT * FROM metadata_cip68 WHERE vault_id = ?",
+        [vaultId],
+      )) ?? null;
 
     const managedParsed = stateRow.managed_json
       ? (JSON.parse(stateRow.managed_json) as { strategyNonce: string })
@@ -807,19 +813,19 @@ export class CvsReadEngine {
    * Build live `VaultNavReportDto` (§6.3.2) applying dynamic Mode 1/2/3 composition,
    * strict validity-window & stateRef staleness checks, fee-accrued sharePrice, and positions.
    */
-  private buildNavReport(
+  private async buildNavReport(
     vault: VaultRow,
     configRow: VaultConfigRow,
     stateRow: VaultStateRow,
     basis: BasisCursor,
     asOfPosixMs: number,
-  ): {
+  ): Promise<{
     readonly nav: VaultNavReportDto;
     readonly e0: bigint;
     readonly ePre: bigint;
     readonly accruedOwedFees: bigint;
     readonly envelopeCbor: string | null;
-  } {
+  }> {
     const liveIdle = BigInt(stateRow.idle_assets);
     const supply = BigInt(stateRow.economic_supply);
     const cfgDto = mapConfigRowToDto(configRow);
@@ -935,40 +941,36 @@ export class CvsReadEngine {
     ) {
       const expectedEpochKey = `${epochDto.epochId}:${epochDto.sealedSequence}:${liveNonce}`;
       snap =
-        (this.ingestor.db.sqlite
-          .prepare(
-            `SELECT * FROM nav_snapshots
-             WHERE vault_id = ? AND strategy_nonce = ?
-               AND provenance = 'epoch_attested' AND basis_key = ?
-             ORDER BY as_of_slot DESC, id DESC LIMIT 1`,
-          )
-          .get(vault.vault_id, liveNonce, expectedEpochKey) as NavSnapshotRow | undefined) ??
-        null;
+        (await this.ingestor.db.queryOne<NavSnapshotRow>(
+          `SELECT * FROM nav_snapshots
+           WHERE vault_id = ? AND strategy_nonce = ?
+             AND provenance = 'epoch_attested' AND basis_key = ?
+           ORDER BY as_of_slot DESC, id DESC LIMIT 1`,
+          [vault.vault_id, liveNonce, expectedEpochKey],
+        )) ?? null;
     }
 
     if (snap === null) {
       if (basis.stateRef !== null) {
         snap =
-          (this.ingestor.db.sqlite
-            .prepare(
-              `SELECT * FROM nav_snapshots
-               WHERE vault_id = ? AND strategy_nonce = ?
-                 AND provenance IN ('pull_oracle', 'onchain_valuation')
-                 AND (basis_kind != 'onchain_snapshot' OR LOWER(basis_key) = LOWER(?))
-               ORDER BY as_of_slot DESC, id DESC LIMIT 1`,
-            )
-            .get(vault.vault_id, liveNonce, basis.stateRef) as NavSnapshotRow | undefined) ?? null;
+          (await this.ingestor.db.queryOne<NavSnapshotRow>(
+            `SELECT * FROM nav_snapshots
+             WHERE vault_id = ? AND strategy_nonce = ?
+               AND provenance IN ('pull_oracle', 'onchain_valuation')
+               AND (basis_kind != 'onchain_snapshot' OR LOWER(basis_key) = LOWER(?))
+             ORDER BY as_of_slot DESC, id DESC LIMIT 1`,
+            [vault.vault_id, liveNonce, basis.stateRef],
+          )) ?? null;
       }
       if (snap === null) {
         snap =
-          (this.ingestor.db.sqlite
-            .prepare(
-              `SELECT * FROM nav_snapshots
-               WHERE vault_id = ? AND strategy_nonce = ?
-                 AND provenance IN ('pull_oracle', 'onchain_valuation')
-               ORDER BY as_of_slot DESC, id DESC LIMIT 1`,
-            )
-            .get(vault.vault_id, liveNonce) as NavSnapshotRow | undefined) ?? null;
+          (await this.ingestor.db.queryOne<NavSnapshotRow>(
+            `SELECT * FROM nav_snapshots
+             WHERE vault_id = ? AND strategy_nonce = ?
+               AND provenance IN ('pull_oracle', 'onchain_valuation')
+             ORDER BY as_of_slot DESC, id DESC LIMIT 1`,
+            [vault.vault_id, liveNonce],
+          )) ?? null;
       }
     }
 
@@ -977,9 +979,10 @@ export class CvsReadEngine {
         ? Number(cfgDto.accountingProfile.maxValuationAgeMs)
         : 300_000;
 
-    const posRows = this.ingestor.db.sqlite
-      .prepare("SELECT * FROM position_slots WHERE vault_id = ? AND status = 'open' ORDER BY slot_id ASC")
-      .all(vault.vault_id) as unknown as PositionSlotRow[];
+    const posRows = await this.ingestor.db.queryAll<PositionSlotRow>(
+      "SELECT * FROM position_slots WHERE vault_id = ? AND status = 'open' ORDER BY slot_id ASC",
+      [vault.vault_id],
+    );
 
     let provenance: NavProvenance;
     let asOfSlot: number;
@@ -1212,24 +1215,23 @@ export class CvsReadEngine {
     };
   }
 
-  private loadEscrowsByPairedRefs(
+  private async loadEscrowsByPairedRefs(
     vaultId: Hash28,
     role: "request_escrow" | "claim_escrow",
     refs: readonly string[],
-  ): Map<string, Cip113CustodyUtxoRow> {
+  ): Promise<Map<string, Cip113CustodyUtxoRow>> {
     const map = new Map<string, Cip113CustodyUtxoRow>();
     if (refs.length === 0) return map;
     const uniqueRefs = [...new Set(refs)];
     for (let i = 0; i < uniqueRefs.length; i += ESCROW_QUERY_CHUNK_SIZE) {
       const chunk = uniqueRefs.slice(i, i + ESCROW_QUERY_CHUNK_SIZE);
       const placeholders = chunk.map(() => "?").join(", ");
-      const rows = this.ingestor.db.sqlite
-        .prepare(
-          `SELECT * FROM cip113_custody_utxos
-           WHERE vault_id = ? AND role = ? AND paired_ref IN (${placeholders})
-           ORDER BY CASE WHEN status = 'unspent' THEN 0 ELSE 1 END ASC, utxo_ref ASC`,
-        )
-        .all(vaultId, role, ...chunk) as unknown as Cip113CustodyUtxoRow[];
+      const rows = await this.ingestor.db.queryAll<Cip113CustodyUtxoRow>(
+        `SELECT * FROM cip113_custody_utxos
+         WHERE vault_id = ? AND role = ? AND paired_ref IN (${placeholders})
+         ORDER BY CASE WHEN status = 'unspent' THEN 0 ELSE 1 END ASC, utxo_ref ASC`,
+        [vaultId, role, ...chunk],
+      );
       for (const r of rows) {
         if (r.paired_ref !== null && !map.has(r.paired_ref)) {
           map.set(r.paired_ref, r);
@@ -1243,7 +1245,7 @@ export class CvsReadEngine {
   // Endpoint 1: GET /v1/health/live
   // --------------------------------------------------------------------------
 
-  healthLive(): HttpEngineResult<HealthLiveResponse> {
+  async healthLive(): Promise<HttpEngineResult<HealthLiveResponse>> {
     return { status: 200, body: { status: "ok" } };
   }
 
@@ -1251,10 +1253,10 @@ export class CvsReadEngine {
   // Endpoint 2: GET /v1/health/ready
   // --------------------------------------------------------------------------
 
-  healthReady(): HttpEngineResult<HealthReadyResponse> {
+  async healthReady(): Promise<HttpEngineResult<HealthReadyResponse>> {
     let dbHealthy = false;
     try {
-      dbHealthy = this.ingestor.db.isHealthy();
+      dbHealthy = await this.ingestor.db.isHealthy();
     } catch {
       dbHealthy = false;
     }
@@ -1271,8 +1273,8 @@ export class CvsReadEngine {
     }
 
     try {
-      const chainTip = this.ingestor.getChainTip();
-      const indexed = this.getIndexedTipCursor();
+      const chainTip = await this.ingestor.getChainTip();
+      const indexed = await this.getIndexedTipCursor();
       const lagSlots = Math.max(0, chainTip.slot - indexed.slot);
       const ready = lagSlots <= this.ingestor.maxReadyLagSlots;
 
@@ -1302,15 +1304,16 @@ export class CvsReadEngine {
   // Endpoint 3: GET /v1/status
   // --------------------------------------------------------------------------
 
-  getStatus(): HttpEngineResult<IndexerStatusDto> {
-    return this.ingestor.db.readSnapshot(() => {
-      const chainTip = this.ingestor.getChainTip();
-      const indexed = this.getIndexedTipCursor();
+  async getStatus(): Promise<HttpEngineResult<IndexerStatusDto>> {
+    await this.ingestor.ensureInitialized();
+    return this.ingestor.db.readSnapshot(async () => {
+      const chainTip = await this.ingestor.getChainTip();
+      const indexed = await this.getIndexedTipCursor();
       const lagSlots = Math.max(0, chainTip.slot - indexed.slot);
-      const finalizedCheckpointSlot = this.ingestor.db.getFinalizedCheckpointSlot();
-      const activeCountRow = this.ingestor.db.sqlite
-        .prepare("SELECT COUNT(*) AS cnt FROM vaults WHERE status = 'active'")
-        .get() as { cnt: number };
+      const finalizedCheckpointSlot = await this.ingestor.db.getFinalizedCheckpointSlot();
+      const activeCountRow = await this.ingestor.db.queryOne<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM vaults WHERE status = 'active'",
+      );
 
       return {
         status: 200,
@@ -1332,7 +1335,7 @@ export class CvsReadEngine {
           finalizedCheckpointSlot,
           rollbackWindowDepth: this.ingestor.rollbackWindowDepth,
           trackedFactories: this.ingestor.getTrackedFactories(),
-          activeVaults: activeCountRow.cnt,
+          activeVaults: activeCountRow?.cnt ?? 0,
         },
       };
     });
@@ -1342,12 +1345,14 @@ export class CvsReadEngine {
   // Endpoint 4: GET /v1/vaults
   // --------------------------------------------------------------------------
 
-  listVaults(params: ListVaultsParams = {}): HttpEngineResult<PaginatedResponse<VaultSummaryDto>> {
+  async listVaults(
+    params: ListVaultsParams = {},
+  ): Promise<HttpEngineResult<PaginatedResponse<VaultSummaryDto>>> {
     const limit = parseLimit(params.limit);
     const cursorKey = params.cursor !== undefined ? decodeCursor(params.cursor) : null;
 
     const whereParts: string[] = [];
-    const sqlParams: SQLInputValue[] = [];
+    const sqlParams: SqlValue[] = [];
 
     if (params.factory !== undefined) {
       if (params.factory === "none") {
@@ -1428,8 +1433,8 @@ export class CvsReadEngine {
       throw new ReadEngineHttpError(400, "INVALID_HEALTH", `Invalid health filter: ${String(params.health)}`);
     }
 
-    return this.ingestor.db.readSnapshot(() => {
-      const tip = this.getIndexedTipCursor();
+    return this.ingestor.db.readSnapshot(async () => {
+      const tip = await this.getIndexedTipCursor();
       const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
       const limitClause = healthFilter === undefined ? " LIMIT ?" : "";
       const queryParams =
@@ -1440,20 +1445,19 @@ export class CvsReadEngine {
         readonly cur_close_after: number | null;
         readonly cur_health_insolvent: number | null;
       };
-      const rows = this.ingestor.db.sqlite
-        .prepare(
-          `SELECT v.*,
-                  c.config_version AS cur_config_version,
-                  s.health_kind AS cur_health_kind,
-                  s.close_after AS cur_close_after,
-                  s.health_insolvent AS cur_health_insolvent
-           FROM vaults v
-           LEFT JOIN vault_configs c ON c.vault_id = v.vault_id AND c.is_current = 1
-           LEFT JOIN vault_states s ON s.vault_id = v.vault_id AND s.is_current = 1
-           ${whereSql}
-           ORDER BY v.vault_id ASC${limitClause}`,
-        )
-        .all(...queryParams) as unknown as JoinedVaultRow[];
+      const rows = await this.ingestor.db.queryAll<JoinedVaultRow>(
+        `SELECT v.*,
+                c.config_version AS cur_config_version,
+                s.health_kind AS cur_health_kind,
+                s.close_after AS cur_close_after,
+                s.health_insolvent AS cur_health_insolvent
+         FROM vaults v
+         LEFT JOIN vault_configs c ON c.vault_id = v.vault_id AND c.is_current = 1
+         LEFT JOIN vault_states s ON s.vault_id = v.vault_id AND s.is_current = 1
+         ${whereSql}
+         ORDER BY v.vault_id ASC${limitClause}`,
+        queryParams,
+      );
 
       const matched: VaultSummaryDto[] = [];
       for (const v of rows) {
@@ -1465,13 +1469,12 @@ export class CvsReadEngine {
             health_insolvent: v.cur_health_insolvent,
           } as VaultStateRow);
         } else {
-          const fallbackState = this.ingestor.db.sqlite
-            .prepare(
-              "SELECT health_kind, close_after, health_insolvent FROM vault_states WHERE vault_id = ? ORDER BY LENGTH(sequence) DESC, sequence DESC LIMIT 1",
-            )
-            .get(v.vault_id) as
-            | Pick<VaultStateRow, "health_kind" | "close_after" | "health_insolvent">
-            | undefined;
+          const fallbackState = await this.ingestor.db.queryOne<
+            Pick<VaultStateRow, "health_kind" | "close_after" | "health_insolvent">
+          >(
+            `SELECT health_kind, close_after, health_insolvent FROM vault_states WHERE vault_id = ? ORDER BY ${this.ingestor.db.numericDescExpr("sequence")} LIMIT 1`,
+            [v.vault_id],
+          );
           healthDto = fallbackState
             ? mapHealthRowToDto(fallbackState as VaultStateRow)
             : { kind: "Healthy" };
@@ -1483,11 +1486,10 @@ export class CvsReadEngine {
 
         let configVersion = v.cur_config_version;
         if (configVersion === null) {
-          const fallbackCfg = this.ingestor.db.sqlite
-            .prepare(
-              "SELECT config_version FROM vault_configs WHERE vault_id = ? ORDER BY config_version DESC LIMIT 1",
-            )
-            .get(v.vault_id) as { config_version: number } | undefined;
+          const fallbackCfg = await this.ingestor.db.queryOne<{ config_version: number }>(
+            "SELECT config_version FROM vault_configs WHERE vault_id = ? ORDER BY config_version DESC LIMIT 1",
+            [v.vault_id],
+          );
           configVersion = fallbackCfg?.config_version ?? 0;
         }
 
@@ -1533,12 +1535,12 @@ export class CvsReadEngine {
   // Endpoint 5: GET /v1/vaults/{vaultId}
   // --------------------------------------------------------------------------
 
-  getVault(
+  async getVault(
     vaultIdRaw: string,
-  ): HttpEngineResult<VaultDetailResponse | { error: string; message: string; vaultId: string }> {
+  ): Promise<HttpEngineResult<VaultDetailResponse | { error: string; message: string; vaultId: string }>> {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
-    return this.ingestor.db.readSnapshot(() => {
-      const bundle = this.loadVaultBundle(vaultId);
+    return this.ingestor.db.readSnapshot(async () => {
+      const bundle = await this.loadVaultBundle(vaultId);
       if (!bundle) {
         return {
           status: 404,
@@ -1546,7 +1548,7 @@ export class CvsReadEngine {
         };
       }
       const asOfMs = this.resolveDefaultAsOfPosixMs(bundle.tip.slot, bundle.stateRow);
-      const { nav } = this.buildNavReport(
+      const { nav } = await this.buildNavReport(
         bundle.vault,
         bundle.configRow,
         bundle.stateRow,
@@ -1571,11 +1573,13 @@ export class CvsReadEngine {
   // Endpoint 6: POST /v1/vaults/{vaultId}/read (§6.3.1)
   // --------------------------------------------------------------------------
 
-  readVault(
+  async readVault(
     vaultIdRaw: string,
     req: VaultReadRequest = {},
-  ): HttpEngineResult<
-    VaultReadResponse | BasisMismatchErrorBody | { error: string; message: string; vaultId?: string }
+  ): Promise<
+    HttpEngineResult<
+      VaultReadResponse | BasisMismatchErrorBody | { error: string; message: string; vaultId?: string }
+    >
   > {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
 
@@ -1663,8 +1667,8 @@ export class CvsReadEngine {
     const validatedExpectedBasis =
       req.expectedBasis !== undefined ? validateExpectedBasisOrThrow(req.expectedBasis) : undefined;
 
-    return this.ingestor.db.readSnapshot(() => {
-      const bundle = this.loadVaultBundle(vaultId);
+    return this.ingestor.db.readSnapshot(async () => {
+      const bundle = await this.loadVaultBundle(vaultId);
       if (!bundle) {
         return {
           status: 404,
@@ -1767,7 +1771,7 @@ export class CvsReadEngine {
       }
 
       // 3. Live NAV & dynamic Mode 1/2/3 composition + consistent accrued fees (M13)
-      const { nav, e0, ePre, envelopeCbor } = this.buildNavReport(
+      const { nav, e0, ePre, envelopeCbor } = await this.buildNavReport(
         bundle.vault,
         bundle.configRow,
         bundle.stateRow,
@@ -1797,9 +1801,10 @@ export class CvsReadEngine {
       // Look up owner balance once if owner was provided
       let ownerBalance: bigint | null = null;
       if (resolvedHolderCred !== null) {
-        const hRow = this.ingestor.db.sqlite
-          .prepare("SELECT balance FROM share_holders WHERE vault_id = ? AND holder_credential = ?")
-          .get(vaultId, resolvedHolderCred) as Pick<ShareHolderRow, "balance"> | undefined;
+        const hRow = await this.ingestor.db.queryOne<Pick<ShareHolderRow, "balance">>(
+          "SELECT balance FROM share_holders WHERE vault_id = ? AND holder_credential = ?",
+          [vaultId, resolvedHolderCred],
+        );
         ownerBalance = hRow ? BigInt(hRow.balance) : 0n;
       }
 
@@ -1827,9 +1832,10 @@ export class CvsReadEngine {
           ePre >= 0n ? convertToAssetsDown(bal, ePre, supply, va, vs) : 0n;
 
         // Open requests belonging to this holder (or matching optional req.receiver)
-        const openReqRows = this.ingestor.db.sqlite
-          .prepare("SELECT * FROM requests WHERE vault_id = ? AND status = 'open' ORDER BY request_ref ASC")
-          .all(vaultId) as unknown as RequestRow[];
+        const openReqRows = await this.ingestor.db.queryAll<RequestRow>(
+          "SELECT * FROM requests WHERE vault_id = ? AND status = 'open' ORDER BY request_ref ASC",
+          [vaultId],
+        );
         const matchedReqs = openReqRows.filter(
           (r) =>
             this.requestMatchesHolder(r, resolvedHolderCred!, resolvedOwnerBech32, terms) ||
@@ -1842,15 +1848,16 @@ export class CvsReadEngine {
                 terms,
               )),
         );
-        const reqEscrows = this.loadEscrowsByPairedRefs(
+        const reqEscrows = await this.loadEscrowsByPairedRefs(
           vaultId,
           "request_escrow",
           matchedReqs.map((r) => r.request_ref),
         );
 
-        const openClaimRows = this.ingestor.db.sqlite
-          .prepare("SELECT * FROM claims WHERE vault_id = ? AND status = 'unclaimed' ORDER BY claim_ref ASC")
-          .all(vaultId) as unknown as ClaimRow[];
+        const openClaimRows = await this.ingestor.db.queryAll<ClaimRow>(
+          "SELECT * FROM claims WHERE vault_id = ? AND status = 'unclaimed' ORDER BY claim_ref ASC",
+          [vaultId],
+        );
         const matchedClaims = openClaimRows.filter(
           (c) =>
             this.addressMatchesHolder(c.receiver, resolvedHolderCred!, resolvedOwnerBech32, terms) ||
@@ -1862,7 +1869,7 @@ export class CvsReadEngine {
                 terms,
               )),
         );
-        const claimEscrows = this.loadEscrowsByPairedRefs(
+        const claimEscrows = await this.loadEscrowsByPairedRefs(
           vaultId,
           "claim_escrow",
           matchedClaims.map((c) => c.claim_ref),
@@ -1886,19 +1893,19 @@ export class CvsReadEngine {
         if (bundle.vault.status === "closed") {
           context = null;
         } else {
-          const custodyRows = this.ingestor.db.sqlite
-            .prepare(
-              `SELECT * FROM cip113_custody_utxos
-               WHERE vault_id = ? AND role = 'vault_custody' AND status = 'unspent'
-               ORDER BY utxo_ref ASC`,
-            )
-            .all(vaultId) as unknown as Cip113CustodyUtxoRow[];
+          const custodyRows = await this.ingestor.db.queryAll<Cip113CustodyUtxoRow>(
+            `SELECT * FROM cip113_custody_utxos
+             WHERE vault_id = ? AND role = 'vault_custody' AND status = 'unspent'
+             ORDER BY utxo_ref ASC`,
+            [vaultId],
+          );
 
           let registryUtxo: UtxoRefDto | null = null;
           if (bundle.vault.factory_policy !== null) {
-            const regRow = this.ingestor.db.sqlite
-              .prepare("SELECT * FROM factory_registries WHERE factory_policy = ?")
-              .get(bundle.vault.factory_policy) as FactoryRegistryRow | undefined;
+            const regRow = await this.ingestor.db.queryOne<FactoryRegistryRow>(
+              "SELECT * FROM factory_registries WHERE factory_policy = ?",
+              [bundle.vault.factory_policy],
+            );
             if (regRow) {
               registryUtxo = {
                 utxoRef: formatOutRef(regRow.utxo_tx_id, regRow.utxo_index),
@@ -2254,10 +2261,12 @@ export class CvsReadEngine {
   // Endpoint 7: GET /v1/vaults/{vaultId}/requests
   // --------------------------------------------------------------------------
 
-  listRequests(
+  async listRequests(
     vaultIdRaw: string,
     params: ListRequestsParams = {},
-  ): HttpEngineResult<PaginatedResponse<RequestDto> | { error: string; message: string; vaultId: string }> {
+  ): Promise<
+    HttpEngineResult<PaginatedResponse<RequestDto> | { error: string; message: string; vaultId: string }>
+  > {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
     const limit = parseLimit(params.limit);
     const cursorKey = params.cursor !== undefined ? decodeCursor(params.cursor) : null;
@@ -2303,10 +2312,11 @@ export class CvsReadEngine {
       }
     }
 
-    return this.ingestor.db.readSnapshot(() => {
-      const exists = this.ingestor.db.sqlite
-        .prepare("SELECT vault_id FROM vaults WHERE vault_id = ?")
-        .get(vaultId);
+    return this.ingestor.db.readSnapshot(async () => {
+      const exists = await this.ingestor.db.queryOne<{ vault_id: Hash28 }>(
+        "SELECT vault_id FROM vaults WHERE vault_id = ?",
+        [vaultId],
+      );
       if (!exists) {
         return {
           status: 404,
@@ -2314,9 +2324,9 @@ export class CvsReadEngine {
         };
       }
 
-      const tip = this.getIndexedTipCursor();
+      const tip = await this.getIndexedTipCursor();
       const whereParts: string[] = ["vault_id = ?"];
-      const sqlParams: SQLInputValue[] = [vaultId];
+      const sqlParams: SqlValue[] = [vaultId];
 
       if (params.status !== undefined) {
         whereParts.push("status = ?");
@@ -2348,18 +2358,17 @@ export class CvsReadEngine {
       }
 
       sqlParams.push(limit + 1);
-      const rows = this.ingestor.db.sqlite
-        .prepare(
-          `SELECT * FROM requests
-           WHERE ${whereParts.join(" AND ")}
-           ORDER BY request_ref ASC
-           LIMIT ?`,
-        )
-        .all(...sqlParams) as unknown as RequestRow[];
+      const rows = await this.ingestor.db.queryAll<RequestRow>(
+        `SELECT * FROM requests
+         WHERE ${whereParts.join(" AND ")}
+         ORDER BY request_ref ASC
+         LIMIT ?`,
+        sqlParams,
+      );
 
       const hasMore = rows.length > limit;
       const pageRows = hasMore ? rows.slice(0, limit) : rows;
-      const escrows = this.loadEscrowsByPairedRefs(
+      const escrows = await this.loadEscrowsByPairedRefs(
         vaultId,
         "request_escrow",
         pageRows.map((r) => r.request_ref),
@@ -2387,10 +2396,12 @@ export class CvsReadEngine {
   // Endpoint 8: GET /v1/vaults/{vaultId}/claims
   // --------------------------------------------------------------------------
 
-  listClaims(
+  async listClaims(
     vaultIdRaw: string,
     params: ListClaimsParams = {},
-  ): HttpEngineResult<PaginatedResponse<ClaimDto> | { error: string; message: string; vaultId: string }> {
+  ): Promise<
+    HttpEngineResult<PaginatedResponse<ClaimDto> | { error: string; message: string; vaultId: string }>
+  > {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
     const limit = parseLimit(params.limit);
     const cursorKey = params.cursor !== undefined ? decodeCursor(params.cursor) : null;
@@ -2427,10 +2438,11 @@ export class CvsReadEngine {
       }
     }
 
-    return this.ingestor.db.readSnapshot(() => {
-      const exists = this.ingestor.db.sqlite
-        .prepare("SELECT vault_id FROM vaults WHERE vault_id = ?")
-        .get(vaultId);
+    return this.ingestor.db.readSnapshot(async () => {
+      const exists = await this.ingestor.db.queryOne<{ vault_id: Hash28 }>(
+        "SELECT vault_id FROM vaults WHERE vault_id = ?",
+        [vaultId],
+      );
       if (!exists) {
         return {
           status: 404,
@@ -2438,9 +2450,9 @@ export class CvsReadEngine {
         };
       }
 
-      const tip = this.getIndexedTipCursor();
+      const tip = await this.getIndexedTipCursor();
       const whereParts: string[] = ["vault_id = ?"];
-      const sqlParams: SQLInputValue[] = [vaultId];
+      const sqlParams: SqlValue[] = [vaultId];
 
       if (params.status !== undefined) {
         whereParts.push("status = ?");
@@ -2460,18 +2472,17 @@ export class CvsReadEngine {
       }
 
       sqlParams.push(limit + 1);
-      const rows = this.ingestor.db.sqlite
-        .prepare(
-          `SELECT * FROM claims
-           WHERE ${whereParts.join(" AND ")}
-           ORDER BY claim_ref ASC
-           LIMIT ?`,
-        )
-        .all(...sqlParams) as unknown as ClaimRow[];
+      const rows = await this.ingestor.db.queryAll<ClaimRow>(
+        `SELECT * FROM claims
+         WHERE ${whereParts.join(" AND ")}
+         ORDER BY claim_ref ASC
+         LIMIT ?`,
+        sqlParams,
+      );
 
       const hasMore = rows.length > limit;
       const pageRows = hasMore ? rows.slice(0, limit) : rows;
-      const escrows = this.loadEscrowsByPairedRefs(
+      const escrows = await this.loadEscrowsByPairedRefs(
         vaultId,
         "claim_escrow",
         pageRows.map((c) => c.claim_ref),
@@ -2499,12 +2510,12 @@ export class CvsReadEngine {
   // Endpoint 9: GET /v1/vaults/{vaultId}/nav (§6.3.2)
   // --------------------------------------------------------------------------
 
-  getNav(
+  async getNav(
     vaultIdRaw: string,
-  ): HttpEngineResult<VaultNavReportDto | { error: string; message: string; vaultId: string }> {
+  ): Promise<HttpEngineResult<VaultNavReportDto | { error: string; message: string; vaultId: string }>> {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
-    return this.ingestor.db.readSnapshot(() => {
-      const bundle = this.loadVaultBundle(vaultId);
+    return this.ingestor.db.readSnapshot(async () => {
+      const bundle = await this.loadVaultBundle(vaultId);
       if (!bundle) {
         return {
           status: 404,
@@ -2512,7 +2523,7 @@ export class CvsReadEngine {
         };
       }
       const asOfMs = this.resolveDefaultAsOfPosixMs(bundle.tip.slot, bundle.stateRow);
-      const { nav } = this.buildNavReport(
+      const { nav } = await this.buildNavReport(
         bundle.vault,
         bundle.configRow,
         bundle.stateRow,
@@ -2527,9 +2538,9 @@ export class CvsReadEngine {
   // Endpoint 10: GET /v1/discover?share={policy}.{assetName}
   // --------------------------------------------------------------------------
 
-  discoverByShare(
+  async discoverByShare(
     shareParam: string | null | undefined,
-  ): HttpEngineResult<DiscoverVaultDto | { error: string; message: string; vaultId?: string }> {
+  ): Promise<HttpEngineResult<DiscoverVaultDto | { error: string; message: string; vaultId?: string }>> {
     if (!shareParam || typeof shareParam !== "string") {
       throw new ReadEngineHttpError(400, "MISSING_SHARE", "Missing required query parameter: share");
     }
@@ -2551,17 +2562,17 @@ export class CvsReadEngine {
       );
     }
 
-    return this.ingestor.db.readSnapshot(() => {
+    return this.ingestor.db.readSnapshot(async () => {
       // O(1) lookup by (share_asset_policy, share_asset_name) OR CIP-68 (100) ref NFT (vault_id, ref_nft_name)
       const vault =
-        (this.ingestor.db.sqlite
-          .prepare(
-            "SELECT * FROM vaults WHERE share_asset_policy = ? AND share_asset_name = ? LIMIT 1",
-          )
-          .get(policy, assetName) as VaultRow | undefined) ??
-        (this.ingestor.db.sqlite
-          .prepare("SELECT * FROM vaults WHERE vault_id = ? AND ref_nft_name = ? LIMIT 1")
-          .get(policy, assetName) as VaultRow | undefined);
+        (await this.ingestor.db.queryOne<VaultRow>(
+          "SELECT * FROM vaults WHERE share_asset_policy = ? AND share_asset_name = ? LIMIT 1",
+          [policy, assetName],
+        )) ??
+        (await this.ingestor.db.queryOne<VaultRow>(
+          "SELECT * FROM vaults WHERE vault_id = ? AND ref_nft_name = ? LIMIT 1",
+          [policy, assetName],
+        ));
 
       if (!vault) {
         return {
@@ -2570,7 +2581,7 @@ export class CvsReadEngine {
         };
       }
 
-      const bundle = this.loadVaultBundle(vault.vault_id);
+      const bundle = await this.loadVaultBundle(vault.vault_id);
       if (!bundle) {
         return {
           status: 404,
