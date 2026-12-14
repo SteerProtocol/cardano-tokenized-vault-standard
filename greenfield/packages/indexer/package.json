@@ -2,6 +2,7 @@
   "name": "@cvs/indexer",
   "version": "0.1.0",
   "description": "CVS-WIRE-3 DB-backed Cardano Vault Indexer & OpenAPI v1 NAV Server (SQLite dev / PostgreSQL port, bounded k=2160 rollback undo log, CIP-113 companion custody & escrow tracking).",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -9,15 +10,40 @@
     "cvs-indexer": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "src"
   ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "development": "./src/index.ts",
+      "@cvs/source": "./src/index.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     }
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "keywords": [
+    "cardano",
+    "cvs-3",
+    "indexer",
+    "ogmios",
+    "postgres",
+    "sqlite",
+    "hono"
+  ],
+  "homepage": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/tree/main/greenfield/packages/indexer",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SteerProtocol/cardano-tokenized-vault-standard.git",
+    "directory": "greenfield/packages/indexer"
+  },
+  "bugs": {
+    "url": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@cardano-ogmios/client": "^6.11.0",
@@ -34,6 +60,7 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@cvs/testing": "0.1.0",
     "@electric-sql/pglite": "^0.2.17"
   },
   "sideEffects": false

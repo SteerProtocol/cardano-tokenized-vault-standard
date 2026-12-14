@@ -2,19 +2,41 @@
   "name": "@cvs/client",
   "version": "0.1.0",
   "description": "CVS-WIRE-3 browser/edge-safe OpenAPI v1 client with expectedBasis optimistic concurrency retries and local @cvs/core quote cross-verification.",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "src"
   ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "development": "./src/index.ts",
+      "@cvs/source": "./src/index.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     }
+  },
+  "keywords": [
+    "cardano",
+    "cvs-3",
+    "vault",
+    "openapi",
+    "client",
+    "sdk"
+  ],
+  "homepage": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/tree/main/greenfield/packages/client",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SteerProtocol/cardano-tokenized-vault-standard.git",
+    "directory": "greenfield/packages/client"
+  },
+  "bugs": {
+    "url": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@cvs/core": "0.1.0"

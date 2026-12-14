@@ -38,7 +38,7 @@ MANIFEST_PATH=deployments/preview.manifest.json
 ```
 
 > **Funding Checklist (Preview / Preprod):**
-> Run `cvs-deploy plan` first to compute exact Conway `coinsPerUtxoByte` reference-script min-ADA (~506 tADA across all 12 global scripts, including `managed_logic` and `cvs_vault_pricer`), 9 × 2 ADA = 18 ADA stake-script registration deposits, factory/vault storage deposits, and tx fees. Fund the deployer address with **≥ 560–600 tADA** across at least 3 clean pure-ADA UTxOs (keeping one ≥ 5 tADA pure-ADA UTxO free for Plutus V3 collateral).
+> Run `cvs-deploy plan` first to compute exact Conway `coinsPerUtxoByte` reference-script min-ADA (across all 14 global scripts, including `managed_logic`, `cvs_vault_pricer`, `epoch_logic`, and `epoch_batch_logic`), 11 × 2 ADA = 22 ADA stake-script registration deposits, factory/vault storage deposits, and tx fees. Fund the deployer address with **≥ 700 tADA** across at least 3 clean pure-ADA UTxOs (keeping one ≥ 5 tADA pure-ADA UTxO free for Plutus V3 collateral).
 
 ---
 
@@ -50,13 +50,13 @@ Run from `greenfield/`:
 # Phase 0 — Read-only dry-run (works completely offline without keys!)
 node packages/deploy/src/cli.ts plan --network preview
 
-# Phase 1 — Publish all 12 global unparameterized Plutus V3 reference scripts
-# (including managed_logic and cvs_vault_pricer)
+# Phase 1 — Publish all 14 global unparameterized Plutus V3 reference scripts
+# (including managed_logic, cvs_vault_pricer, epoch_logic, and epoch_batch_logic)
 # Checkpoints manifest after every script; re-running skips already-live scripts.
 node packages/deploy/src/cli.ts publish-refs --network preview
 
-# Phase 2 — Register all 9 global withdraw-zero stake credentials
-# (configGuard, requestGuard, claimScript, syncLogic, batchLogic, adminLogic, lifecycleLogic, managedLogic, cvsVaultPricer)
+# Phase 2 — Register all 11 global withdraw-zero stake credentials
+# (configGuard, requestGuard, claimScript, syncLogic, batchLogic, adminLogic, lifecycleLogic, managedLogic, cvsVaultPricer, epochLogic, epochBatchLogic)
 node packages/deploy/src/cli.ts register-scripts --network preview
 
 # Phase 3 — Bootstrap curated Factory Registry (factory_mint + registry_guard)
@@ -74,9 +74,10 @@ node packages/deploy/src/cli.ts deploy-vault \
 # Phase 5 — Verify manifest hashes against plutus.json AND live on-chain UTxOs
 node packages/deploy/src/cli.ts verify --network preview --on-chain
 
-# Phase 6 — Run full end-to-end verification (offline real-UPLC or live network)
-node packages/deploy/src/cli.ts e2e --mode uplc --report deployments/uplc-e2e-evidence.json
+# Phase 6 — Run live end-to-end deployment & on-chain verification
 node packages/deploy/src/cli.ts e2e --mode live --network preview --report deployments/preview-e2e-evidence.json
+# (For offline full-stack Plutus V3 UPLC + Ogmios WS + Indexer + Keeper + reorg simulation, run the workspace test file:)
+node --conditions=@cvs/source --test packages/deploy/test/deploy-uplc-e2e.test.ts
 ```
 
 ---

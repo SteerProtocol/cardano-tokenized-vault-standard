@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { after, describe, it } from "node:test";
-import { OgmiosWsTestServer } from "@cvs/deploy";
+import { OgmiosWsTestServer } from "@cvs/testing";
 import {
   CvsBlockIngestor,
   CvsIndexerDb,

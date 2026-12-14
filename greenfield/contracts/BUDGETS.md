@@ -46,7 +46,7 @@ Measured against compiled **silent-trace** Plutus V3 UPLC (`greenfield/contracts
 
 ## Table 2 — Measured Real Plutus V3 ExUnits (`aiken tx simulate`)
 
-> **Methodology:** Captured directly from `BENCH_DUMP=1 node --conditions=development --test packages/testing/test/uplc-e2e.test.ts` using global Plutus V3 reference-script UTxOs for all unparameterized modules and witness-attached parameterized scripts (`vault_mint`, `factory_mint`, `cip113_issuance`). `Tx Size (B)` reports the Pass-2 canonical unsigned Conway transaction size with exact measured ExUnits prior to attaching Ed25519 VKey witnesses, `script_data_hash`, and collateral inputs/return (on-chain signed transactions add approximately **+220–350 B** for 1–2 VKey witnesses, `script_data_hash`, and collateral). External CIP-113 `programmable_logic_base`, `programmable_logic_global`, `transfer_validator`, and `sharePolicy` scripts use minimal Plutus V3 stubs (~800 mem / 112K steps each, without external CIP-113 user stake-signer checks); production CIP-113 deployments should add external programmable-token validator overhead on top of the CVS-3 costs below.
+> **Methodology:** Captured directly from `BENCH_DUMP=1 node --conditions=@cvs/source --test packages/testing/test/uplc-e2e.test.ts` using global Plutus V3 reference-script UTxOs for all unparameterized modules and witness-attached parameterized scripts (`vault_mint`, `factory_mint`, `cip113_issuance`). `Tx Size (B)` reports the Pass-2 canonical unsigned Conway transaction size with exact measured ExUnits prior to attaching Ed25519 VKey witnesses, `script_data_hash`, and collateral inputs/return (on-chain signed transactions add approximately **+220–350 B** for 1–2 VKey witnesses, `script_data_hash`, and collateral). External CIP-113 `programmable_logic_base`, `programmable_logic_global`, `transfer_validator`, and `sharePolicy` scripts use minimal Plutus V3 stubs (~800 mem / 112K steps each, without external CIP-113 user stake-signer checks); production CIP-113 deployments should add external programmable-token validator overhead on top of the CVS-3 costs below.
 
 ### Factory & Vault Genesis
 
@@ -136,7 +136,7 @@ Measured against compiled **silent-trace** Plutus V3 UPLC (`greenfield/contracts
 
 ### Level-2 ManagedVault & 1-tx Vault-of-Vaults (`managed_logic` + `pull_oracle_valuation` + `cvs_vault_pricer`)
 
-> **Capture Command:** `BENCH_DUMP=1 node --conditions=development --test packages/testing/test/managed-uplc-e2e.test.ts` (real compiled `managed_logic.ak`, parameterized 2-of-3 Ed25519 `pull_oracle_valuation.ak`, and unparameterized Mode-1 `cvs_vault_pricer.ak` executed via native `aiken tx simulate` with global Plutus V3 reference-script UTxOs).
+> **Capture Command:** `BENCH_DUMP=1 node --conditions=@cvs/source --test packages/testing/test/managed-uplc-e2e.test.ts` (real compiled `managed_logic.ak`, parameterized 2-of-3 Ed25519 `pull_oracle_valuation.ak`, and unparameterized Mode-1 `cvs_vault_pricer.ak` executed via native `aiken tx simulate` with global Plutus V3 reference-script UTxOs).
 
 | Operation | Redeemers | Memory (`mem`) | `% of 14M` | CPU (`steps`) | `% of 10B` | Tx Size (B) | Status |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -160,7 +160,7 @@ Measured against compiled **silent-trace** Plutus V3 UPLC (`greenfield/contracts
 
 ### Tier-2 Pro-Rata Epoch Lifecycle & Partial-Fill Draining (`epoch_logic` + `epoch_batch_logic`, Milestone 8)
 
-> **Capture Command:** `BENCH_DUMP=1 node --conditions=development --test packages/testing/test/epoch-uplc-e2e.test.ts` (real compiled `epoch_logic.ak` + `epoch_batch_logic.ak` + `managed_logic.ak` + 2-of-3 Ed25519 `pull_oracle_valuation.ak` + `request_guard.ak` `SettlementConservation` executed via native `aiken tx simulate` with global Plutus V3 reference-script UTxOs).
+> **Capture Command:** `BENCH_DUMP=1 node --conditions=@cvs/source --test packages/testing/test/epoch-uplc-e2e.test.ts` (real compiled `epoch_logic.ak` + `epoch_batch_logic.ak` + `managed_logic.ak` + 2-of-3 Ed25519 `pull_oracle_valuation.ak` + `request_guard.ak` `SettlementConservation` executed via native `aiken tx simulate` with global Plutus V3 reference-script UTxOs).
 
 | Operation | Redeemers | Memory (`mem`) | `% of 14M` | CPU (`steps`) | `% of 10B` | Tx Size (B) | Status |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |

@@ -9,13 +9,21 @@
     "rewriteRelativeImportExtensions": true,
     "rootDir": "./src",
     "outDir": "./dist",
-    "tsBuildInfoFile": "./dist/tsconfig.build.tsbuildinfo",
+    "tsBuildInfoFile": "./tsconfig.build.tsbuildinfo",
     "paths": {}
   },
-  "include": ["src/**/*.ts"],
+  "include": [
+    "src/**/*.ts"
+  ],
   "references": [
-    { "path": "../../packages/core/tsconfig.build.json" },
-    { "path": "../../packages/schemas/tsconfig.build.json" },
-    { "path": "../../packages/tx/tsconfig.build.json" }
+    {
+      "path": "../../packages/core/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/schemas/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/tx/tsconfig.build.json"
+    }
   ]
 }

@@ -1,7 +1,8 @@
 {
   "name": "@cvs/keeper",
   "version": "0.1.0",
-  "description": "CVS-WIRE-3 automated async batch settler, O(N) claim delivery bot, and expiry/CIP-113 escrow recovery worker.",
+  "description": "CVS-WIRE-3 automated async batch settler, Tier-2 epoch keeper, NAV publisher, fee collector, claim delivery bot, recovery worker, and cvs-keeper daemon CLI.",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -9,15 +10,40 @@
     "cvs-keeper": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "src"
   ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "development": "./src/index.ts",
+      "@cvs/source": "./src/index.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     }
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "keywords": [
+    "cardano",
+    "cvs-3",
+    "keeper",
+    "daemon",
+    "async-vault",
+    "epochs",
+    "ogmios"
+  ],
+  "homepage": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/tree/main/greenfield/packages/keeper",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SteerProtocol/cardano-tokenized-vault-standard.git",
+    "directory": "greenfield/packages/keeper"
+  },
+  "bugs": {
+    "url": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@blaze-cardano/ogmios": "^0.0.7",

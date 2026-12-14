@@ -6,6 +6,7 @@ import {
   CVS_WIRE_VERSION,
   MAX_VALUATION_CLAIMS,
   TOKEN_STATE_HEX,
+  bech32Decode,
   bytesToHex,
   compareOutRef,
   decodePlutusData,
@@ -81,86 +82,7 @@ const HEX_RE = /^[0-9a-fA-F]+$/;
 const HEX28_RE = /^[0-9a-fA-F]{56}$/;
 const ASSET_NAME_HEX_RE = /^(?:[0-9a-fA-F]{2}){0,32}$/;
 
-const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-const BECH32_GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3] as const;
-
-function bech32Polymod(values: readonly number[]): number {
-  let chk = 1;
-  for (const v of values) {
-    const top = chk >>> 25;
-    chk = ((chk & 0x1ffffff) << 5) ^ v;
-    for (let i = 0; i < 5; i++) {
-      if ((top >>> i) & 1) {
-        chk ^= BECH32_GEN[i]!;
-      }
-    }
-  }
-  return chk;
-}
-
-function bech32HrpExpand(hrp: string): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) >>> 5);
-  out.push(0);
-  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) & 31);
-  return out;
-}
-
-/** Pure zero-dep BIP-173 Bech32 decoder (supports CIP-19 Cardano addresses > 90 chars). */
-export function bech32Decode(str: string): { readonly hrp: string; readonly bytes: Uint8Array } {
-  if (str.length < 8) {
-    throw new Error(`Invalid Bech32 string (too short): ${str}`);
-  }
-  const hasLower = str !== str.toUpperCase();
-  const hasUpper = str !== str.toLowerCase();
-  if (hasLower && hasUpper) {
-    throw new Error("Invalid Bech32 string: mixed case");
-  }
-  const lower = str.toLowerCase();
-  const sep = lower.lastIndexOf("1");
-  if (sep < 1 || sep + 7 > lower.length) {
-    throw new Error(`Invalid Bech32 separator position in: ${str}`);
-  }
-  const hrp = lower.slice(0, sep);
-  if (hrp.length > 83) {
-    throw new Error(`Invalid Bech32 HRP length: ${hrp.length} (max 83)`);
-  }
-  for (let i = 0; i < hrp.length; i++) {
-    const c = hrp.charCodeAt(i);
-    if (c < 33 || c > 126) {
-      throw new Error(`Invalid Bech32 HRP character code: ${c}`);
-    }
-  }
-  const dataPart = lower.slice(sep + 1);
-  const values: number[] = [];
-  for (let i = 0; i < dataPart.length; i++) {
-    const idx = BECH32_CHARSET.indexOf(dataPart[i]!);
-    if (idx < 0) {
-      throw new Error(`Invalid Bech32 character '${dataPart[i]!}'`);
-    }
-    values.push(idx);
-  }
-  const polymod = bech32Polymod([...bech32HrpExpand(hrp), ...values]);
-  if (polymod !== 1) {
-    throw new Error("Invalid Bech32 checksum");
-  }
-  const data5 = values.slice(0, -6);
-  const out: number[] = [];
-  let acc = 0;
-  let bits = 0;
-  for (const v of data5) {
-    acc = (acc << 5) | v;
-    bits += 5;
-    while (bits >= 8) {
-      bits -= 8;
-      out.push((acc >>> bits) & 0xff);
-    }
-  }
-  if (bits >= 5 || ((acc << (8 - bits)) & 0xff) !== 0) {
-    throw new Error("Invalid Bech32 5-to-8 bit padding");
-  }
-  return { hrp, bytes: new Uint8Array(out) };
-}
+export { bech32Decode };
 
 export function parseOutRef(ref: OutRefString): OutputReference {
   const m = OUTREF_RE.exec(ref);

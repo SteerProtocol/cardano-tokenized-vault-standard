@@ -3216,4 +3216,71 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
       `Workspace dependency policy & phantom-import audit failed:\n  - ${violations.join("\n  - ")}`,
     );
   });
+
+  it("enforces npm publishability metadata, LICENSE/README, and zero private runtime deps across all publishable workspace packages", () => {
+    const workspaceRelDirs = [
+      ...PURE_PACKAGES.map((p) => `packages/${p}`),
+      ...NODE_PACKAGES.map((p) => `packages/${p}`),
+      "adapters/liqwid",
+      "adapters/sundaeswap-v4",
+    ];
+    const manifests = workspaceRelDirs.map((relDir) => {
+      const absDir = join(GREENFIELD_ROOT, relDir);
+      const pkg = JSON.parse(readFileSync(join(absDir, "package.json"), "utf8")) as Record<
+        string,
+        unknown
+      >;
+      return { relDir, absDir, pkg };
+    });
+
+    const privateNames = new Set(
+      manifests.filter((m) => m.pkg["private"] === true).map((m) => String(m.pkg["name"])),
+    );
+    const publishable = manifests.filter((m) => m.pkg["private"] !== true);
+    assert.equal(publishable.length, 9, `Expected 9 publishable workspace packages, got ${publishable.length}`);
+
+    const violations: string[] = [];
+    for (const { relDir, absDir, pkg } of publishable) {
+      const name = String(pkg["name"]);
+      if (pkg["license"] !== "Apache-2.0") {
+        violations.push(`${name}: expected license "Apache-2.0"`);
+      }
+      const pubCfg = pkg["publishConfig"] as Record<string, unknown> | undefined;
+      if (pubCfg?.["access"] !== "public") {
+        violations.push(`${name}: missing publishConfig.access = "public"`);
+      }
+      const files = pkg["files"] as unknown;
+      if (!Array.isArray(files) || !files.includes("dist") || !files.includes("src")) {
+        violations.push(`${name}: "files" must include both "dist" and "src"`);
+      }
+      const rootExp = (pkg["exports"] as Record<string, Record<string, unknown>> | undefined)?.["."];
+      if (typeof rootExp?.["development"] === "string" && rootExp["development"].endsWith(".ts")) {
+        violations.push(`${name}: exports["."].development must not point to raw .ts (use "@cvs/source")`);
+      }
+      if (!existsSync(join(absDir, "README.md"))) {
+        violations.push(`${name}: missing ${relDir}/README.md`);
+      }
+      if (!existsSync(join(absDir, "LICENSE"))) {
+        violations.push(`${name}: missing ${relDir}/LICENSE`);
+      }
+      for (const field of ["dependencies", "peerDependencies", "optionalDependencies"] as const) {
+        const deps = pkg[field] as Record<string, string> | undefined;
+        if (!deps) continue;
+        for (const [depName, spec] of Object.entries(deps)) {
+          if (privateNames.has(depName)) {
+            violations.push(`${name} (${field}): depends on private workspace package "${depName}"`);
+          }
+          if (/^(file:|link:|workspace:)/.test(spec)) {
+            violations.push(`${name} (${field}): non-registry specifier "${depName}": "${spec}"`);
+          }
+        }
+      }
+    }
+
+    assert.deepEqual(
+      violations,
+      [],
+      `Publishability manifest gate failed:\n  - ${violations.join("\n  - ")}`,
+    );
+  });
 });

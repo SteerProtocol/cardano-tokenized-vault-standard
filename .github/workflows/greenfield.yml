@@ -203,3 +203,7 @@ jobs:
         run: |
           npm run test:adapters:dist
           npm run test:adapters
+
+      - name: Verify npm publish readiness (npm pack + publint + attw)
+        working-directory: greenfield
+        run: npm run verify:publish

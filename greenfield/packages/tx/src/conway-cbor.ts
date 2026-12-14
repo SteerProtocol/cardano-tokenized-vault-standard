@@ -6,6 +6,7 @@
 // - CIP-19 Shelley/Conway address & reward account codecs (rejects Pointer & Byron addresses).
 
 import {
+  bech32Encode,
   blake2b224Hex,
   blake2b256Hex,
   bytesToHex,
@@ -120,68 +121,7 @@ export function snapValidityRangeToSlots(
   };
 }
 
-// Pure zero-dep BIP-173 Bech32 encoder (Cardano CIP-5 / CIP-19: no 90-char ceiling)
-const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-const BECH32_GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3] as const;
-
-function bech32Polymod(values: readonly number[]): number {
-  let chk = 1;
-  for (const v of values) {
-    const top = chk >>> 25;
-    chk = ((chk & 0x1ffffff) << 5) ^ v;
-    for (let i = 0; i < 5; i++) {
-      if ((top >>> i) & 1) {
-        chk ^= BECH32_GEN[i]!;
-      }
-    }
-  }
-  return chk;
-}
-
-function bech32HrpExpand(hrp: string): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) >>> 5);
-  out.push(0);
-  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) & 31);
-  return out;
-}
-
-export function bech32Encode(hrp: string, dataBytes: Uint8Array): string {
-  if (hrp.length < 1 || hrp.length > 83) {
-    throw new Error(`Invalid Bech32 HRP length: ${hrp.length}`);
-  }
-  const lowerHrp = hrp.toLowerCase();
-  for (let i = 0; i < lowerHrp.length; i++) {
-    const c = lowerHrp.charCodeAt(i);
-    if (c < 33 || c > 126) {
-      throw new Error(`Invalid Bech32 HRP character code: ${c}`);
-    }
-  }
-  const data5: number[] = [];
-  let acc = 0;
-  let bits = 0;
-  for (const byte of dataBytes) {
-    acc = (acc << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      bits -= 5;
-      data5.push((acc >>> bits) & 31);
-    }
-  }
-  if (bits > 0) {
-    data5.push((acc << (5 - bits)) & 31);
-  }
-  const values = [...bech32HrpExpand(lowerHrp), ...data5, 0, 0, 0, 0, 0, 0];
-  const polymod = bech32Polymod(values) ^ 1;
-  const checksum: number[] = [];
-  for (let i = 0; i < 6; i++) {
-    checksum.push((polymod >>> (5 * (5 - i))) & 31);
-  }
-  let res = `${lowerHrp}1`;
-  for (const v of data5) res += BECH32_CHARSET[v]!;
-  for (const v of checksum) res += BECH32_CHARSET[v]!;
-  return res;
-}
+export { bech32Encode };
 
 function compareCborBytesCanonical(a: Uint8Array, b: Uint8Array): number {
   return a.length !== b.length ? a.length - b.length : compareBytes(a, b);

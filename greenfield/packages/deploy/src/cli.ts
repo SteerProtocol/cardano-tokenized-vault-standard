@@ -2,9 +2,9 @@
 // CVS-WIRE-3 Deployment CLI (`cvs-deploy`) — Zero-dep Node 24 CLI using `node:util` `parseArgs`
 // and scoped `parseEnv()` (never mutates global `process.env`).
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, parseEnv } from "node:util";
 import { Core } from "@blaze-cardano/sdk";
 import type { Address, Asset, Cip113ProtocolRef } from "@cvs/core";
@@ -80,6 +80,11 @@ function buildScopedEnv(explicitPath?: string): NodeJS.ProcessEnv {
 }
 
 function readBlueprintWithMeta(blueprintPath?: string) {
+  if (!blueprintPath && !existsSync(DEFAULT_BLUEPRINT_URL)) {
+    throw new Error(
+      "Default monorepo plutus.json not found; pass --blueprint <path-to-plutus.json>",
+    );
+  }
   const rawJson = blueprintPath
     ? readFileSync(resolve(blueprintPath), "utf8")
     : readFileSync(DEFAULT_BLUEPRINT_URL, "utf8");
@@ -152,7 +157,7 @@ function printUsage(write: (s: string) => void): void {
       "  init-factory      Phase 3: bootstrap curated Factory Registry (factory_mint + registry_guard)",
       "  deploy-vault      Phase 4: deploy a CIP-68 or CIP-113 vault (standalone or factory-registered)",
       "  verify            Verify manifest hashes against plutus.json (and live UTxOs with --on-chain)",
-      "  e2e               Run full end-to-end deployment + protocol + Ogmios ChainSync + keeper scenario",
+      "  e2e               Run live end-to-end deployment + on-chain verification scenario",
       "",
       "Common options:",
       "  --env-file <path>   Load environment variables from .env file",
@@ -166,7 +171,7 @@ function printUsage(write: (s: string) => void): void {
       "  deploy-vault: --mode cip68|cip113 --factory --underlying ada|<policy>.<nameHex>",
       "                --share-label <ticker> --vault-kind sync|async|hybrid",
       "  verify:       --on-chain",
-      "  e2e:          --mode uplc|live --report <path>",
+      "  e2e:          --mode live --report <path>",
     ].join("\n"),
   );
 }
@@ -389,16 +394,22 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     }
 
     // ------------------------------------------------------------------------
-    // Command: e2e (--mode uplc|live --report <path>)
+    // Command: e2e (--mode live --report <path>)
     // ------------------------------------------------------------------------
     if (command === "e2e") {
-      const modeRaw = typeof values.mode === "string" ? values.mode.toLowerCase() : "uplc";
-      if (modeRaw !== "uplc" && modeRaw !== "live") {
-        stderr(`Invalid --mode "${modeRaw}": expected "uplc" or "live"`);
+      const modeRaw = typeof values.mode === "string" ? values.mode.toLowerCase() : "live";
+      if (modeRaw === "uplc") {
+        stderr(
+          'UPLC E2E simulation is a workspace test harness and is not bundled in @cvs/deploy. Run it from the monorepo via: node --conditions=@cvs/source --test packages/deploy/test/deploy-uplc-e2e.test.ts',
+        );
+        return 2;
+      }
+      if (modeRaw !== "live") {
+        stderr(`Invalid --mode "${modeRaw}": expected "live"`);
         return 2;
       }
       const report = await runCvsE2eScenario({
-        mode: modeRaw,
+        mode: "live",
         ...(blueprintPath ? { blueprintPath } : {}),
         ...(typeof values.manifest === "string" ? { manifestPath } : {}),
         network,
@@ -621,11 +632,23 @@ async function main(): Promise<void> {
   process.exitCode = code;
 }
 
-if (
-  typeof process !== "undefined" &&
-  Array.isArray(process.argv) &&
-  typeof process.argv[1] === "string" &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-) {
+function isDirectCliInvocation(): boolean {
+  if (
+    typeof process === "undefined" ||
+    !Array.isArray(process.argv) ||
+    typeof process.argv[1] !== "string"
+  ) {
+    return false;
+  }
+  const argPath = resolve(process.argv[1]);
+  if (import.meta.url === pathToFileURL(argPath).href) return true;
+  try {
+    return realpathSync(argPath) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectCliInvocation()) {
   void main();
 }

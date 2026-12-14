@@ -61,7 +61,6 @@ import {
   normalizeKupoUrl,
   parseManifest,
   runCli,
-  runCvsE2eScenario,
   saveManifest,
   toGlobalReferenceScripts,
   verifyManifestAgainstBlueprint,
@@ -72,6 +71,7 @@ import {
   type GlobalRefScriptRecord,
   type RegisteredWithdrawScriptRecord,
 } from "@cvs/deploy";
+import { runUplcE2eScenario } from "./uplc-e2e-runner.ts";
 
 const BLUEPRINT_URL = new URL("../../../contracts/plutus.json", import.meta.url);
 const RAW_BLUEPRINT_JSON = readFileSync(BLUEPRINT_URL, "utf8");
@@ -676,8 +676,7 @@ describe("Suite 2 — zod Manifest Schema, Atomic Persistence & Verification", (
 
 describe("Suite 3 — Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Live ws Ogmios v6 E2E + Reorg", () => {
   it("runs full 4-phase UPLC deployment, CIP-68 + CIP-113 lifecycle, keeper ticks, Ogmios ws reorg, and persists verified manifest", async () => {
-    const report = await runCvsE2eScenario({
-      mode: "uplc",
+    const report = await runUplcE2eScenario({
       manifestPath: SHARED_E2E_MANIFEST_PATH,
     });
 
@@ -907,6 +906,11 @@ describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
     );
     assert.notEqual(codeUnderlying, 0);
     assert.ok(capUnderlying.stderrLines.some((l) => l.includes("Invalid --underlying")));
+
+    const capUplc = makeCliCapture();
+    const codeUplc = await runCli(["e2e", "--mode", "uplc"], capUplc.io);
+    assert.equal(codeUplc, 2);
+    assert.ok(capUplc.stderrLines.some((l) => l.includes("workspace test harness")));
   });
 });
 

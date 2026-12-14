@@ -2,6 +2,8 @@
 // and canonical address / credential / RoleAuth helpers.
 
 import {
+  bech32Decode,
+  bech32Encode,
   bytesToHex,
   hexToBytes,
   type Address,
@@ -12,7 +14,6 @@ import {
   type RoleAuth,
 } from "@cvs/core";
 import {
-  bech32Encode,
   decodeCardanoAddressHex,
   decodeRewardAccountHex,
   encodeCardanoAddressHex,
@@ -588,91 +589,10 @@ export interface MetadataCip68Row {
 }
 
 // ----------------------------------------------------------------------------
-// Pure Zero-Dep BIP-173 Bech32 Decoder + Cardano Address & Credential Helpers
+// Cardano Address & Credential Helpers (Bech32 via `@cvs/core`)
 // ----------------------------------------------------------------------------
 
-const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-const BECH32_CHAR_MAP = new Map<string, number>(
-  [...BECH32_CHARSET].map((ch, idx) => [ch, idx]),
-);
-const BECH32_GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3] as const;
-
-function bech32Polymod(values: readonly number[]): number {
-  let chk = 1;
-  for (const v of values) {
-    const top = chk >>> 25;
-    chk = ((chk & 0x1ffffff) << 5) ^ v;
-    for (let i = 0; i < 5; i++) {
-      if ((top >>> i) & 1) {
-        chk ^= BECH32_GEN[i]!;
-      }
-    }
-  }
-  return chk;
-}
-
-function bech32HrpExpand(hrp: string): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) >>> 5);
-  out.push(0);
-  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) & 31);
-  return out;
-}
-
-/** Decode a BIP-173 Bech32 string (Cardano CIP-5/CIP-19: no 90-char ceiling). */
-export function bech32Decode(str: string): { readonly hrp: string; readonly bytes: Uint8Array } {
-  if (str.length < 8) {
-    throw new Error("Invalid Bech32 string: too short");
-  }
-  let hasLower = false;
-  let hasUpper = false;
-  for (let i = 0; i < str.length; i++) {
-    const c = str.charCodeAt(i);
-    if (c < 33 || c > 126) throw new Error("Invalid Bech32 character out of ASCII range");
-    if (c >= 97 && c <= 122) hasLower = true;
-    if (c >= 65 && c <= 90) hasUpper = true;
-  }
-  if (hasLower && hasUpper) {
-    throw new Error("Invalid Bech32 string: mixed case");
-  }
-  const lower = str.toLowerCase();
-  const sep = lower.lastIndexOf("1");
-  if (sep < 1 || sep + 7 > lower.length) {
-    throw new Error("Invalid Bech32 separator position");
-  }
-  const hrp = lower.slice(0, sep);
-  if (hrp.length < 1 || hrp.length > 83) {
-    throw new Error(`Invalid Bech32 HRP length: ${hrp.length}`);
-  }
-  const dataPart = lower.slice(sep + 1);
-  const values: number[] = [];
-  for (let i = 0; i < dataPart.length; i++) {
-    const v = BECH32_CHAR_MAP.get(dataPart[i]!);
-    if (v === undefined) {
-      throw new Error(`Invalid Bech32 data character: ${dataPart[i]}`);
-    }
-    values.push(v);
-  }
-  if (bech32Polymod([...bech32HrpExpand(hrp), ...values]) !== 1) {
-    throw new Error("Invalid Bech32 checksum");
-  }
-  const payload5 = values.slice(0, values.length - 6);
-  const out: number[] = [];
-  let acc = 0;
-  let bits = 0;
-  for (const v of payload5) {
-    acc = (acc << 5) | v;
-    bits += 5;
-    while (bits >= 8) {
-      bits -= 8;
-      out.push((acc >>> bits) & 0xff);
-    }
-  }
-  if (bits >= 5 || ((acc << (8 - bits)) & 0xff) !== 0) {
-    throw new Error("Invalid Bech32 5-to-8 bit padding");
-  }
-  return { hrp, bytes: new Uint8Array(out) };
-}
+export { bech32Decode };
 
 /** Encode a CVS `Address` to Bech32 (`addr1...` for mainnet, `addr_test1...` for testnet). */
 export function encodeAddressBech32(networkId: CardanoNetworkId, addr: Address): string {

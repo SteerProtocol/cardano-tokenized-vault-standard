@@ -2,32 +2,63 @@
   "name": "@cvs/deploy",
   "version": "0.1.0",
   "description": "Idempotent deployment orchestrator, network manifest verifier, live Blaze/Ogmios wiring, and CLI for Cardano Vault Standard (CVS-WIRE-3)",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
     "cvs-deploy": "./dist/cli.js"
   },
+  "files": [
+    "dist",
+    "src"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "development": "./src/index.ts",
+      "@cvs/source": "./src/index.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     }
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "keywords": [
+    "cardano",
+    "cvs-3",
+    "deploy",
+    "cli",
+    "blaze",
+    "ogmios",
+    "plutus-v3"
+  ],
+  "homepage": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/tree/main/greenfield/packages/deploy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SteerProtocol/cardano-tokenized-vault-standard.git",
+    "directory": "greenfield/packages/deploy"
+  },
+  "bugs": {
+    "url": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@blaze-cardano/ogmios": "^0.0.7",
     "@blaze-cardano/sdk": "^0.2.30",
     "@cardano-ogmios/client": "^6.11.0",
-    "@cvs/client": "0.1.0",
     "@cvs/core": "0.1.0",
+    "@cvs/schemas": "0.1.0",
+    "@cvs/tx": "0.1.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cvs/client": "0.1.0",
     "@cvs/indexer": "0.1.0",
     "@cvs/keeper": "0.1.0",
-    "@cvs/schemas": "0.1.0",
-    "@cvs/testing": "0.1.0",
-    "@cvs/tx": "0.1.0",
-    "ws": "^8.18.0",
-    "zod": "^3.24.2"
-  }
+    "@cvs/testing": "0.1.0"
+  },
+  "sideEffects": false
 }
