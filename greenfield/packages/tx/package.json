@@ -42,6 +42,7 @@
   "dependencies": {
     "@cvs/core": "0.1.0",
     "@cvs/schemas": "0.1.0",
+    "@laceio/cardano": "0.2.0-canary.6",
     "@noble/curves": "^1.9.7"
   },
   "sideEffects": false

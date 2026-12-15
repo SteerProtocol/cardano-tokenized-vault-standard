@@ -2081,7 +2081,8 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
         feeLovelace: 350_000n,
       },
     });
-    const bootstrapTxHex = `84${minBodyEnc.txBodyHex}a102d90102818101f5f6`;
+    const validBootstrapWitness = `845820${"11".repeat(32)}5840${"22".repeat(64)}5820${"33".repeat(32)}41a0`;
+    const bootstrapTxHex = `84${minBodyEnc.txBodyHex}a102d9010281${validBootstrapWitness}f5f6`;
     assert.throws(
       () =>
         verifyWalletEffects(
@@ -2173,6 +2174,171 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
         hexToBytes("e1337b62cfff6403a06a3acbc34f8c46003c69fe79a3628cefa9c47251"),
       ),
       "stake1uyehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gh6ffgw",
+    );
+  });
+
+  it("Phase 2 adversarial guard regressions: duplicate value/withdrawal keys, Dijkstra key-14 guards, unknown keys, 4-elem Shelley output, #6.259 desync, uint64 slots, cumulative maxNodes, empty sets, deprecated certs, and encoder canonicality", () => {
+    const baseOutRef = `825820${"aa".repeat(32)}00`;
+    const minBody = `a300d9010281${baseOutRef}01800201`;
+    const addrHex = encodeCardanoAddressHex(0, {
+      paymentCredential: { type: "VerificationKey", hash: "11".repeat(28) },
+      stakeCredential: null,
+    });
+    const rewardHex = encodeRewardAccountHex(0, { type: "Script", hash: "22".repeat(28) });
+
+    // [C-1] Duplicate asset name & duplicate policy in output value + duplicate reward account in withdrawals
+    const dupAssetOut = `a200581d${addrHex}01821a001e8480a1581c${H_USDM}a241011a000f4240410101`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a300d9010281${baseOutRef}0181${dupAssetOut}0201`)),
+      /Duplicate asset name/,
+    );
+    const dupPolOut = `a200581d${addrHex}01821a001e8480a2581c${H_USDM}a141011a000f4240581c${H_USDM}a1410101`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a300d9010281${baseOutRef}0181${dupPolOut}0201`)),
+      /Duplicate policy/,
+    );
+    const dupWdBody = `a400d9010281${baseOutRef}0180020105a2581d${rewardHex}1a000f4240581d${rewardHex}00`;
+    assert.throws(() => decodeConwayTxBody(hexToBytes(dupWdBody)), /Duplicate withdrawal reward account/);
+
+    // [C-2] Dijkstra credential-form guard in body[14] MUST NOT hide requiredSigners
+    const dijkstraGuardBody = `a400d9010281${baseOutRef}018002010ed90102818200581c${"11".repeat(28)}`;
+    assert.throws(() => decodeConwayTxBody(hexToBytes(dijkstraGuardBody)), /Expected CBOR byte string/);
+
+    // [C-3] Unknown body[10]/output[4], 4-element Shelley output, #6.259 desync/dup/unknown keys, dup metadata labels
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a400d9010281${baseOutRef}018002010a00`)),
+      /Deprecated or invalid/,
+    );
+    const badOutKey4 = `a300581d${addrHex}011a001e84800400`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a300d9010281${baseOutRef}0181${badOutKey4}0201`)),
+      /Invalid body\.output map key: 4/,
+    );
+    const fourElemShelley = `84581d${addrHex}1a001e84805820${"77".repeat(32)}00`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a300d9010281${baseOutRef}0181${fourElemShelley}0201`)),
+      /Invalid Shelley body\.output length/,
+    );
+    assert.throws(
+      () => decodeConwayTransaction(hexToBytes(`84${minBody}a0f5d90103a20600a101616106`)),
+      /Invalid Conway #6\.259 auxiliary_data map key/,
+    );
+    assert.throws(
+      () => decodeConwayTransaction(hexToBytes(`84${minBody}a0f5a2016161016162`)),
+      /Duplicate metadata label/,
+    );
+    assert.throws(
+      () => decodeConwayTransaction(hexToBytes(`84${minBody}a0f583a10161618000`)),
+      /Shelley-MA auxiliary_data must be a 2-element array/,
+    );
+
+    // [H-4] Lossless uint64 slots (> 2^53) on encode+decode & reject negative fee/ttl/outputIndex
+    const bigSlot = (1n << 53n) + 1n;
+    const bigSlotEnc = encodeConwayTxBody({
+      networkId: 0,
+      inputs: [{ transactionId: "aa".repeat(32), outputIndex: 0 }],
+      outputs: [],
+      feeLovelace: 200_000n,
+      validityIntervalStart: bigSlot,
+      ttl: bigSlot + 100n,
+    });
+    const bigSlotDec = decodeConwayTxBody(bigSlotEnc);
+    assert.equal(bigSlotDec.validityIntervalStart, bigSlot);
+    assert.equal(bigSlotDec.ttl, bigSlot + 100n);
+    assert.throws(
+      () =>
+        encodeConwayTxBody({
+          networkId: 0,
+          inputs: [{ transactionId: "aa".repeat(32), outputIndex: 0 }],
+          outputs: [],
+          feeLovelace: 200_000n,
+          ttl: -1n,
+        }),
+      /uint64 bounds/,
+    );
+    // Negative fee (-1 = 0x20) & negative ttl (-1 = 0x20) rejected on decode
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a300d9010281${baseOutRef}01800220`)),
+      /Expected unsigned integer/,
+    );
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a400d9010281${baseOutRef}018002010320`)),
+      /Expected unsigned integer/,
+    );
+
+    // [H-5] Cumulative maxNodes enforced across body inputs & witness_set plutus_data
+    const twentyInputs = Array.from({ length: 20 }, (_, i) => `825820${"aa".repeat(32)}${i.toString(16).padStart(2, "0")}`).join("");
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a300d9010294${twentyInputs}01800201`), { maxNodes: 10 }),
+      /maxNodes=10/,
+    );
+    const twentyPd = Array.from({ length: 20 }, (_, i) => i.toString(16).padStart(2, "0")).join("");
+    assert.throws(
+      () => decodeConwayTransaction(hexToBytes(`84${minBody}a104d9010294${twentyPd}f5f6`), { maxNodes: 15 }),
+      /maxNodes=15/,
+    );
+
+    // [M-6] Empty nonempty_set/maps, short txId, trailing script_ref bytes, deprecated Shelley certs (5, 6)
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes("a300d901028001800201")),
+      /must not be empty/,
+    );
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a400d9010281${baseOutRef}0180020109a0`)),
+      /body\.mint map must not be empty/,
+    );
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes("a300d90102818244deadbeef0001800201")),
+      /expected 32/,
+    );
+    const trailingRefOut = `a300581d${addrHex}011a001e848003d81849820345440101006100`;
+    assert.throws(
+      () => decodeConwayTxBody(hexToBytes(`a300d9010281${baseOutRef}0181${trailingRefOut}0201`)),
+      /Trailing bytes inside output script_ref/,
+    );
+    const mirCertBody = `a400d9010281${baseOutRef}0180020104d90102818206820001`;
+    assert.throws(() => decodeConwayTxBody(hexToBytes(mirCertBody)), /Deprecated Shelley certificate tag 6/);
+
+    // [M-7] Odd indefinite map in attachVkeyWitnesses & RFC 8949 invalid simple value 0xf8 0x18
+    assert.throws(
+      () => attachVkeyWitnessesToConwayTx(hexToBytes(`84${minBody}a0f5bf01ff`), []),
+      /Odd number of elements/,
+    );
+    assert.throws(
+      () => decodeConwayTransaction(hexToBytes(`84${minBody}a0f5a101f818`), { strictCanonical: false }),
+      /Invalid CBOR simple value/,
+    );
+
+    // [M-8] Same-voter multi-vote grouping, duplicate certs, and non-canonical metadata label keys
+    const multiVoteBody = encodeConwayTxBody({
+      networkId: 0,
+      inputs: [{ transactionId: "aa".repeat(32), outputIndex: 0 }],
+      outputs: [],
+      feeLovelace: 200_000n,
+      votingProcedures: [
+        { voterKeyHash: "11".repeat(28), govTxId: "aa".repeat(32), govIndex: 0, vote: 1 },
+        { voterKeyHash: "11".repeat(28), govTxId: "bb".repeat(32), govIndex: 1, vote: 0 },
+      ],
+    });
+    assert.equal(decodeConwayTxBody(multiVoteBody).votingProceduresCount, 2);
+    assert.throws(
+      () =>
+        encodeConwayTransaction({
+          body: {
+            networkId: 0,
+            inputs: [{ transactionId: "aa".repeat(32), outputIndex: 0 }],
+            outputs: [],
+            feeLovelace: 200_000n,
+          },
+          auxiliaryData: { "01": "a", "1": "b" } as unknown as Record<number, unknown>,
+        }),
+      /Invalid auxiliary metadata label/,
+    );
+
+    // [L-9] #6.102 Constr tag > MAX_SAFE_INTEGER rejected consistently
+    assert.throws(
+      () => assertCanonicalPlutusDataCbor(hexToBytes("d866821bffffffffffffffff80")),
+      /MAX_SAFE_INTEGER/,
     );
   });
 });

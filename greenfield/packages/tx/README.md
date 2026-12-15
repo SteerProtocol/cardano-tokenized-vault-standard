@@ -5,7 +5,7 @@ Transaction builder suite, Conway CBOR canonical encoder/decoder, Blaze adapter 
 ## Runtime Profile & Bundler Notes
 
 - **Environment:** Browser, Edge Workers, Deno, Bun, and Node.js (ESM-only, zero server-only Node APIs, `"sideEffects": false`).
-- **Bundler / Edge Setup:** Works out of the box in modern bundlers today (`@noble/curves/ed25519` works synchronously across browsers, WebViews, and non-HTTPS dev origins). When pairing with WASM/polyfill-backed Cardano wallet/tx libraries (`@blaze-cardano/sdk`, `@laceio/cardano`, CML):
+- **Bundler / Edge Setup (`@laceio/cardano` + `@lucid-evolution/uplc`):** Conway/Dijkstra CBOR serialization is backed by `@laceio/cardano/core` (paired with `cbor-guard.ts` for iterative DoS/canonicality checks), UPLC parameterization comes via `@cvs/schemas` (`@lucid-evolution/uplc`), and Ed25519 signing/verification uses pure-JS `@noble/curves/ed25519`. Configure standard WASM + polyfill bundling:
   - **Next.js:** enable `config.experiments = { ...config.experiments, asyncWebAssembly: true, layers: true }` and client `resolve.fallback` for `{ fs: false, net: false, tls: false }`.
   - **Vite:** enable `vite-plugin-wasm`, `vite-plugin-top-level-await`, and `vite-plugin-node-polyfills`.
   - **Cloudflare Workers:** set `compatibility_flags = ["nodejs_compat"]` in `wrangler.toml`.

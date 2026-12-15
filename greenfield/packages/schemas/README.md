@@ -5,7 +5,10 @@
 ## Runtime Profile & Bundler Notes
 
 - **Environment:** Browser, Edge Workers, Deno, Bun, and Node.js (ESM-only, zero server-only Node APIs, `"sideEffects": false`).
-- **Bundler / Edge Setup:** Works out of the box in modern bundlers today; if paired with WASM/polyfill-backed Cardano libraries (e.g. `@lucid-evolution/uplc`, `@laceio/cardano`, CML), enable standard WASM + Node polyfill config (**Next.js:** `experiments.asyncWebAssembly = true`; **Vite:** `vite-plugin-wasm` + `vite-plugin-top-level-await` + `vite-plugin-node-polyfills`; **Cloudflare Workers:** `compatibility_flags = ["nodejs_compat"]`).
+- **Bundler / Edge Setup (`@lucid-evolution/uplc` WASM):** UPLC parameterization (`applyUplcParams` / `applyVaultMint` / `applyFactoryMint` / `applyCip113Issuance` / `applyPullOracleValuation`) is backed by `@lucid-evolution/uplc` (Aiken Rust/WASM, synchronous API with automatic Node `-O3` and Browser/Edge `-Oz` conditional exports). Enable standard WebAssembly support in browser/edge bundlers:
+  - **Next.js:** `config.experiments = { ...config.experiments, asyncWebAssembly: true, layers: true }`
+  - **Vite:** `vite-plugin-wasm` + `vite-plugin-top-level-await`
+  - **Cloudflare Workers:** native `.wasm` ESM imports work out of the box (add `compatibility_flags = ["nodejs_compat"]` if pairing with `@cvs/tx`).
 
 ## Install
 

@@ -297,25 +297,30 @@ describe("@cvs/schemas Aiken-vs-TypeScript CBOR, Blake2b & UPLC Golden Parity", 
     // Premature 1 bit: 0110_1000 = 0x68
     assert.throws(
       () => applyUplcParams(wrapCborByteString(new Uint8Array([0x01, 0x01, 0x00, 0x68])), []),
-      /premature 1 bit/,
+      /Failed to apply UPLC parameters/,
     );
-    // Multi-byte filler: 0110_0000 0000_0001 = 0x60 0x01
+    // Multi-byte filler with no terminating 1 bit: 0110_0000 0000_0000 = 0x60 0x00
     assert.throws(
-      () => applyUplcParams(wrapCborByteString(new Uint8Array([0x01, 0x01, 0x00, 0x60, 0x01])), []),
-      /expected terminating 1 bit/,
+      () => applyUplcParams(wrapCborByteString(new Uint8Array([0x01, 0x01, 0x00, 0x60, 0x00])), []),
+      /Failed to apply UPLC parameters/,
+    );
+    // Spec-valid multi-byte FLAT filler (0* 1): 0x60 0x01 normalizes cleanly to canonical 0x61
+    assert.equal(
+      applyUplcParams(wrapCborByteString(new Uint8Array([0x01, 0x01, 0x00, 0x60, 0x01])), []).compiledCodeHex,
+      applyUplcParams(validErrorScript, []).compiledCodeHex,
     );
     // Missing filler: 0x01 0x01 0x00 + 8-bit Var(0) -> 0000 + 00000000 = 12 bits, missing filler after 12 bits -> EOF
     assert.throws(
       () => applyUplcParams(wrapCborByteString(new Uint8Array([0x01, 0x01, 0x00, 0x00])), []),
-      /Unexpected EOF/,
+      /Failed to apply UPLC parameters/,
     );
     // Trailing byte after valid program
     assert.throws(
       () => applyUplcParams(wrapCborByteString(new Uint8Array([0x01, 0x01, 0x00, 0x61, 0x00])), []),
-      /Trailing bytes/,
+      /Failed to apply UPLC parameters/,
     );
 
-    // Negative: deep nested constant type (> MAX_TYPE_DEPTH = 64) & standalone type constructor tags 5/6
+    // Negative: deep nested constant type & standalone type constructor tags 5/6
     // Build Constant (tag 0100) with type list [7, 5] repeated 65 times + [0] + 0-bit terminator
     const buildConstTypeProgram = (typeTags: readonly number[]): Uint8Array => {
       const bits: number[] = [];
@@ -344,9 +349,9 @@ describe("@cvs/schemas Aiken-vs-TypeScript CBOR, Blake2b & UPLC Golden Parity", 
     const deepTags: number[] = [];
     for (let i = 0; i < 65; i++) deepTags.push(7, 5);
     deepTags.push(0);
-    assert.throws(() => applyUplcParams(buildConstTypeProgram(deepTags), []), /MAX_TYPE_DEPTH/);
-    assert.throws(() => applyUplcParams(buildConstTypeProgram([5]), []), /Standalone FLAT type constructor/);
-    assert.throws(() => applyUplcParams(buildConstTypeProgram([6]), []), /Standalone FLAT type constructor/);
+    assert.throws(() => applyUplcParams(buildConstTypeProgram(deepTags), []), /Failed to apply UPLC parameters/);
+    assert.throws(() => applyUplcParams(buildConstTypeProgram([5]), []), /Failed to apply UPLC parameters/);
+    assert.throws(() => applyUplcParams(buildConstTypeProgram([6]), []), /Failed to apply UPLC parameters/);
 
     // Negative: typed applier arity & hex-length validation
     const wrongArityIndex: CvsBlueprintIndex = {

@@ -40,7 +40,8 @@
     "access": "public"
   },
   "dependencies": {
-    "@cvs/core": "0.1.0"
+    "@cvs/core": "0.1.0",
+    "@lucid-evolution/uplc": "0.5.3"
   },
   "sideEffects": false
 }
