@@ -236,9 +236,9 @@ export function canonicalizePlanInputs(plan: TxPlan): {
 } {
   const sortedInputs = [...plan.inputs].sort((a, b) => compareOutRef(a.ref, b.ref));
   const indexByKey = new Map<string, number>();
-  sortedInputs.forEach((u, i) =>
-    indexByKey.set(`${u.ref.transactionId.toLowerCase()}#${u.ref.outputIndex}`, i),
-  );
+  sortedInputs.forEach((u, i) => {
+    indexByKey.set(`${u.ref.transactionId.toLowerCase()}#${u.ref.outputIndex}`, i);
+  });
 
   const indexedSpendRedeemers = plan.spendRedeemers
     .map((entry) => {

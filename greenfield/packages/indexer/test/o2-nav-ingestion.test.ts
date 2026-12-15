@@ -1261,8 +1261,8 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
       assert.equal(detailAfterPos.nav.positions[1]!.markedValue, "1000000000");
 
       const readAfterPos = await client.readVault(VAULT_MANAGED, { include: ["nav"] });
-      assert.equal(readAfterPos.nav?.positions[0]!.markedValue, "2100000000");
-      assert.equal(readAfterPos.nav?.positions[1]!.markedValue, "1000000000");
+      assert.equal(readAfterPos.nav?.positions[0]?.markedValue, "2100000000");
+      assert.equal(readAfterPos.nav?.positions[1]?.markedValue, "1000000000");
 
       // [H2] + [H3] Already-spent external UTxO race + reorg recovery + backdated asOfSlot clamp
       const racedExtUtxo = `${"f9".repeat(32)}#0`;

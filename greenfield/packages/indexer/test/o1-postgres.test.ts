@@ -803,7 +803,7 @@ function registerPostgresContractSuite(
         assert.equal(cip113Read.basis.sequence, "2");
         assert.equal(cip113Read.ownership?.balance, "500000000");
         assert.equal(cip113Read.ownership?.claims.length, 1);
-        assert.equal(cip113Read.ownership?.claims[0]!.cip113EscrowUtxo?.role, "claim_escrow");
+        assert.equal(cip113Read.ownership?.claims[0]?.cip113EscrowUtxo?.role, "claim_escrow");
         assert.equal(cip113Read.context?.cip113CustodyUtxos.length, 1);
         assert.equal(cip113Read.context?.registryUtxo?.utxoRef, `${tx1}#0`);
         assert.equal(cip113Read.quotes?.length, 1);
