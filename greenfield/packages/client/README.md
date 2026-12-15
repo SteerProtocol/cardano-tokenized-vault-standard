@@ -1,11 +1,11 @@
 # `@cvs/client`
 
-Browser/edge-safe typed OpenAPI 3.1 HTTP client (`CvsClient`) for `@cvs/indexer`, featuring `expectedBasis` optimistic concurrency retries, local `@cvs/core` quote cross-verification, and WebCrypto-authenticated NAV snapshot publishing.
+Typed OpenAPI 3.1 HTTP client (`CvsClient`) for `@cvs/indexer`, backed by `openapi-typescript`-generated schemas, featuring `expectedBasis` optimistic concurrency retries, local `@cvs/core` quote cross-verification, and `@noble/hashes` HMAC-SHA256 / Bearer NAV snapshot publishing.
 
-## Runtime Profile
+## Runtime Profile & Bundler Notes
 
-- **Environment:** Browser, Edge Workers, Deno, Bun, and Node.js (ESM-only).
-- **Guarantees:** Zero Node built-ins, zero WASM, `"sideEffects": false`.
+- **Environment:** Browser, Edge Workers, Deno, Bun, and Node.js (ESM-only, zero server-only Node APIs, `"sideEffects": false`).
+- **Bundler / Edge Setup:** Works out of the box in Next.js, Vite, and Cloudflare Workers (HMAC-SHA256 signing uses synchronous `@noble/hashes` via `@cvs/core`, so it works even on non-HTTPS local dev origins). If paired with WASM/polyfill-backed Cardano libraries, enable **Next.js** `experiments.asyncWebAssembly = true`, **Vite** `vite-plugin-wasm` + `vite-plugin-node-polyfills`, or **Cloudflare Workers** `compatibility_flags = ["nodejs_compat"]`.
 
 ## Install
 
@@ -20,8 +20,8 @@ npm install @cvs/client @cvs/core
   - Discovery & Vault Details: `listVaults(query?)`, `getVault(vaultId)`, `discoverByShare(sharePolicy, shareAssetNameHex, opts?)`
   - Atomic Reads, Quotes & NAV: `readVault(vaultId, req?, opts?)` (with `expectedBasis` optimistic concurrency retries), `verifiedSyncQuote(vaultId, op, amount, opts?)` (local `@cvs/core` cross-check), `getNav(vaultId, opts?)`
   - Async Requests & Claims: `listRequests(vaultId, query?)`, `listClaims(vaultId, query?)`, `iterateOpenRequests(...)`, `iterateOpenClaims(...)`
-  - Internal Valuation Ingestion: `publishNavSnapshot(request, auth, opts?)` (supports Bearer token or WebCrypto HMAC-SHA256 request signing).
-- **DTO & Error Types:** Strict TypeScript DTOs synchronized with `specs/openapi/cvs-api-v1.yaml`, plus `CvsHttpError` and `CvsBasisMismatchError`.
+  - Internal Valuation Ingestion: `publishNavSnapshot(request, auth, opts?)` (supports Bearer token or `@noble/hashes` HMAC-SHA256 request signing).
+- **DTO, OpenAPI & Error Types:** `OpenApiComponents`, `OpenApiPaths` (generated directly from `specs/openapi/cvs-api-v1.yaml`), strict TypeScript DTOs, `CvsHttpError`, and `CvsBasisMismatchError`.
 
 ## License
 

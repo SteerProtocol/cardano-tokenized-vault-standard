@@ -3,6 +3,7 @@
 // while delegating ExUnits evaluation to the configured provider (e.g., Ogmios evaluateTransaction).
 // STRICT: Zero Node globals, zero WASM.
 
+import { ed25519 } from "@noble/curves/ed25519";
 import {
   blake2b224Hex,
   bytesToHex,
@@ -257,7 +258,7 @@ export function canonicalizePlanInputs(plan: TxPlan): {
 }
 
 // ----------------------------------------------------------------------------
-// WebCrypto Ed25519 Keypair Helper (Pure WebCrypto, Zero Node Globals)
+// Ed25519 Keypair Helper (`@noble/curves/ed25519`, Zero Node Globals)
 // ----------------------------------------------------------------------------
 
 export interface MockEd25519Keypair {
@@ -269,37 +270,20 @@ export interface MockEd25519Keypair {
   sign(message32: Uint8Array): Promise<Uint8Array>;
 }
 
-function toArrayBufferCopy(bytes: Uint8Array): ArrayBuffer {
-  const ab = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(ab).set(bytes);
-  return ab;
-}
-
 /**
- * Generate a real Ed25519 keypair via WebCrypto (`globalThis.crypto.subtle`),
+ * Generate a real Ed25519 keypair via `@noble/curves/ed25519`,
  * computing its exact Cardano Blake2b-224 key hash (`vkh`).
  */
 export async function createMockEd25519Keypair(): Promise<MockEd25519Keypair> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    throw new Error("WebCrypto SubtleCrypto is unavailable in this runtime");
-  }
-  const kp = (await subtle.generateKey({ name: "Ed25519" }, true, [
-    "sign",
-    "verify",
-  ])) as CryptoKeyPair;
-  const rawPub = new Uint8Array(await subtle.exportKey("raw", kp.publicKey));
-  if (rawPub.length !== 32) {
-    throw new Error(`Unexpected Ed25519 raw public key length: ${rawPub.length}`);
-  }
-  const vkeyHex = bytesToHex(rawPub);
-  const vkh = blake2b224Hex(rawPub);
+  const privateKey = ed25519.utils.randomPrivateKey();
+  const publicKey = ed25519.getPublicKey(privateKey);
+  const vkeyHex = bytesToHex(publicKey);
+  const vkh = blake2b224Hex(publicKey);
   return {
     vkeyHex,
     vkh,
     async sign(message32: Uint8Array): Promise<Uint8Array> {
-      const sig = await subtle.sign({ name: "Ed25519" }, kp.privateKey, toArrayBufferCopy(message32));
-      return new Uint8Array(sig);
+      return ed25519.sign(message32, privateKey);
     },
   };
 }
@@ -334,7 +318,7 @@ function addressesEqualIgnoreCase(a: Address, b: Address): boolean {
 /**
  * Deterministic in-memory mock `TxAdapter` for unit/integration testing without a live node.
  * Emits 100% canonical Conway CBOR transactions and signs `txBodyHash` with real registered
- * WebCrypto Ed25519 keypairs (failing closed if any required signer keypair is unregistered).
+ * Ed25519 keypairs (failing closed if any required signer keypair is unregistered).
  */
 export class InMemoryMockTxAdapter implements TxAdapter {
   readonly name = "in-memory-mock";

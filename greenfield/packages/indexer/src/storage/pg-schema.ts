@@ -2,8 +2,24 @@
 // Matches CVS-ECOSYSTEM §6.2 + O2 (`nav_snapshot_deps`, `spent_nav_dep_utxos`) 1-to-1.
 // - All slots, POSIX ms timestamps, and surrogate IDs use `BIGINT` (`int8`, mode: "number").
 // - All 128-bit economic quantities (`uqty`, `sqty`) use `NUMERIC(39, 0)` (lossless base-10 strings).
+// - DDL is generated into `../../drizzle` via `drizzle-kit generate` and executed via Drizzle
+//   migration files under `pg_advisory_xact_lock(739182644)` for both `postgres.js` and `PGlite`.
 
-import { bigint, index, integer, numeric, pgTable, primaryKey, text } from "drizzle-orm/pg-core";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { sql } from "drizzle-orm";
+import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
+import {
+  bigint,
+  check,
+  index,
+  integer,
+  numeric,
+  pgTable,
+  primaryKey,
+  text,
+} from "drizzle-orm/pg-core";
 import type { SqlRunner } from "./store.ts";
 
 // ----------------------------------------------------------------------------
@@ -29,7 +45,10 @@ export const rollbackLogTable = pgTable(
     op: text("op").notNull(),
     prev_row_json: text("prev_row_json"),
   },
-  (t) => [index("idx_rollback_log_block_slot").on(t.block_slot)],
+  (t) => [
+    check("rollback_log_op_check", sql`${t.op} IN ('INSERT', 'UPDATE', 'DELETE')`),
+    index("idx_rollback_log_block_slot").on(t.block_slot),
+  ],
 );
 
 export const factoryRegistriesTable = pgTable("factory_registries", {
@@ -68,6 +87,7 @@ export const vaultsTable = pgTable(
     closed_slot: bigint("closed_slot", { mode: "number" }),
   },
   (t) => [
+    check("vaults_status_check", sql`${t.status} IN ('active', 'closed')`),
     index("idx_vaults_factory_policy").on(t.factory_policy),
     index("idx_vaults_underlying").on(t.underlying_policy, t.underlying_name),
     index("idx_vaults_share_asset").on(t.share_asset_policy, t.share_asset_name),
@@ -154,6 +174,10 @@ export const requestsTable = pgTable(
     raw_datum_cbor: text("raw_datum_cbor").notNull(),
   },
   (t) => [
+    check(
+      "requests_status_check",
+      sql`${t.status} IN ('open', 'settled', 'cancelled', 'expired_refunded')`,
+    ),
     index("idx_requests_vault_status").on(t.vault_id, t.status),
     index("idx_requests_vault_controller").on(t.vault_id, t.controller_json),
     index("idx_requests_vault_receiver").on(t.vault_id, t.receiver),
@@ -180,6 +204,7 @@ export const claimsTable = pgTable(
     delivered_tx_id: text("delivered_tx_id"),
   },
   (t) => [
+    check("claims_status_check", sql`${t.status} IN ('unclaimed', 'delivered')`),
     index("idx_claims_vault_status").on(t.vault_id, t.status),
     index("idx_claims_vault_receiver").on(t.vault_id, t.receiver),
   ],
@@ -234,6 +259,11 @@ export const cip113CustodyUtxosTable = pgTable(
     spent_slot: bigint("spent_slot", { mode: "number" }),
   },
   (t) => [
+    check(
+      "cip113_custody_utxos_role_check",
+      sql`${t.role} IN ('vault_custody', 'request_escrow', 'claim_escrow')`,
+    ),
+    check("cip113_custody_utxos_status_check", sql`${t.status} IN ('unspent', 'spent')`),
     index("idx_cip113_custody_vault_role_status").on(t.vault_id, t.role, t.status),
     index("idx_cip113_custody_paired").on(t.paired_ref),
   ],
@@ -255,6 +285,7 @@ export const positionSlotsTable = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.vault_id, t.slot_id] }),
+    check("position_slots_status_check", sql`${t.status} IN ('open', 'closed')`),
     index("idx_position_slots_utxo").on(t.slot_utxo_ref),
   ],
 );
@@ -282,27 +313,39 @@ export const navSnapshotsTable = pgTable(
     created_at: text("created_at").notNull(),
   },
   (t) => [
+    check(
+      "nav_snapshots_basis_kind_check",
+      sql`${t.basis_kind} IN ('onchain_snapshot', 'strategy_nonce_external', 'epoch_attested')`,
+    ),
+    check(
+      "nav_snapshots_provenance_check",
+      sql`${t.provenance} IN ('direct', 'onchain_valuation', 'pull_oracle', 'epoch_attested')`,
+    ),
     index("idx_nav_snapshots_vault_nonce").on(t.vault_id, t.strategy_nonce, t.id),
     index("idx_nav_snapshots_slot").on(t.as_of_slot),
   ],
 );
 
-export const metadataCip68Table = pgTable("metadata_cip68", {
-  vault_id: text("vault_id").primaryKey(),
-  ref_utxo_ref: text("ref_utxo_ref").notNull(),
-  status: text("status").notNull(),
-  version: integer("version").notNull(),
-  name: text("name"),
-  ticker: text("ticker"),
-  decimals: integer("decimals"),
-  description: text("description"),
-  logo: text("logo"),
-  image: text("image"),
-  url: text("url"),
-  raw_metadata_json: text("raw_metadata_json"),
-  cip25_fallback_json: text("cip25_fallback_json"),
-  updated_slot: bigint("updated_slot", { mode: "number" }).notNull(),
-});
+export const metadataCip68Table = pgTable(
+  "metadata_cip68",
+  {
+    vault_id: text("vault_id").primaryKey(),
+    ref_utxo_ref: text("ref_utxo_ref").notNull(),
+    status: text("status").notNull(),
+    version: integer("version").notNull(),
+    name: text("name"),
+    ticker: text("ticker"),
+    decimals: integer("decimals"),
+    description: text("description"),
+    logo: text("logo"),
+    image: text("image"),
+    url: text("url"),
+    raw_metadata_json: text("raw_metadata_json"),
+    cip25_fallback_json: text("cip25_fallback_json"),
+    updated_slot: bigint("updated_slot", { mode: "number" }).notNull(),
+  },
+  (t) => [check("metadata_cip68_status_check", sql`${t.status} IN ('active', 'burned')`)],
+);
 
 export const navSnapshotDepsTable = pgTable(
   "nav_snapshot_deps",
@@ -345,276 +388,128 @@ export const PG_TABLES = {
 } as const;
 
 // ----------------------------------------------------------------------------
-// Idempotent PostgreSQL DDL Statements (1-to-1 with `PG_TABLES`)
+// Drizzle SQL Migrations Loader & Runner (`postgres.js` + `PGlite`)
 // ----------------------------------------------------------------------------
 
-export const PG_SCHEMA_DDL_STATEMENTS: readonly string[] = [
-  `CREATE TABLE IF NOT EXISTS block_cursors (
-    slot BIGINT PRIMARY KEY,
-    block_hash TEXT NOT NULL,
-    block_height BIGINT NOT NULL,
-    is_checkpoint INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS rollback_log (
-    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-    block_slot BIGINT NOT NULL,
-    block_hash TEXT NOT NULL,
-    table_name TEXT NOT NULL,
-    row_pk TEXT NOT NULL,
-    op TEXT NOT NULL CHECK (op IN ('INSERT', 'UPDATE', 'DELETE')),
-    prev_row_json TEXT
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_rollback_log_block_slot ON rollback_log(block_slot)`,
-  `CREATE TABLE IF NOT EXISTS factory_registries (
-    factory_policy TEXT PRIMARY KEY,
-    utxo_tx_id TEXT NOT NULL,
-    utxo_index INTEGER NOT NULL,
-    admin_json TEXT NOT NULL,
-    deployer_json TEXT,
-    approved_templates_json TEXT NOT NULL,
-    metadata_uri TEXT NOT NULL,
-    registry_cbor TEXT NOT NULL,
-    created_slot BIGINT NOT NULL,
-    updated_slot BIGINT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS vaults (
-    vault_id TEXT PRIMARY KEY,
-    factory_policy TEXT,
-    template_version BIGINT,
-    seed_tx_id TEXT NOT NULL,
-    seed_index BIGINT NOT NULL,
-    underlying_policy TEXT,
-    underlying_name TEXT,
-    underlying_cip113_json TEXT,
-    share_profile_kind TEXT NOT NULL,
-    share_asset_policy TEXT NOT NULL,
-    share_asset_name TEXT NOT NULL,
-    ref_nft_name TEXT,
-    accounting_profile_kind TEXT NOT NULL,
-    execution_modes INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('active', 'closed')),
-    created_slot BIGINT NOT NULL,
-    updated_slot BIGINT NOT NULL,
-    closed_slot BIGINT
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_vaults_factory_policy ON vaults(factory_policy)`,
-  `CREATE INDEX IF NOT EXISTS idx_vaults_underlying ON vaults(underlying_policy, underlying_name)`,
-  `CREATE INDEX IF NOT EXISTS idx_vaults_share_asset ON vaults(share_asset_policy, share_asset_name)`,
-  `CREATE TABLE IF NOT EXISTS vault_configs (
-    vault_id TEXT NOT NULL,
-    config_version BIGINT NOT NULL,
-    utxo_tx_id TEXT NOT NULL,
-    utxo_index INTEGER NOT NULL,
-    terms_json TEXT NOT NULL,
-    modules_json TEXT NOT NULL,
-    governance_json TEXT NOT NULL,
-    pending_update_json TEXT,
-    storage_lovelace NUMERIC(39, 0) NOT NULL,
-    config_cbor TEXT NOT NULL,
-    is_current INTEGER NOT NULL DEFAULT 1,
-    slot BIGINT NOT NULL,
-    PRIMARY KEY (vault_id, config_version)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_vault_configs_current ON vault_configs(vault_id, is_current)`,
-  `CREATE TABLE IF NOT EXISTS vault_states (
-    vault_id TEXT NOT NULL,
-    sequence NUMERIC(39, 0) NOT NULL,
-    config_version BIGINT NOT NULL,
-    utxo_tx_id TEXT NOT NULL,
-    utxo_index INTEGER NOT NULL,
-    idle_assets NUMERIC(39, 0) NOT NULL,
-    economic_supply NUMERIC(39, 0) NOT NULL,
-    storage_lovelace NUMERIC(39, 0) NOT NULL,
-    health_kind TEXT NOT NULL,
-    close_after BIGINT,
-    health_insolvent INTEGER,
-    pause_flags INTEGER,
-    pause_expires_at BIGINT,
-    fees_json TEXT,
-    managed_json TEXT,
-    epoch_json TEXT,
-    state_cbor TEXT NOT NULL,
-    is_current INTEGER NOT NULL DEFAULT 1,
-    slot BIGINT NOT NULL,
-    PRIMARY KEY (vault_id, sequence)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_vault_states_current ON vault_states(vault_id, is_current)`,
-  `CREATE TABLE IF NOT EXISTS requests (
-    request_ref TEXT PRIMARY KEY,
-    vault_id TEXT NOT NULL,
-    parent_request_ref TEXT,
-    status TEXT NOT NULL CHECK (status IN ('open', 'settled', 'cancelled', 'expired_refunded')),
-    controller_json TEXT NOT NULL,
-    refund_address TEXT NOT NULL,
-    deadline_posix_ms BIGINT NOT NULL,
-    body_valid INTEGER NOT NULL,
-    value_valid INTEGER NOT NULL,
-    utxo_value_json TEXT NOT NULL,
-    config_version BIGINT,
-    kind TEXT,
-    offered NUMERIC(39, 0),
-    minimum_output NUMERIC(39, 0),
-    receiver TEXT,
-    delivery_mode TEXT,
-    carry_lovelace NUMERIC(39, 0),
-    settler_fee NUMERIC(39, 0),
-    allow_partial_fill INTEGER,
-    epoch_id NUMERIC(39, 0),
-    created_slot BIGINT NOT NULL,
-    resolved_slot BIGINT,
-    resolved_tx_id TEXT,
-    raw_datum_cbor TEXT NOT NULL
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_requests_vault_status ON requests(vault_id, status)`,
-  `CREATE INDEX IF NOT EXISTS idx_requests_vault_controller ON requests(vault_id, controller_json)`,
-  `CREATE INDEX IF NOT EXISTS idx_requests_vault_receiver ON requests(vault_id, receiver)`,
-  `CREATE INDEX IF NOT EXISTS idx_requests_vault_epoch ON requests(vault_id, epoch_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_requests_parent ON requests(parent_request_ref)`,
-  `CREATE TABLE IF NOT EXISTS claims (
-    claim_ref TEXT PRIMARY KEY,
-    vault_id TEXT NOT NULL,
-    request_ref TEXT NOT NULL,
-    state_ref TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('unclaimed', 'delivered')),
-    asset_policy TEXT,
-    asset_name TEXT,
-    economic_quantity NUMERIC(39, 0) NOT NULL,
-    receiver TEXT NOT NULL,
-    carried_lovelace NUMERIC(39, 0) NOT NULL,
-    created_slot BIGINT NOT NULL,
-    delivered_slot BIGINT,
-    delivered_tx_id TEXT
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_claims_vault_status ON claims(vault_id, status)`,
-  `CREATE INDEX IF NOT EXISTS idx_claims_vault_receiver ON claims(vault_id, receiver)`,
-  `CREATE TABLE IF NOT EXISTS share_utxos (
-    utxo_ref TEXT NOT NULL,
-    vault_id TEXT NOT NULL,
-    holder_credential TEXT NOT NULL,
-    share_policy TEXT NOT NULL,
-    share_asset_name TEXT NOT NULL,
-    quantity NUMERIC(39, 0) NOT NULL,
-    address_bech32 TEXT NOT NULL,
-    created_slot BIGINT NOT NULL,
-    spent_slot BIGINT,
-    PRIMARY KEY (utxo_ref, vault_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_share_utxos_vault_holder ON share_utxos(vault_id, holder_credential)`,
-  `CREATE INDEX IF NOT EXISTS idx_share_utxos_spent ON share_utxos(spent_slot)`,
-  `CREATE TABLE IF NOT EXISTS share_holders (
-    vault_id TEXT NOT NULL,
-    holder_credential TEXT NOT NULL,
-    balance NUMERIC(39, 0) NOT NULL,
-    updated_slot BIGINT NOT NULL,
-    PRIMARY KEY (vault_id, holder_credential)
-  )`,
-  `CREATE TABLE IF NOT EXISTS cip113_custody_utxos (
-    utxo_ref TEXT PRIMARY KEY,
-    vault_id TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('vault_custody', 'request_escrow', 'claim_escrow')),
-    paired_ref TEXT,
-    programmable_logic_base TEXT NOT NULL,
-    stake_script_hash TEXT NOT NULL,
-    asset_policy TEXT NOT NULL,
-    asset_name TEXT NOT NULL,
-    quantity NUMERIC(39, 0) NOT NULL,
-    lovelace NUMERIC(39, 0) NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('unspent', 'spent')),
-    created_slot BIGINT NOT NULL,
-    spent_slot BIGINT
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_cip113_custody_vault_role_status ON cip113_custody_utxos(vault_id, role, status)`,
-  `CREATE INDEX IF NOT EXISTS idx_cip113_custody_paired ON cip113_custody_utxos(paired_ref)`,
-  `CREATE TABLE IF NOT EXISTS position_slots (
-    vault_id TEXT NOT NULL,
-    slot_id TEXT NOT NULL,
-    adapter_hash TEXT NOT NULL,
-    deployed_principal NUMERIC(39, 0) NOT NULL,
-    deadline_posix_ms BIGINT,
-    slot_utxo_ref TEXT,
-    adapter_state_cbor TEXT,
-    status TEXT NOT NULL CHECK (status IN ('open', 'closed')),
-    opened_slot BIGINT NOT NULL,
-    closed_slot BIGINT,
-    PRIMARY KEY (vault_id, slot_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_position_slots_utxo ON position_slots(slot_utxo_ref)`,
-  `CREATE TABLE IF NOT EXISTS nav_snapshots (
-    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-    vault_id TEXT NOT NULL,
-    basis_kind TEXT NOT NULL CHECK (basis_kind IN ('onchain_snapshot', 'strategy_nonce_external', 'epoch_attested')),
-    basis_key TEXT NOT NULL,
-    strategy_nonce NUMERIC(39, 0) NOT NULL,
-    as_of_slot BIGINT NOT NULL,
-    valid_from BIGINT,
-    valid_to BIGINT,
-    gross_assets NUMERIC(39, 0) NOT NULL,
-    total_liabilities NUMERIC(39, 0) NOT NULL,
-    net_equity NUMERIC(39, 0) NOT NULL,
-    idle_assets NUMERIC(39, 0) NOT NULL,
-    economic_supply NUMERIC(39, 0) NOT NULL,
-    provenance TEXT NOT NULL CHECK (provenance IN ('direct', 'onchain_valuation', 'pull_oracle', 'epoch_attested')),
-    positions_json TEXT,
-    envelope_cbor TEXT,
-    invalidated_slot BIGINT,
-    created_at TEXT NOT NULL
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_nav_snapshots_vault_nonce ON nav_snapshots(vault_id, strategy_nonce, id)`,
-  `CREATE INDEX IF NOT EXISTS idx_nav_snapshots_slot ON nav_snapshots(as_of_slot)`,
-  `CREATE TABLE IF NOT EXISTS metadata_cip68 (
-    vault_id TEXT PRIMARY KEY,
-    ref_utxo_ref TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('active', 'burned')),
-    version INTEGER NOT NULL,
-    name TEXT,
-    ticker TEXT,
-    decimals INTEGER,
-    description TEXT,
-    logo TEXT,
-    image TEXT,
-    url TEXT,
-    raw_metadata_json TEXT,
-    cip25_fallback_json TEXT,
-    updated_slot BIGINT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS nav_snapshot_deps (
-    snapshot_id BIGINT NOT NULL,
-    utxo_ref TEXT NOT NULL,
-    PRIMARY KEY (snapshot_id, utxo_ref)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_nav_snapshot_deps_utxo ON nav_snapshot_deps(utxo_ref)`,
-  `CREATE TABLE IF NOT EXISTS spent_nav_dep_utxos (
-    utxo_ref TEXT PRIMARY KEY,
-    spent_slot BIGINT NOT NULL
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_spent_nav_dep_utxos_slot ON spent_nav_dep_utxos(spent_slot)`,
-];
+export const PG_MIGRATIONS_FOLDER = fileURLToPath(new URL("../../drizzle", import.meta.url));
 
 const PG_SCHEMA_INIT_ADVISORY_LOCK_KEY = 739182644;
+const DRIZZLE_MIGRATIONS_SCHEMA = "drizzle";
+const DRIZZLE_MIGRATIONS_TABLE = "__drizzle_migrations";
+
+/**
+ * Idempotent O2 additive reconciliation DDL executed when upgrading a legacy pre-Drizzle
+ * PostgreSQL database (where `block_cursors` already exists in `current_schema()` but
+ * `"drizzle"."__drizzle_migrations"` has no recorded baseline yet).
+ */
+const LEGACY_O2_RECONCILIATION_STATEMENTS: readonly string[] = [
+  `ALTER TABLE "nav_snapshots" ADD COLUMN IF NOT EXISTS "invalidated_slot" bigint`,
+  `CREATE TABLE IF NOT EXISTS "nav_snapshot_deps" (
+    "snapshot_id" bigint NOT NULL,
+    "utxo_ref" text NOT NULL,
+    CONSTRAINT "nav_snapshot_deps_snapshot_id_utxo_ref_pk" PRIMARY KEY("snapshot_id","utxo_ref")
+  )`,
+  `CREATE INDEX IF NOT EXISTS "idx_nav_snapshot_deps_utxo" ON "nav_snapshot_deps" USING btree ("utxo_ref")`,
+  `CREATE TABLE IF NOT EXISTS "spent_nav_dep_utxos" (
+    "utxo_ref" text PRIMARY KEY NOT NULL,
+    "spent_slot" bigint NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS "idx_spent_nav_dep_utxos_slot" ON "spent_nav_dep_utxos" USING btree ("spent_slot")`,
+];
+
+let cachedMigrations: readonly MigrationMeta[] | null = null;
+
+function loadPgMigrations(): readonly MigrationMeta[] {
+  if (cachedMigrations === null) {
+    cachedMigrations = readMigrationFiles({ migrationsFolder: PG_MIGRATIONS_FOLDER });
+  }
+  return cachedMigrations;
+}
+
+/**
+ * Canonical SQL DDL statements loaded directly from the Drizzle-generated migration files
+ * (`../../drizzle`). Retained for backwards compatibility without hand-maintained DDL copies.
+ */
+export const PG_SCHEMA_DDL_STATEMENTS: readonly string[] = existsSync(
+  join(PG_MIGRATIONS_FOLDER, "meta", "_journal.json"),
+)
+  ? loadPgMigrations().flatMap((m) => m.sql.map((s) => s.trim()).filter((s) => s.length > 0))
+  : [];
 
 type TransactionalSqlRunner = SqlRunner & {
   transaction?<T>(fn: () => Promise<T>): Promise<T>;
 };
 
-/** Idempotently create all 16 PostgreSQL tables, indexes, and O2 additive column upgrades. */
+/**
+ * Idempotently apply all Drizzle-generated PostgreSQL migrations under an advisory transaction
+ * lock (`pg_advisory_xact_lock(739182644)`), recording applied migrations in
+ * `"drizzle"."__drizzle_migrations"` so both `postgres.js` and `PGlite` execute identical SQL.
+ */
 export async function ensurePostgresSchema(runner: TransactionalSqlRunner): Promise<void> {
+  const migrations = loadPgMigrations();
+
   const applySchema = async (): Promise<void> => {
     await runner.execute(`SELECT pg_advisory_xact_lock(${PG_SCHEMA_INIT_ADVISORY_LOCK_KEY})`);
-    for (const stmt of PG_SCHEMA_DDL_STATEMENTS) {
-      await runner.execute(stmt);
-    }
-    const existingCol = await runner.queryOne<{ column_name: string }>(
-      `SELECT column_name
-       FROM information_schema.columns
-       WHERE table_schema = current_schema()
-         AND table_name = 'nav_snapshots'
-         AND column_name = 'invalidated_slot'`,
+    await runner.execute(`CREATE SCHEMA IF NOT EXISTS "${DRIZZLE_MIGRATIONS_SCHEMA}"`);
+    await runner.execute(
+      `CREATE TABLE IF NOT EXISTS "${DRIZZLE_MIGRATIONS_SCHEMA}"."${DRIZZLE_MIGRATIONS_TABLE}" (
+        id SERIAL PRIMARY KEY,
+        hash text NOT NULL,
+        created_at bigint
+      )`,
     );
-    if (!existingCol) {
-      await runner.execute(
-        "ALTER TABLE nav_snapshots ADD COLUMN IF NOT EXISTS invalidated_slot BIGINT",
+
+    const lastMigration = await runner.queryOne<{
+      id: number;
+      hash: string;
+      created_at: number | string;
+    }>(
+      `SELECT id, hash, created_at
+       FROM "${DRIZZLE_MIGRATIONS_SCHEMA}"."${DRIZZLE_MIGRATIONS_TABLE}"
+       ORDER BY created_at DESC
+       LIMIT 1`,
+    );
+    let lastCreatedAt =
+      lastMigration !== undefined ? Number(lastMigration.created_at) : null;
+
+    if (lastCreatedAt === null) {
+      const legacyTable = await runner.queryOne<{ found: number }>(
+        `SELECT 1 AS found
+         FROM information_schema.tables
+         WHERE table_schema = current_schema()
+           AND table_name = 'block_cursors'
+         LIMIT 1`,
       );
+      if (legacyTable !== undefined) {
+        // Legacy pre-Drizzle database detected: reconcile O2 additive objects idempotently
+        // and seed the 0000 baseline migration record so any future migrations (0001+) run cleanly.
+        for (const stmt of LEGACY_O2_RECONCILIATION_STATEMENTS) {
+          await runner.execute(stmt);
+        }
+        const baseline = migrations[0];
+        if (baseline !== undefined) {
+          await runner.execute(
+            `INSERT INTO "${DRIZZLE_MIGRATIONS_SCHEMA}"."${DRIZZLE_MIGRATIONS_TABLE}" ("hash", "created_at") VALUES ($1, $2)`,
+            [baseline.hash, baseline.folderMillis],
+          );
+          lastCreatedAt = baseline.folderMillis;
+        }
+      }
+    }
+
+    for (const migration of migrations) {
+      if (lastCreatedAt === null || lastCreatedAt < migration.folderMillis) {
+        for (const stmt of migration.sql) {
+          const trimmed = stmt.trim();
+          if (trimmed.length > 0) {
+            await runner.execute(trimmed);
+          }
+        }
+        await runner.execute(
+          `INSERT INTO "${DRIZZLE_MIGRATIONS_SCHEMA}"."${DRIZZLE_MIGRATIONS_TABLE}" ("hash", "created_at") VALUES ($1, $2)`,
+          [migration.hash, migration.folderMillis],
+        );
+      }
     }
   };
 

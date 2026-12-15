@@ -13,8 +13,8 @@ import {
   PAUSE_ENTRY,
   PAUSE_EXIT,
   accrueFees,
-  bytesToHex,
   evalPause,
+  hmacSha256Hex,
   navWithinCircuitBreaker,
   owedFeesOf,
   quoteDeposit,
@@ -22,7 +22,7 @@ import {
   quoteRedeem,
   quoteWithdraw,
   ratchetHwmOnReentry,
-  utf8ToBytes,
+  sha256Hex,
   validPosixMs,
   validSQty,
   validUQty,
@@ -124,37 +124,6 @@ export function parseSQty(raw: unknown): bigint {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function toArrayBufferCopy(bytes: Uint8Array): ArrayBuffer {
-  const ab = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(ab).set(bytes);
-  return ab;
-}
-
-async function webCryptoSha256Hex(bytes: Uint8Array): Promise<string> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    throw new Error("WebCrypto SubtleCrypto is unavailable for SHA-256 hashing");
-  }
-  const digest = await subtle.digest("SHA-256", toArrayBufferCopy(bytes));
-  return bytesToHex(new Uint8Array(digest));
-}
-
-async function webCryptoHmacSha256Hex(secret: string, message: string): Promise<string> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    throw new Error("WebCrypto SubtleCrypto is unavailable for HMAC-SHA256 signing");
-  }
-  const key = await subtle.importKey(
-    "raw",
-    toArrayBufferCopy(utf8ToBytes(secret)),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = await subtle.sign("HMAC", key, toArrayBufferCopy(utf8ToBytes(message)));
-  return bytesToHex(new Uint8Array(sig));
 }
 
 function validateBaseUrl(baseUrl: string): string {
@@ -983,7 +952,7 @@ export class CvsClient {
 
   /**
    * 11. `POST /v1/internal/nav-snapshots`
-   * Authenticated internal NAV snapshot publication using pure WebCrypto HMAC-SHA256
+   * Authenticated internal NAV snapshot publication using HMAC-SHA256 (`@cvs/core`)
    * (`X-CVS-Timestamp`, `X-CVS-Signature`, optional `X-CVS-Key-Id`) or Bearer token.
    */
   async publishNavSnapshot(
@@ -1022,9 +991,9 @@ export class CvsClient {
         );
       }
       const pathname = rawCanonicalPath.replace(/\/+$/, "") || "/";
-      const bodyHashHex = await webCryptoSha256Hex(utf8ToBytes(rawBody));
+      const bodyHashHex = sha256Hex(rawBody);
       const canonical = `POST\n${pathname}\n${String(ts)}\n${bodyHashHex}`;
-      const sigHex = await webCryptoHmacSha256Hex(auth.hmacSecret!, canonical);
+      const sigHex = hmacSha256Hex(auth.hmacSecret!, canonical);
       extraHeaders["x-cvs-timestamp"] = String(ts);
       extraHeaders["x-cvs-signature"] = `sha256=${sigHex}`;
       if (auth.keyId !== undefined && auth.keyId.length > 0) {

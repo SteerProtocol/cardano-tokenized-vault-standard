@@ -11,7 +11,15 @@ import type {
   KeeperTelemetryHook,
   KeeperTickResult,
 } from "../types.ts";
-import type { KeeperLogLevel } from "./config.ts";
+import { redactUrlSecrets, type KeeperLogLevel } from "./config.ts";
+
+const URL_REDACT_KEYS = new Set<string>([
+  "indexerUrl",
+  "kupoUrl",
+  "ogmiosUrl",
+  "blockfrostUrl",
+  "url",
+]);
 
 export const KEEPER_LOG_REDACT_PATHS: readonly string[] = [
   "seedPhrase",
@@ -19,16 +27,31 @@ export const KEEPER_LOG_REDACT_PATHS: readonly string[] = [
   "blockfrostProjectId",
   "bearerToken",
   "hmacSecret",
+  "indexerUrl",
+  "kupoUrl",
+  "ogmiosUrl",
+  "blockfrostUrl",
+  "url",
   "*.seedPhrase",
   "*.privateKeyHex",
   "*.blockfrostProjectId",
   "*.bearerToken",
   "*.hmacSecret",
+  "*.indexerUrl",
+  "*.kupoUrl",
+  "*.ogmiosUrl",
+  "*.blockfrostUrl",
+  "*.url",
   "*.*.seedPhrase",
   "*.*.privateKeyHex",
   "*.*.blockfrostProjectId",
   "*.*.bearerToken",
   "*.*.hmacSecret",
+  "*.*.indexerUrl",
+  "*.*.kupoUrl",
+  "*.*.ogmiosUrl",
+  "*.*.blockfrostUrl",
+  "*.*.url",
   "vaults[*].navPublisher.auth.bearerToken",
   "vaults[*].navPublisher.auth.hmacSecret",
   "*.vaults[*].navPublisher.auth.bearerToken",
@@ -45,6 +68,15 @@ export const KEEPER_LOG_REDACT_PATHS: readonly string[] = [
   '*.headers["x-cvs-signature"]',
 ];
 
+export function keeperLogRedactCensor(value: unknown, path: string[]): unknown {
+  if (value === undefined) return undefined;
+  const leafKey = path[path.length - 1];
+  if (leafKey !== undefined && URL_REDACT_KEYS.has(leafKey) && typeof value === "string") {
+    return redactUrlSecrets(value);
+  }
+  return "[REDACTED]";
+}
+
 export interface CreateKeeperLoggerOptions {
   readonly level?: KeeperLogLevel;
   readonly name?: string;
@@ -57,7 +89,7 @@ export function createKeeperLogger(opts: CreateKeeperLoggerOptions = {}): Logger
     level: opts.level ?? "info",
     redact: {
       paths: [...KEEPER_LOG_REDACT_PATHS],
-      censor: "[REDACTED]",
+      censor: keeperLogRedactCensor,
     },
   };
   return opts.destination !== undefined ? pino(pinoOpts, opts.destination) : pino(pinoOpts);

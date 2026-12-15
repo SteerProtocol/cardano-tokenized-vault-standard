@@ -16,6 +16,8 @@ import {
   type Wallet,
 } from "@blaze-cardano/sdk";
 import {
+  LedgerStateQuery,
+  TransactionSubmission,
   createConnectionObject,
   createInteractionContext,
   createLedgerStateQueryClient,
@@ -23,9 +25,7 @@ import {
   getServerHealth,
   type Connection,
   type InteractionContext,
-  type LedgerStateQuery,
   type ServerHealth,
-  type TransactionSubmission,
 } from "@cardano-ogmios/client";
 import type { Address, Hash28, Hash32, HexString } from "@cvs/core";
 import {
@@ -187,8 +187,12 @@ function parseOgmiosUrlToConnection(ogmiosUrl: string): Connection {
   const wsProto = tls ? "wss:" : "ws:";
   const pathSuffix = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "");
   const search = parsed.search;
+  const authPrefix =
+    parsed.username.length > 0 || parsed.password.length > 0
+      ? `${parsed.username}${parsed.password.length > 0 ? `:${parsed.password}` : ""}@`
+      : "";
   // `parsed.host` preserves explicit ports and brackets IPv6 literals cleanly.
-  const authority = parsed.host;
+  const authority = `${authPrefix}${parsed.host}`;
   return createConnectionObject({
     address: {
       http: `${httpProto}//${authority}${pathSuffix}`,
@@ -203,6 +207,84 @@ function normalizeOgmiosPurpose(purpose: string): string {
   return lower;
 }
 
+function closeSocketQuietly(socket: InteractionContext["socket"] | undefined | null): void {
+  if (!socket) return;
+  try {
+    if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) {
+      socket.close();
+    }
+  } catch {
+    // ignore socket close errors
+  }
+}
+
+async function closeSocketWithTimeout(
+  socket: InteractionContext["socket"] | undefined | null,
+  timeoutMs = 1500,
+): Promise<void> {
+  if (!socket || socket.readyState === socket.CLOSED) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const cleanup = (): void => {
+      if (typeof socket.off === "function") {
+        socket.off("close", onClose);
+      } else if (typeof socket.removeListener === "function") {
+        socket.removeListener("close", onClose);
+      } else if (typeof socket.removeEventListener === "function") {
+        socket.removeEventListener("close", onClose);
+      }
+      clearTimeout(timer);
+    };
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onClose = (): void => {
+      finish();
+    };
+    const timer = setTimeout(() => {
+      if (socket.readyState !== socket.CLOSED && typeof socket.terminate === "function") {
+        try {
+          socket.terminate();
+        } catch {
+          // ignore socket terminate errors
+        }
+      }
+      finish();
+    }, timeoutMs);
+
+    if (typeof socket.once === "function") {
+      socket.once("close", onClose);
+    } else if (typeof socket.addEventListener === "function") {
+      socket.addEventListener("close", onClose, { once: true });
+    }
+
+    if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) {
+      try {
+        socket.close();
+      } catch {
+        if (Number(socket.readyState) !== socket.CLOSED && typeof socket.terminate === "function") {
+          try {
+            socket.terminate();
+          } catch {
+            // ignore socket terminate errors
+          }
+        }
+        finish();
+        return;
+      }
+    }
+
+    if (socket.readyState === socket.CLOSED) {
+      finish();
+    }
+  });
+}
+
 export function createOgmiosLiveHelper(ogmiosUrl: string): OgmiosLiveHelper {
   const connection = parseOgmiosUrlToConnection(ogmiosUrl);
   let contextPromise: Promise<InteractionContext> | null = null;
@@ -211,25 +293,48 @@ export function createOgmiosLiveHelper(ogmiosUrl: string): OgmiosLiveHelper {
 
   async function ensureContext(): Promise<InteractionContext> {
     if (!contextPromise) {
-      contextPromise = createInteractionContext(
+      let resolvedCtx: InteractionContext | null = null;
+      let errored = false;
+      let pending: Promise<InteractionContext> | null = null;
+      pending = createInteractionContext(
         () => {
           // error handled by pending RPC promises / reconnect on next call
-          contextPromise = null;
-          txSubmitClient = null;
-          lsqClient = null;
+          errored = true;
+          if (contextPromise === pending) {
+            contextPromise = null;
+            txSubmitClient = null;
+            lsqClient = null;
+          }
+          if (resolvedCtx) {
+            closeSocketQuietly(resolvedCtx.socket);
+          }
         },
         () => {
-          contextPromise = null;
-          txSubmitClient = null;
-          lsqClient = null;
+          if (contextPromise === pending) {
+            contextPromise = null;
+            txSubmitClient = null;
+            lsqClient = null;
+          }
         },
         { connection },
-      ).catch((err) => {
-        contextPromise = null;
-        txSubmitClient = null;
-        lsqClient = null;
-        throw err;
-      });
+      ).then(
+        (ctx) => {
+          resolvedCtx = ctx;
+          if (errored) {
+            closeSocketQuietly(ctx.socket);
+          }
+          return ctx;
+        },
+        (err) => {
+          if (contextPromise === pending) {
+            contextPromise = null;
+            txSubmitClient = null;
+            lsqClient = null;
+          }
+          throw err;
+        },
+      );
+      contextPromise = pending;
     }
     return contextPromise;
   }
@@ -344,13 +449,7 @@ export function createOgmiosLiveHelper(ogmiosUrl: string): OgmiosLiveHelper {
       if (pendingCtx) {
         try {
           const ctx = await pendingCtx;
-          const socket = ctx.socket;
-          if (
-            socket &&
-            (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING)
-          ) {
-            socket.close();
-          }
+          await closeSocketWithTimeout(ctx.socket);
         } catch {
           // ignore if context failed to connect or socket already closed
         }
@@ -387,60 +486,120 @@ export interface ReadOnlyLiveBlazeAdapterHandle {
   cleanup(): Promise<void>;
 }
 
-async function closeBlazeOgmiosClient(ogmiosClient: { connect(): unknown }): Promise<void> {
-  try {
-    const ws = ogmiosClient.connect() as
-      | {
-          readonly readyState?: number;
-          readonly OPEN?: number;
-          readonly CONNECTING?: number;
-          close?: () => void;
-          addEventListener?: (
-            type: string,
-            listener: () => void,
-            opts?: { once?: boolean },
-          ) => void;
-          once?: (type: string, listener: () => void) => void;
-          onclose?: ((event?: unknown) => void) | null;
-        }
-      | null
-      | undefined;
-    if (!ws) return;
-    const openState = ws.OPEN ?? 1;
-    const connectingState = ws.CONNECTING ?? 0;
-    if (ws.readyState !== openState && ws.readyState !== connectingState) {
-      return;
+export interface OgmiosKupmiosBridge {
+  readonly url: string;
+  queryLedgerStateProtocolParameters(): Promise<
+    Awaited<ReturnType<typeof LedgerStateQuery.protocolParameters>>
+  >;
+  submitTransaction(tx: { readonly cbor: string }): Promise<{
+    readonly transaction: { readonly id: string };
+  }>;
+  evaluateTransaction(
+    tx: { readonly cbor: string },
+    additionalUtxos?: Parameters<typeof TransactionSubmission.evaluateTransaction>[2],
+  ): Promise<Awaited<ReturnType<typeof TransactionSubmission.evaluateTransaction>>>;
+  close(): Promise<void>;
+}
+
+/**
+ * Lightweight `@cardano-ogmios/client` bridge implementing the 3 Ogmios RPC methods
+ * (`queryLedgerStateProtocolParameters`, `submitTransaction`, `evaluateTransaction`)
+ * consumed by `@blaze-cardano/sdk`'s `Kupmios` provider.
+ */
+export async function createOgmiosKupmiosBridge(ogmiosUrl: string): Promise<OgmiosKupmiosBridge> {
+  const connection = parseOgmiosUrlToConnection(ogmiosUrl);
+  let closed = false;
+  let contextPromise: Promise<InteractionContext> | null = null;
+
+  async function ensureContext(): Promise<InteractionContext> {
+    if (closed) {
+      throw new Error("Ogmios Kupmios bridge is closed");
     }
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(done, 1_500);
-      timer.unref?.();
-      if (typeof ws.addEventListener === "function") {
-        ws.addEventListener("close", done, { once: true });
-      } else if (typeof ws.once === "function") {
-        ws.once("close", done);
-      } else {
-        const prevOnClose = ws.onclose;
-        ws.onclose = (ev) => {
-          prevOnClose?.(ev);
-          done();
-        };
-      }
-      try {
-        ws.close?.();
-      } catch {
-        done();
-      }
-    });
-  } catch {
-    // ignore WebSocket close error
+    if (!contextPromise) {
+      let resolvedCtx: InteractionContext | null = null;
+      let errored = false;
+      let pending: Promise<InteractionContext> | null = null;
+      pending = createInteractionContext(
+        () => {
+          errored = true;
+          if (contextPromise === pending) {
+            contextPromise = null;
+          }
+          if (resolvedCtx) {
+            closeSocketQuietly(resolvedCtx.socket);
+          }
+        },
+        () => {
+          if (contextPromise === pending) {
+            contextPromise = null;
+          }
+        },
+        { connection },
+      ).then(
+        (ctx) => {
+          resolvedCtx = ctx;
+          if (errored) {
+            closeSocketQuietly(ctx.socket);
+          }
+          return ctx;
+        },
+        (err) => {
+          if (contextPromise === pending) {
+            contextPromise = null;
+          }
+          throw err;
+        },
+      );
+      contextPromise = pending;
+    }
+    const activePromise = contextPromise;
+    const ctx = await activePromise;
+    if (closed) {
+      await closeSocketWithTimeout(ctx.socket);
+      throw new Error("Ogmios Kupmios bridge is closed");
+    }
+    return ctx;
   }
+
+  await ensureContext();
+
+  return {
+    url: ogmiosUrl,
+
+    async queryLedgerStateProtocolParameters() {
+      const ctx = await ensureContext();
+      return LedgerStateQuery.protocolParameters(ctx);
+    },
+
+    async submitTransaction(tx) {
+      const ctx = await ensureContext();
+      const id = await TransactionSubmission.submitTransaction(ctx, tx.cbor);
+      return { transaction: { id } };
+    },
+
+    async evaluateTransaction(tx, additionalUtxos) {
+      const ctx = await ensureContext();
+      return TransactionSubmission.evaluateTransaction(
+        ctx,
+        tx.cbor,
+        additionalUtxos && additionalUtxos.length > 0 ? additionalUtxos : undefined,
+      );
+    },
+
+    async close(): Promise<void> {
+      closed = true;
+      const pendingCtx = contextPromise;
+      contextPromise = null;
+      if (pendingCtx) {
+        try {
+          const ctx = await pendingCtx;
+          await closeSocketWithTimeout(ctx.socket);
+        } catch {
+          // ignore if context failed to connect or socket already closed
+        }
+      }
+    },
+  };
 }
 
 async function createConfiguredProvider(
@@ -448,14 +607,11 @@ async function createConfiguredProvider(
   cleanups: (() => Promise<void>)[],
 ): Promise<Provider> {
   if (config.kupoUrl && config.ogmiosUrl) {
-    const { Unwrapped } = await import("@blaze-cardano/ogmios");
-    const ogmiosClient = await Unwrapped.Ogmios.new(config.ogmiosUrl);
-    // `@blaze-cardano/ogmios@0.0.7`'s `kill()` never calls `resolve()` when `ws` is open;
-    // close the underlying WebSocket directly with a bounded safety timer instead.
-    cleanups.push(() => closeBlazeOgmiosClient(ogmiosClient));
+    const ogmiosBridge = await createOgmiosKupmiosBridge(config.ogmiosUrl);
+    cleanups.push(() => ogmiosBridge.close());
     const provider = new Kupmios(
       normalizeKupoUrl(config.kupoUrl),
-      ogmiosClient as unknown as ConstructorParameters<typeof Kupmios>[1],
+      ogmiosBridge as unknown as ConstructorParameters<typeof Kupmios>[1],
     );
     // Explicitly align Kupmios provider network metadata with config so HotWallet / HotSingleWallet
     // work on mainnet with self-hosted or non-Demeter Ogmios URLs.

@@ -912,6 +912,39 @@ describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
     assert.equal(codeUplc, 2);
     assert.ok(capUplc.stderrLines.some((l) => l.includes("workspace test harness")));
   });
+
+  it("rejects wrong-subcommand flags and unknown commands with exit code 2 and handles --help with exit code 0", async () => {
+    const capWrongPlanFlag = makeCliCapture();
+    const codeWrongPlanFlag = await runCli(["plan", "--on-chain"], capWrongPlanFlag.io);
+    assert.equal(codeWrongPlanFlag, 2);
+    assert.ok(
+      capWrongPlanFlag.stderrLines.some((l) => l.includes("--on-chain")),
+      `Expected unknown option error on stderr, got: ${capWrongPlanFlag.stderrLines.join(" | ")}`,
+    );
+
+    const capWrongVerifyFlag = makeCliCapture();
+    const codeWrongVerifyFlag = await runCli(
+      ["verify", "--holder", "00".repeat(29)],
+      capWrongVerifyFlag.io,
+    );
+    assert.equal(codeWrongVerifyFlag, 2);
+    assert.ok(capWrongVerifyFlag.stderrLines.some((l) => l.includes("--holder")));
+
+    const capUnknownCmd = makeCliCapture();
+    const codeUnknownCmd = await runCli(["not-a-command"], capUnknownCmd.io);
+    assert.equal(codeUnknownCmd, 2);
+
+    const capHelp = makeCliCapture();
+    const codeHelp = await runCli(["--help"], capHelp.io);
+    assert.equal(codeHelp, 0);
+    assert.ok(capHelp.stdoutLines.join("\n").includes("cvs-deploy"));
+    assert.equal(capHelp.stderrLines.length, 0);
+
+    const capEmpty = makeCliCapture();
+    const codeEmpty = await runCli([], capEmpty.io);
+    assert.equal(codeEmpty, 0);
+    assert.ok(capEmpty.stdoutLines.join("\n").includes("cvs-deploy"));
+  });
 });
 
 // ============================================================================

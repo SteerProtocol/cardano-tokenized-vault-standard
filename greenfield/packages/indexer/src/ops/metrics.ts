@@ -57,24 +57,25 @@ export function normalizeMetricsMethod(method: string): string {
   return ALLOWED_METRICS_METHODS.has(upper) ? upper : "OTHER";
 }
 
-const VAULT_ROOT_RE = /^\/v1\/vaults\/[^/]+$/;
-const VAULT_SUBROUTE_RE = /^\/v1\/vaults\/[^/]+\/(read|requests|claims|nav)$/;
+const VAULT_SUBROUTES: ReadonlySet<string> = new Set(["read", "requests", "claims", "nav"]);
 
 /**
- * Normalize HTTP request pathnames into bounded-cardinality Prometheus route templates so raw
- * 56-hex `vaultId` segments or arbitrary 404 paths can never cause label cardinality explosion.
+ * Normalize a raw HTTP pathname or Hono route template into a bounded-cardinality Prometheus
+ * route label (`recordHttpRequest` always enforces this defense-in-depth).
  */
 export function normalizeMetricsRoute(pathname: string): string {
   const cleanPath = pathname.split("?")[0]?.replace(/\/+$/, "") || "/";
   if (EXACT_ROUTES.has(cleanPath)) {
     return cleanPath;
   }
-  const subMatch = VAULT_SUBROUTE_RE.exec(cleanPath);
-  if (subMatch !== null) {
-    return `/v1/vaults/:vaultId/${subMatch[1]}`;
-  }
-  if (VAULT_ROOT_RE.test(cleanPath)) {
-    return "/v1/vaults/:vaultId";
+  const parts = cleanPath.split("/");
+  if (parts[1] === "v1" && parts[2] === "vaults" && parts[3]) {
+    if (parts.length === 4) {
+      return "/v1/vaults/:vaultId";
+    }
+    if (parts.length === 5 && parts[4] && VAULT_SUBROUTES.has(parts[4])) {
+      return `/v1/vaults/:vaultId/${parts[4]}`;
+    }
   }
   return "/unmatched";
 }

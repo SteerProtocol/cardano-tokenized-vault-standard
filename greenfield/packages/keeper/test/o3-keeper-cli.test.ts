@@ -861,14 +861,19 @@ describe("O3 Part 2: cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain
           },
         },
         a: { b: { c: { d: { bearerToken: deepSecrets[5], hmacSecret: deepSecrets[6] } } } },
+        ogmiosUrl: "wss://pino_og_u:pino_og_p@ogmios.example.com:1337/ws?token=pino_og_tok",
+        url: "http://127.0.0.1:9090",
       },
       "deep_redaction_check",
     );
 
     const serialized = chunks.join("");
-    for (const secret of deepSecrets) {
+    for (const secret of [...deepSecrets, "pino_og_u", "pino_og_p", "pino_og_tok"]) {
       assert.equal(serialized.includes(secret), false, `Deep secret leaked into pino log: ${secret}`);
     }
+    const parsedLog = JSON.parse(serialized.trim()) as Record<string, unknown>;
+    assert.match(String(parsedLog["ogmiosUrl"]), /REDACTED/);
+    assert.equal(parsedLog["url"], "http://127.0.0.1:9090");
 
     // [H-2] redactKeeperConfig redacts userinfo and query strings on all 4 URL fields
     const { config } = parseKeeperCliConfig(

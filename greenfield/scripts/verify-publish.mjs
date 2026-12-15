@@ -128,6 +128,18 @@ function main() {
       if (relDir.startsWith("adapters/")) {
         requiredFiles.push("contracts/plutus.json");
       }
+      if (pkg.name === "@cvs/indexer") {
+        requiredFiles.push("drizzle/meta/_journal.json");
+        const journalPath = join(absDir, "drizzle/meta/_journal.json");
+        if (existsSync(journalPath)) {
+          const journal = JSON.parse(readFileSync(journalPath, "utf8"));
+          for (const entry of journal.entries ?? []) {
+            if (typeof entry?.tag === "string") {
+              requiredFiles.push(`drizzle/${entry.tag}.sql`);
+            }
+          }
+        }
+      }
 
       const srcStems = new Set();
       for (const p of packedPaths) {

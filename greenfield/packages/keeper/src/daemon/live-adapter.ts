@@ -13,12 +13,13 @@ import {
   type Wallet,
 } from "@blaze-cardano/sdk";
 import {
+  LedgerStateQuery,
+  TransactionSubmission,
   createConnectionObject,
   createInteractionContext,
   createTransactionSubmissionClient,
   type Connection,
   type InteractionContext,
-  type TransactionSubmission,
 } from "@cardano-ogmios/client";
 import type { Address, Hash28, HexString } from "@cvs/core";
 import {
@@ -71,10 +72,15 @@ function parseOgmiosUrlToConnection(ogmiosUrl: string): Connection {
   const httpProto = tls ? "https:" : "http:";
   const wsProto = tls ? "wss:" : "ws:";
   const pathSuffix = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "");
+  const authPrefix =
+    parsed.username.length > 0 || parsed.password.length > 0
+      ? `${parsed.username}${parsed.password.length > 0 ? `:${parsed.password}` : ""}@`
+      : "";
+  const authority = `${authPrefix}${parsed.host}`;
   return createConnectionObject({
     address: {
-      http: `${httpProto}//${parsed.host}${pathSuffix}`,
-      webSocket: `${wsProto}//${parsed.host}${pathSuffix}${parsed.search}`,
+      http: `${httpProto}//${authority}${pathSuffix}`,
+      webSocket: `${wsProto}//${authority}${pathSuffix}${parsed.search}`,
     },
   });
 }
@@ -82,6 +88,84 @@ function parseOgmiosUrlToConnection(ogmiosUrl: string): Connection {
 function normalizeOgmiosPurpose(purpose: string): string {
   const lower = purpose.toLowerCase();
   return lower === "publish" ? "cert" : lower;
+}
+
+function closeSocketQuietly(socket: InteractionContext["socket"] | undefined | null): void {
+  if (!socket) return;
+  try {
+    if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) {
+      socket.close();
+    }
+  } catch {
+    // ignore socket close errors
+  }
+}
+
+async function closeSocketWithTimeout(
+  socket: InteractionContext["socket"] | undefined | null,
+  timeoutMs = 1500,
+): Promise<void> {
+  if (!socket || socket.readyState === socket.CLOSED) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const cleanup = (): void => {
+      if (typeof socket.off === "function") {
+        socket.off("close", onClose);
+      } else if (typeof socket.removeListener === "function") {
+        socket.removeListener("close", onClose);
+      } else if (typeof socket.removeEventListener === "function") {
+        socket.removeEventListener("close", onClose);
+      }
+      clearTimeout(timer);
+    };
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onClose = (): void => {
+      finish();
+    };
+    const timer = setTimeout(() => {
+      if (socket.readyState !== socket.CLOSED && typeof socket.terminate === "function") {
+        try {
+          socket.terminate();
+        } catch {
+          // ignore socket terminate errors
+        }
+      }
+      finish();
+    }, timeoutMs);
+
+    if (typeof socket.once === "function") {
+      socket.once("close", onClose);
+    } else if (typeof socket.addEventListener === "function") {
+      socket.addEventListener("close", onClose, { once: true });
+    }
+
+    if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) {
+      try {
+        socket.close();
+      } catch {
+        if (Number(socket.readyState) !== socket.CLOSED && typeof socket.terminate === "function") {
+          try {
+            socket.terminate();
+          } catch {
+            // ignore socket terminate errors
+          }
+        }
+        finish();
+        return;
+      }
+    }
+
+    if (socket.readyState === socket.CLOSED) {
+      finish();
+    }
+  });
 }
 
 interface OgmiosEvaluatorHandle {
@@ -95,54 +179,66 @@ function createOgmiosEvaluator(ogmiosUrl: string): OgmiosEvaluatorHandle {
   let contextPromise: Promise<InteractionContext> | null = null;
   let txSubmitClient: TransactionSubmission.TransactionSubmissionClient | null = null;
 
-  const closeSocket = (ctx: InteractionContext): void => {
-    try {
-      const socket = ctx.socket;
-      if (
-        socket &&
-        (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING)
-      ) {
-        socket.close();
-      }
-    } catch {
-      // ignore socket close errors
-    }
-  };
-
   async function ensureClient(): Promise<TransactionSubmission.TransactionSubmissionClient> {
     if (closed) {
       throw new Error("Ogmios evaluator is closed");
     }
     if (!txSubmitClient) {
       if (!contextPromise) {
-        contextPromise = createInteractionContext(
+        let resolvedCtx: InteractionContext | null = null;
+        let errored = false;
+        let pending: Promise<InteractionContext> | null = null;
+        pending = createInteractionContext(
           () => {
-            contextPromise = null;
-            txSubmitClient = null;
+            errored = true;
+            if (contextPromise === pending) {
+              contextPromise = null;
+              txSubmitClient = null;
+            }
+            if (resolvedCtx) {
+              closeSocketQuietly(resolvedCtx.socket);
+            }
           },
           () => {
-            contextPromise = null;
-            txSubmitClient = null;
+            if (contextPromise === pending) {
+              contextPromise = null;
+              txSubmitClient = null;
+            }
           },
           { connection },
-        ).catch((err) => {
-          contextPromise = null;
-          txSubmitClient = null;
-          throw err;
-        });
+        ).then(
+          (ctx) => {
+            resolvedCtx = ctx;
+            if (errored) {
+              closeSocketQuietly(ctx.socket);
+            }
+            return ctx;
+          },
+          (err) => {
+            if (contextPromise === pending) {
+              contextPromise = null;
+              txSubmitClient = null;
+            }
+            throw err;
+          },
+        );
+        contextPromise = pending;
       }
-      const ctx = await contextPromise;
+      const activePromise = contextPromise;
+      const ctx = await activePromise;
       if (closed) {
-        closeSocket(ctx);
+        await closeSocketWithTimeout(ctx.socket);
         throw new Error("Ogmios evaluator is closed");
       }
       let client: TransactionSubmission.TransactionSubmissionClient;
       try {
         client = await createTransactionSubmissionClient(ctx);
       } catch (err) {
-        contextPromise = null;
-        txSubmitClient = null;
-        closeSocket(ctx);
+        if (contextPromise === activePromise) {
+          contextPromise = null;
+          txSubmitClient = null;
+        }
+        closeSocketQuietly(ctx.socket);
         throw err;
       }
       if (closed) {
@@ -151,7 +247,7 @@ function createOgmiosEvaluator(ogmiosUrl: string): OgmiosEvaluatorHandle {
         } catch {
           // ignore shutdown errors
         }
-        closeSocket(ctx);
+        await closeSocketWithTimeout(ctx.socket);
         throw new Error("Ogmios evaluator is closed");
       }
       txSubmitClient = client;
@@ -190,7 +286,7 @@ function createOgmiosEvaluator(ogmiosUrl: string): OgmiosEvaluatorHandle {
       if (pendingCtx) {
         try {
           const ctx = await pendingCtx;
-          closeSocket(ctx);
+          await closeSocketWithTimeout(ctx.socket);
         } catch {
           // ignore socket close errors
         }
@@ -199,96 +295,115 @@ function createOgmiosEvaluator(ogmiosUrl: string): OgmiosEvaluatorHandle {
   };
 }
 
-const suppressedOgmiosUrls = new Set<string>();
-let originalConsoleLog: typeof console.log | null = null;
-let ogmiosOpenDepth = 0;
-
-async function openBlazeOgmiosQuietly<T>(
-  factory: (url: string) => Promise<T>,
-  url: string,
-): Promise<T> {
-  suppressedOgmiosUrls.add(url);
-  if (ogmiosOpenDepth === 0) {
-    originalConsoleLog = console.log;
-    console.log = (...args: unknown[]) => {
-      if (
-        args.length === 2 &&
-        args[0] === "url" &&
-        typeof args[1] === "string" &&
-        suppressedOgmiosUrls.has(args[1])
-      ) {
-        return;
-      }
-      originalConsoleLog?.(...args);
-    };
-  }
-  ogmiosOpenDepth += 1;
-  try {
-    return await factory(url);
-  } finally {
-    ogmiosOpenDepth -= 1;
-    if (ogmiosOpenDepth === 0) {
-      if (originalConsoleLog !== null) {
-        console.log = originalConsoleLog;
-        originalConsoleLog = null;
-      }
-      suppressedOgmiosUrls.clear();
-    }
-  }
+interface OgmiosKupmiosBridge {
+  readonly url: string;
+  queryLedgerStateProtocolParameters(): Promise<
+    Awaited<ReturnType<typeof LedgerStateQuery.protocolParameters>>
+  >;
+  submitTransaction(tx: { readonly cbor: string }): Promise<{
+    readonly transaction: { readonly id: string };
+  }>;
+  evaluateTransaction(
+    tx: { readonly cbor: string },
+    additionalUtxos?: Parameters<typeof TransactionSubmission.evaluateTransaction>[2],
+  ): Promise<Awaited<ReturnType<typeof TransactionSubmission.evaluateTransaction>>>;
+  close(): Promise<void>;
 }
 
-async function closeBlazeOgmiosClient(ogmiosClient: { connect(): unknown }): Promise<void> {
-  try {
-    const ws = ogmiosClient.connect() as
-      | {
-          readonly readyState?: number;
-          readonly OPEN?: number;
-          readonly CONNECTING?: number;
-          close?: () => void;
-          addEventListener?: (
-            type: string,
-            listener: () => void,
-            opts?: { once?: boolean },
-          ) => void;
-          once?: (type: string, listener: () => void) => void;
-          onclose?: ((event?: unknown) => void) | null;
-        }
-      | null
-      | undefined;
-    if (!ws) return;
-    const openState = ws.OPEN ?? 1;
-    const connectingState = ws.CONNECTING ?? 0;
-    if (ws.readyState !== openState && ws.readyState !== connectingState) return;
-    await new Promise<void>((resolveClose) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolveClose();
-      };
-      const timer = setTimeout(done, 1_500);
-      timer.unref?.();
-      if (typeof ws.addEventListener === "function") {
-        ws.addEventListener("close", done, { once: true });
-      } else if (typeof ws.once === "function") {
-        ws.once("close", done);
-      } else {
-        const prev = ws.onclose;
-        ws.onclose = (ev) => {
-          prev?.(ev);
-          done();
-        };
-      }
-      try {
-        ws.close?.();
-      } catch {
-        done();
-      }
-    });
-  } catch {
-    // ignore WS cleanup error
+async function createOgmiosKupmiosBridge(ogmiosUrl: string): Promise<OgmiosKupmiosBridge> {
+  const connection = parseOgmiosUrlToConnection(ogmiosUrl);
+  let closed = false;
+  let contextPromise: Promise<InteractionContext> | null = null;
+
+  async function ensureContext(): Promise<InteractionContext> {
+    if (closed) {
+      throw new Error("Ogmios Kupmios bridge is closed");
+    }
+    if (!contextPromise) {
+      let resolvedCtx: InteractionContext | null = null;
+      let errored = false;
+      let pending: Promise<InteractionContext> | null = null;
+      pending = createInteractionContext(
+        () => {
+          errored = true;
+          if (contextPromise === pending) {
+            contextPromise = null;
+          }
+          if (resolvedCtx) {
+            closeSocketQuietly(resolvedCtx.socket);
+          }
+        },
+        () => {
+          if (contextPromise === pending) {
+            contextPromise = null;
+          }
+        },
+        { connection },
+      ).then(
+        (ctx) => {
+          resolvedCtx = ctx;
+          if (errored) {
+            closeSocketQuietly(ctx.socket);
+          }
+          return ctx;
+        },
+        (err) => {
+          if (contextPromise === pending) {
+            contextPromise = null;
+          }
+          throw err;
+        },
+      );
+      contextPromise = pending;
+    }
+    const activePromise = contextPromise;
+    const ctx = await activePromise;
+    if (closed) {
+      await closeSocketWithTimeout(ctx.socket);
+      throw new Error("Ogmios Kupmios bridge is closed");
+    }
+    return ctx;
   }
+
+  await ensureContext();
+
+  return {
+    url: ogmiosUrl,
+
+    async queryLedgerStateProtocolParameters() {
+      const ctx = await ensureContext();
+      return LedgerStateQuery.protocolParameters(ctx);
+    },
+
+    async submitTransaction(tx) {
+      const ctx = await ensureContext();
+      const id = await TransactionSubmission.submitTransaction(ctx, tx.cbor);
+      return { transaction: { id } };
+    },
+
+    async evaluateTransaction(tx, additionalUtxos) {
+      const ctx = await ensureContext();
+      return TransactionSubmission.evaluateTransaction(
+        ctx,
+        tx.cbor,
+        additionalUtxos && additionalUtxos.length > 0 ? additionalUtxos : undefined,
+      );
+    },
+
+    async close(): Promise<void> {
+      closed = true;
+      const pendingCtx = contextPromise;
+      contextPromise = null;
+      if (pendingCtx) {
+        try {
+          const ctx = await pendingCtx;
+          await closeSocketWithTimeout(ctx.socket);
+        } catch {
+          // ignore socket close errors
+        }
+      }
+    },
+  };
 }
 
 export async function buildWalletFromConfig(
@@ -381,15 +496,11 @@ export async function createLiveKeeperAdapter(
   try {
     let provider: Provider;
     if (config.kupoUrl !== undefined && config.ogmiosUrl !== undefined) {
-      const { Unwrapped } = await import("@blaze-cardano/ogmios");
-      const ogmiosClient = await openBlazeOgmiosQuietly(
-        (url) => Unwrapped.Ogmios.new(url),
-        config.ogmiosUrl,
-      );
-      cleanups.push(() => closeBlazeOgmiosClient(ogmiosClient));
+      const ogmiosBridge = await createOgmiosKupmiosBridge(config.ogmiosUrl);
+      cleanups.push(() => ogmiosBridge.close());
       const kupmios = new Kupmios(
         normalizeKupoUrl(config.kupoUrl),
-        ogmiosClient as unknown as ConstructorParameters<typeof Kupmios>[1],
+        ogmiosBridge as unknown as ConstructorParameters<typeof Kupmios>[1],
       );
       (kupmios as { network: number; networkName: NetworkName }).network = config.networkId;
       (kupmios as { network: number; networkName: NetworkName }).networkName =

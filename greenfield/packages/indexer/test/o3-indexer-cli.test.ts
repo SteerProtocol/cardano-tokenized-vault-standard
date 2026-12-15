@@ -10,6 +10,7 @@ import {
   CvsBlockIngestor,
   CvsIndexerDb,
   CvsReadEngine,
+  OgmiosChainSyncAdapter,
   OgmiosChainSyncSupervisor,
   createIndexerApp,
   createIndexerLogger,
@@ -22,6 +23,7 @@ import {
   redactIndexerConfig,
   redactUrlCredentialsInText,
   runIndexerDaemon,
+  type OgmiosSyncStepOutcome,
 } from "@cvs/indexer";
 
 const TMP_DIR = mkdtempSync(join(tmpdir(), "cvs-indexer-o3-"));
@@ -1137,5 +1139,97 @@ describe("O3 Remediation Regression Tests ([HIGH-1..5], [MEDIUM-1..4], [LOW-1..2
       for (const s of rawSockets) s.destroy();
       await daemon.shutdown("cleanup");
     }
+  });
+
+  it("streams live ChainSync via @cardano-ogmios/client OgmiosChainSyncAdapter, applies hono/cors + hono/route metrics, and masks URLs via Pino censor", async () => {
+    // 1. Live OgmiosChainSyncAdapter over OgmiosWsTestServer via @cardano-ogmios/client
+    const ogmios = new OgmiosWsTestServer({ initialSlot: 900, slotStep: 10 });
+    ogmios.pushBlock([], { slot: 900 });
+    const wsUrl = await ogmios.start();
+    const db = new CvsIndexerDb(":memory:");
+    const ingestor = new CvsBlockIngestor({ db, trackAllVaults: true, trackAllFactories: true });
+    await ingestor.init();
+    const adapter = new OgmiosChainSyncAdapter(ingestor, { url: wsUrl });
+    const outcomes: OgmiosSyncStepOutcome[] = [];
+    const errors: unknown[] = [];
+
+    try {
+      adapter.start(
+        (ev) => outcomes.push(ev),
+        (err) => errors.push(err),
+      );
+      await waitForCondition(() => outcomes.some((o) => o.action === "rollForward" && o.slot === 900));
+      assert.equal(outcomes[0]?.action, "intersectionFound");
+
+      ogmios.pushBlock([], { slot: 910 });
+      await waitForCondition(() => outcomes.some((o) => o.action === "rollForward" && o.slot === 910));
+
+      ogmios.rollbackTo(900);
+      await waitForCondition(() => outcomes.some((o) => o.action === "rollBackward" && o.slot === 900));
+      assert.equal(errors.length, 0);
+      assert.equal((await db.getLatestCursor())?.slot, 900);
+    } finally {
+      adapter.stop();
+      await ogmios.close();
+    }
+
+    // 2. Hono built-in cors + routePath(c, -1) Prometheus labels across 200/404/405/OPTIONS
+    const engine = new CvsReadEngine(ingestor);
+    const metrics = createIndexerMetrics();
+    const app = createIndexerApp(engine, {
+      corsOrigin: "https://vaults.steer.finance",
+      metrics,
+    });
+    const vid = "cd".repeat(28);
+    try {
+      const r200 = await app.fetch(new Request("http://indexer.local/v1/status"));
+      assert.equal(r200.status, 200);
+      assert.equal(r200.headers.get("access-control-allow-origin"), "https://vaults.steer.finance");
+
+      const r404 = await app.fetch(new Request("http://indexer.local/no/such/route"));
+      assert.equal(r404.status, 404);
+      assert.equal(r404.headers.get("access-control-allow-origin"), "https://vaults.steer.finance");
+
+      const r405 = await app.fetch(new Request("http://indexer.local/v1/status", { method: "DELETE" }));
+      assert.equal(r405.status, 405);
+      assert.equal(r405.headers.get("access-control-allow-origin"), "https://vaults.steer.finance");
+
+      const rOpt = await app.fetch(
+        new Request("http://indexer.local/v1/internal/nav-snapshots", { method: "OPTIONS" }),
+      );
+      assert.equal(rOpt.status, 204);
+      assert.equal(rOpt.headers.get("access-control-allow-origin"), "https://vaults.steer.finance");
+
+      await app.fetch(new Request(`http://indexer.local/v1/vaults/${vid}`));
+
+      const rendered = await metrics.renderMetrics();
+      assert.ok(rendered.includes('method="GET",route="/v1/vaults/:vaultId",status="404"'));
+      assert.ok(rendered.includes('method="GET",route="/unmatched",status="404"'));
+      assert.equal(rendered.includes(vid), false);
+    } finally {
+      await db.close();
+    }
+
+    // 3. Pino redact.censor dynamically masks URL passwords while keeping host/path intact
+    const lines: string[] = [];
+    const sink = new Writable({
+      write(chunk, _enc, cb) {
+        lines.push(chunk.toString("utf8"));
+        cb();
+      },
+    });
+    const logger = createIndexerLogger({ level: "info", destination: sink });
+    logger.info(
+      {
+        databaseUrl: "postgres://cvs:CensorSecret9@pg.internal:5432/cvs",
+        ogmiosUrl: "wss://:OgmiosSecret9@ogmios.internal:1337/v6",
+        hmacSecret: "HmacSecret9",
+      },
+      "censor verification",
+    );
+    const parsedLine = JSON.parse(lines[0] ?? "{}") as Record<string, unknown>;
+    assert.equal(parsedLine["databaseUrl"], "postgres://cvs:***@pg.internal:5432/cvs");
+    assert.equal(parsedLine["ogmiosUrl"], "wss://:***@ogmios.internal:1337/v6");
+    assert.equal(parsedLine["hmacSecret"], "[REDACTED]");
   });
 });

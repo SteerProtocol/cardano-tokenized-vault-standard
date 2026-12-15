@@ -4,6 +4,7 @@
 // witness-binding verification after CIP-30 / hardware-wallet signing.
 // STRICT: Zero Node globals, zero WASM.
 
+import { ed25519 } from "@noble/curves/ed25519";
 import {
   CIP67_FT_PREFIX_HEX,
   CVS_MAGIC_HEX,
@@ -123,7 +124,7 @@ export interface TransactionApproval {
 }
 
 export interface WitnessBindingOptions {
-  /** Custom Ed25519 signature verifier (defaults to WebCrypto `crypto.subtle.verify("Ed25519", ...)`). */
+  /** Custom Ed25519 signature verifier (defaults to `@noble/curves/ed25519`). */
   readonly verifyEd25519?: (
     vkey32: Uint8Array,
     signature64: Uint8Array,
@@ -141,8 +142,6 @@ export interface WitnessBindingOptions {
 
 const DEFAULT_MAX_FEE_LOVELACE = 5_000_000n;
 const DEFAULT_MIN_MAX_COLLATERAL = 5_000_000n;
-// RFC 8410 SubjectPublicKeyInfo ASN.1 DER prefix for Ed25519 (12 bytes + 32B raw pubkey = 44B)
-const ED25519_SPKI_PREFIX = hexToBytes("302a300506032b6570032100");
 
 function outRefKey(ref: OutputReference): string {
   return `${ref.transactionId.toLowerCase()}#${ref.outputIndex}`;
@@ -291,33 +290,18 @@ function certMatches(decoded: DecodedCertificate, allowed: PlannedCertificate): 
   return true;
 }
 
-function toArrayBufferCopy(bytes: Uint8Array): ArrayBuffer {
-  const ab = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(ab).set(bytes);
-  return ab;
-}
-
-async function verifyEd25519WebCrypto(
+function verifyEd25519Default(
   vkey32: Uint8Array,
   signature64: Uint8Array,
   message32: Uint8Array,
-): Promise<boolean> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    throw new Error("WebCrypto SubtleCrypto is unavailable for Ed25519 verification");
+): boolean {
+  if (vkey32.length !== 32 || signature64.length !== 64) return false;
+  try {
+    // Reject small-order torsion keys & non-canonical point encodings to match Cardano/Plutus V3 RFC 8032/libsodium
+    return ed25519.verify(signature64, message32, vkey32, { zip215: false });
+  } catch {
+    return false;
   }
-  const spki = new Uint8Array(ED25519_SPKI_PREFIX.length + vkey32.length);
-  spki.set(ED25519_SPKI_PREFIX, 0);
-  spki.set(vkey32, ED25519_SPKI_PREFIX.length);
-  const cryptoKey = await subtle.importKey("spki", toArrayBufferCopy(spki), { name: "Ed25519" }, false, [
-    "verify",
-  ]);
-  return subtle.verify(
-    { name: "Ed25519" },
-    cryptoKey,
-    toArrayBufferCopy(signature64),
-    toArrayBufferCopy(message32),
-  );
 }
 
 // ----------------------------------------------------------------------------
@@ -1513,7 +1497,7 @@ export function verifyWalletEffects(
 }
 
 // ----------------------------------------------------------------------------
-// Cryptographic Post-Signing Witness Binding Verifier (Async WebCrypto Ed25519)
+// Cryptographic Post-Signing Witness Binding Verifier (`@noble/curves/ed25519`)
 // ----------------------------------------------------------------------------
 
 /**
@@ -1522,7 +1506,7 @@ export function verifyWalletEffects(
  * 2. Verifies exact transaction body byte equality (`rawBodyHex === approval.txBodyHex`), `txBodyHash`, and `isValid === true`
  * 3. Verifies exact auxiliary data hash binding
  * 4. Verifies witness set keys `1..7` immutability via `witnessSet.fingerprint`
- * 5. Cryptographically verifies every Ed25519 VKey witness over `txBodyHash` (WebCrypto Ed25519 or custom hook)
+ * 5. Cryptographically verifies every Ed25519 VKey witness over `txBodyHash` (`@noble/curves/ed25519` or custom hook)
  * 6. Verifies `blake2b224(vkey)` covers every required key hash (or configured subset under `allowPartialSign`)
  */
 export async function verifySignedWitnessBinding(
@@ -1572,7 +1556,7 @@ export async function verifySignedWitnessBinding(
   }
 
   // Cryptographically verify every Ed25519 VKey witness over txBodyHash
-  const verifySig = options.verifyEd25519 ?? verifyEd25519WebCrypto;
+  const verifySig = options.verifyEd25519 ?? verifyEd25519Default;
   const msg32 = hexToBytes(approval.txBodyHash);
   const verifiedVkhs = new Set<Hash28>();
 

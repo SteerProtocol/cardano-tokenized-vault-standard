@@ -462,32 +462,16 @@ export function parseKeeperCliConfig(
 }
 
 export function redactKeeperConfig(cfg: KeeperCliConfig): Record<string, unknown> {
+  const { slotConfig: _slotConfig, ...rest } = cfg;
   return {
+    ...rest,
     indexerUrl: redactUrlSecrets(cfg.indexerUrl),
-    network: cfg.network,
-    networkId: cfg.networkId,
     kupoUrl: redactUrlSecrets(cfg.kupoUrl),
     ogmiosUrl: redactUrlSecrets(cfg.ogmiosUrl),
     blockfrostUrl: redactUrlSecrets(cfg.blockfrostUrl),
     blockfrostProjectId: cfg.blockfrostProjectId !== undefined ? "[REDACTED]" : undefined,
     seedPhrase: cfg.seedPhrase !== undefined ? "[REDACTED]" : undefined,
     privateKeyHex: cfg.privateKeyHex !== undefined ? "[REDACTED]" : undefined,
-    addressIndex: cfg.addressIndex,
-    pollIntervalMs: cfg.pollIntervalMs,
-    maxBackoffMs: cfg.maxBackoffMs,
-    maxConsecutiveFailures: cfg.maxConsecutiveFailures,
-    cooldownMs: cfg.cooldownMs,
-    claimsOnly: cfg.claimsOnly,
-    enableSettler: cfg.enableSettler,
-    enableClaims: cfg.enableClaims,
-    enableRecovery: cfg.enableRecovery,
-    enableFeeCollector: cfg.enableFeeCollector,
-    enableEpochKeeper: cfg.enableEpochKeeper,
-    enableNavPublisher: cfg.enableNavPublisher,
-    host: cfg.host,
-    metricsPort: cfg.metricsPort,
-    shutdownTimeoutMs: cfg.shutdownTimeoutMs,
-    logLevel: cfg.logLevel,
     vaults: cfg.vaults.map((v) => ({
       vaultId: v.vaultId,
       manifestPath: v.manifestPath,

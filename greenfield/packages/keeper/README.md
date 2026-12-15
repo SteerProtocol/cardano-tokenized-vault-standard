@@ -5,7 +5,7 @@ Autonomous keeper workers, fault-isolated `KeeperRunner`, and production `cvs-ke
 ## Runtime Profile
 
 - **Environment:** Node.js `>= 24.0.0` (ESM-only, zero WASM).
-- **Architecture:** Connects to `@cvs/indexer` via `@cvs/client` (zero direct DB access) and submits transactions through `@cvs/tx`'s `TxAdapter` (live `@blaze-cardano/sdk` + `@blaze-cardano/ogmios` in daemon mode), enforcing pre-signing Conway CBOR verification on every action.
+- **Architecture:** Connects to `@cvs/indexer` via `@cvs/client` (zero direct DB access) and submits transactions through `@cvs/tx`'s `TxAdapter` (live `@blaze-cardano/sdk` + `@cardano-ogmios/client` in daemon mode), enforcing pre-signing Conway CBOR verification on every action.
 
 ## Install
 

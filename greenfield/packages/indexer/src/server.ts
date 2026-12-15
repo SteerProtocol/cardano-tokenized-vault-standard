@@ -17,7 +17,7 @@ import {
   createIndexerApp,
   makeJsonWebResponse,
   normalizeAndValidateUrl,
-  readStreamWithByteCap,
+  readRequestBodyBytesWithCap,
   type IndexerAppOptions,
 } from "./http/app.ts";
 import type { InternalNavAuthConfig } from "./http/auth.ts";
@@ -181,150 +181,135 @@ export function createIndexerRouter(
 // In-Process `fetch` Handler (100% Sandboxed, Zero TCP Sockets — for `CvsClient` & Tests)
 // ----------------------------------------------------------------------------
 
-function makePayloadTooLargeFetchResponse(corsOrigin?: string): Response {
-  return makeJsonWebResponse(
-    413,
-    { error: "PAYLOAD_TOO_LARGE", message: "Request body exceeds 1 MiB" },
-    corsOrigin,
-  );
+function toWebRequest(input: string | URL | Request, init?: RequestInit): Request {
+  if (input instanceof Request && init === undefined) {
+    return input;
+  }
+  const target =
+    typeof input === "string" && !input.includes("://")
+      ? input.startsWith("/")
+        ? `http://indexer.local${input}`
+        : `http://indexer.local/${input}`
+      : input;
+  if (
+    init?.body !== undefined &&
+    init.body !== null &&
+    typeof ReadableStream !== "undefined" &&
+    init.body instanceof ReadableStream
+  ) {
+    return new Request(target, { ...init, duplex: "half" } as RequestInit);
+  }
+  return new Request(target, init);
+}
+
+function createAbortError(): DOMException {
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
+async function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal | null,
+): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    throw createAbortError();
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      reject(createAbortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, abortPromise]);
+  } finally {
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
 }
 
 export function createFetchHandler(router: IndexerRouter): typeof fetch {
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const signal =
+      init !== undefined && "signal" in init
+        ? init.signal
+        : input instanceof Request
+          ? input.signal
+          : undefined;
     if (signal?.aborted) {
-      throw new DOMException("The operation was aborted.", "AbortError");
+      throw createAbortError();
     }
 
-    const url =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
-    const upperMethod = method.toUpperCase();
-
-    const headers: Record<string, string | undefined> = {};
-    const h = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    h.forEach((v, k) => {
-      headers[k.toLowerCase()] = v;
-    });
-
-    let bodyBytes: Uint8Array | undefined;
-    if (init?.body !== undefined && init.body !== null) {
-      const rawBody = init.body;
-      if (typeof rawBody === "string") {
-        if (rawBody.length > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        const encoded = utf8Encoder.encode(rawBody);
-        if (encoded.byteLength > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        if (encoded.byteLength > 0) {
-          bodyBytes = encoded;
-        }
-      } else if (rawBody instanceof ArrayBuffer) {
-        if (rawBody.byteLength > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        if (rawBody.byteLength > 0) {
-          bodyBytes = new Uint8Array(rawBody.slice(0));
-        }
-      } else if (ArrayBuffer.isView(rawBody)) {
-        if (rawBody.byteLength > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        if (rawBody.byteLength > 0) {
-          bodyBytes = new Uint8Array(
-            rawBody.buffer,
-            rawBody.byteOffset,
-            rawBody.byteLength,
-          ).slice();
-        }
-      } else if (typeof Blob !== "undefined" && rawBody instanceof Blob) {
-        if (rawBody.size > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        const buf = await rawBody.arrayBuffer();
-        if (buf.byteLength > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        if (buf.byteLength > 0) {
-          bodyBytes = new Uint8Array(buf);
-        }
-      } else if (rawBody instanceof URLSearchParams) {
-        const s = rawBody.toString();
-        if (s.length > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        const encoded = utf8Encoder.encode(s);
-        if (encoded.byteLength > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        if (encoded.byteLength > 0) {
-          bodyBytes = encoded;
-        }
-      } else if (typeof ReadableStream !== "undefined" && rawBody instanceof ReadableStream) {
-        const bytes = await readStreamWithByteCap(rawBody as ReadableStream<Uint8Array>);
-        if (bytes === null) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        if (bytes.byteLength > 0) {
-          bodyBytes = bytes;
-        }
-      } else {
-        const s = String(rawBody);
-        if (s.length > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        const encoded = utf8Encoder.encode(s);
-        if (encoded.byteLength > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        if (encoded.byteLength > 0) {
-          bodyBytes = encoded;
-        }
-      }
-    } else if (input instanceof Request && upperMethod !== "GET" && upperMethod !== "HEAD") {
-      if (input.body !== null) {
-        const bytes = await readStreamWithByteCap(input.body);
-        if (bytes === null) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        if (bytes.byteLength > 0) {
-          bodyBytes = bytes;
-        }
-      } else {
-        const buf = await input.arrayBuffer();
-        if (buf.byteLength > MAX_BODY_BYTES) {
-          return makePayloadTooLargeFetchResponse(router.corsOrigin);
-        }
-        if (buf.byteLength > 0) {
-          bodyBytes = new Uint8Array(buf);
-        }
-      }
+    let req: Request;
+    try {
+      req = toWebRequest(input, init);
+    } catch {
+      const rawUrl =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      return makeJsonWebResponse(
+        400,
+        { error: "INVALID_URL", message: `Malformed request URL: ${rawUrl}` },
+        router.corsOrigin,
+      );
     }
 
-    const res = await router.handleRequest({
-      method: upperMethod,
-      url,
-      headers,
-      body: bodyBytes,
-    });
+    if (router.fetch !== undefined) {
+      return raceWithAbortSignal(router.fetch(req), signal);
+    }
 
-    const contentType = res.headers["content-type"] ?? "";
-    const payload =
-      res.body === null
-        ? null
-        : typeof res.body === "string" && !contentType.includes("application/json")
-          ? res.body
-          : JSON.stringify(res.body);
-    return new Response(payload, {
-      status: res.status,
-      headers: res.headers,
-    });
+    return raceWithAbortSignal(
+      (async () => {
+        const upperMethod = req.method.toUpperCase();
+        const headers: Record<string, string | undefined> = {};
+        req.headers.forEach((v, k) => {
+          headers[k.toLowerCase()] = v;
+        });
+
+        let bodyBytes: Uint8Array | undefined;
+        if (upperMethod !== "GET" && upperMethod !== "HEAD" && req.body !== null) {
+          try {
+            const bytes = await readRequestBodyBytesWithCap(req, MAX_BODY_BYTES);
+            if (bytes.byteLength > 0) {
+              bodyBytes = bytes;
+            }
+          } catch (err) {
+            if (err instanceof ReadEngineHttpError) {
+              return makeJsonWebResponse(
+                err.status,
+                { error: err.code, message: err.message },
+                router.corsOrigin,
+              );
+            }
+            throw err;
+          }
+        }
+
+        const res = await router.handleRequest({
+          method: upperMethod,
+          url: req.url,
+          headers,
+          body: bodyBytes,
+        });
+
+        const contentType = res.headers["content-type"] ?? "";
+        const payload =
+          res.body === null
+            ? null
+            : typeof res.body === "string" && !contentType.includes("application/json")
+              ? res.body
+              : JSON.stringify(res.body);
+        return new Response(payload, {
+          status: res.status,
+          headers: res.headers,
+        });
+      })(),
+      signal,
+    );
   };
 }
 

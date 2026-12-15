@@ -23,22 +23,53 @@ A clean-slate, Cardano-native vault standard unifying **synchronous (ERC-4626)**
 | Component | Path | Runtime Profile | Scope |
 |---|---|---|---|
 | **Core Plutus V3 Contracts** | [contracts/](./contracts/) | Aiken `v1.1.22` / Plutus V3 | `18` compiled validators (`54` handlers, `705` Aiken checks) covering Direct Custody, Sync (4626), Tier-1 Async (7540), Tier-2 Pro-Rata Epochs, Managed Vaults, Valuation v2, Claims, Recovery, Factory/Registry, CIP-68, CIP-113, Admin, and Lifecycle. See [contracts/BUDGETS.md](./contracts/BUDGETS.md). |
-| **`@cvs/core`** | [packages/core/](./packages/core/) | Browser/Edge-safe · Zero Node built-ins · Zero WASM | 128-bit exact vault & Tier-2 pro-rata math, iterative bounded `PlutusData` CBOR engine, `@noble/hashes` Blake2b-224/256, `@scure/base` Bech32, and opaque-body recovery projectors. |
-| **`@cvs/schemas`** | [packages/schemas/](./packages/schemas/) | Browser/Edge-safe · Zero Node built-ins · Zero WASM | `CVS-WIRE-3` datum/redeemer codecs (Tags `0..7`), CIP-68 metadata codecs, and CIP-57 blueprint loader with pure-TS UPLC parameterization (`moduleSetFromBlueprint`). |
-| **`@cvs/client`** | [packages/client/](./packages/client/) | Browser/Edge-safe · Zero Node built-ins · Zero WASM | Typed OpenAPI v1 HTTP client (`CvsClient`) with `expectedBasis` optimistic concurrency retries, local `@cvs/core` quote cross-verification, and WebCrypto HMAC/Bearer `publishNavSnapshot`. |
-| **`@cvs/tx`** | [packages/tx/](./packages/tx/) | Browser/Edge-safe · Zero Node built-ins · Zero WASM | Provider-agnostic `TxAdapter`, Conway CBOR builder, Blaze bridge, WebCrypto Ed25519 verification, builders for Sync/Async/Managed/Valuation/Epoch/CIP-113/Admin/Lifecycle, and 13-check pre-signing verifier. |
-| **`@cvs/indexer`** | [packages/indexer/](./packages/indexer/) | Node 24 (`cvs-indexer` CLI) · Zero WASM | Unified async `IndexerStore` (SQLite + PostgreSQL via Drizzle/`postgres.js`, `16` tables, `k=2160` undo log), Ogmios v6 reconnect supervisor, Hono OpenAPI 3.1 server (`11` paths, `76` schemas, authenticated `POST /v1/internal/nav-snapshots`), `pino`, `/metrics`. |
-| **`@cvs/keeper`** | [packages/keeper/](./packages/keeper/) | Node 24 (`cvs-keeper` CLI) · Zero WASM | Autonomous workers (`SettleBatchWorker`, `ClaimDeliveryWorker`, `ExpiryRecoveryWorker`, `PullOracleNavPublisher`, `FeeCollectorWorker`, `EpochKeeperWorker`), fault-isolated `KeeperRunner`, live Blaze/Ogmios daemon CLI, `/health/live`, `/health/ready`, `/metrics`. |
-| **`@cvs/deploy`** | [packages/deploy/](./packages/deploy/) | Node 24 (`cvs-deploy` CLI) · Zero WASM | Idempotent 4-phase deployer (`14` global ref scripts, `11` withdraw-zero stake credentials, Factory/Registry, CIP-68/CIP-113 vaults), `zod`-validated manifests, live `@blaze-cardano/sdk` + `@cardano-ogmios/client` wiring. |
+| **`@cvs/core`** | [packages/core/](./packages/core/) | Browser/Edge SDK (no server-only Node APIs) | 128-bit exact vault & Tier-2 pro-rata math, bounded `PlutusData` CBOR engine, `@noble/hashes` Blake2b/SHA-256/HMAC-SHA256/hex, `@scure/base` Bech32, and opaque-body recovery projectors. |
+| **`@cvs/schemas`** | [packages/schemas/](./packages/schemas/) | Browser/Edge SDK (no server-only Node APIs) | `CVS-WIRE-3` datum/redeemer codecs (Tags `0..7`), CIP-68 metadata codecs, and CIP-57 blueprint loader with UPLC parameterization (`moduleSetFromBlueprint`). |
+| **`@cvs/client`** | [packages/client/](./packages/client/) | Browser/Edge SDK (no server-only Node APIs) | Typed OpenAPI v1 HTTP client (`CvsClient`) backed by `openapi-typescript` generated schemas, `expectedBasis` optimistic concurrency retries, local `@cvs/core` quote cross-verification, and `@noble/hashes` HMAC/Bearer `publishNavSnapshot`. |
+| **`@cvs/tx`** | [packages/tx/](./packages/tx/) | Browser/Edge SDK (no server-only Node APIs) | Provider-agnostic `TxAdapter`, Conway CBOR builder, Blaze bridge, `@noble/curves/ed25519` signing/verification, builders for Sync/Async/Managed/Valuation/Epoch/CIP-113/Admin/Lifecycle, and 13-check pre-signing verifier. |
+| **`@cvs/indexer`** | [packages/indexer/](./packages/indexer/) | Node 24 (`cvs-indexer` CLI) | Unified async `IndexerStore` (SQLite + PostgreSQL via Drizzle/`postgres.js` with `drizzle-kit` migrations, `16` tables, `k=2160` undo log), `@cardano-ogmios/client` ChainSync & reconnect supervisor, Hono OpenAPI 3.1 server (`11` paths, `76` schemas, `hono/cors`, `hono/route`, authenticated `POST /v1/internal/nav-snapshots`), `pino` `redact.censor`, `/metrics`. |
+| **`@cvs/keeper`** | [packages/keeper/](./packages/keeper/) | Node 24 (`cvs-keeper` CLI) | Autonomous workers (`SettleBatchWorker`, `ClaimDeliveryWorker`, `ExpiryRecoveryWorker`, `PullOracleNavPublisher`, `FeeCollectorWorker`, `EpochKeeperWorker`), fault-isolated `KeeperRunner`, live `@blaze-cardano/sdk` + `@cardano-ogmios/client` daemon CLI, `/health/live`, `/health/ready`, `/metrics`. |
+| **`@cvs/deploy`** | [packages/deploy/](./packages/deploy/) | Node 24 (`cvs-deploy` CLI) | Idempotent 4-phase deployer (`14` global ref scripts, `11` withdraw-zero stake credentials, Factory/Registry, CIP-68/CIP-113 vaults), `write-file-atomic` + `safe-stable-stringify` + `zod` manifests, `commander` CLI, live `@blaze-cardano/sdk` + `@cardano-ogmios/client` wiring. |
 | **`@cvs/adapter-liqwid`** | [adapters/liqwid/](./adapters/liqwid/) | Isolated Plutus V3 (`31` checks) + Pure TS SDK | Liqwid V2 `qToken` reference adapter (`liqwid_adapter.ak` `5,183 B`, `liqwid_valuation.ak` `4,860 B`), v6 registry loader, ManagedVault `Allocate`/`Unwind` builders, Mainnet Plutus V2 + CVS-3 Plutus V3 UPLC co-execution. |
 | **`@cvs/adapter-sundaeswap-v4`** | [adapters/sundaeswap-v4/](./adapters/sundaeswap-v4/) | Isolated Plutus V3 (`22` checks) + Pure TS SDK | SundaeSwap V4 Tier-2 `PositionSlot` reference adapter (`sundaeswap_v4_adapter.ak` `9,963 B`, `sundaeswap_v4_valuation.ak` `11,093 B`), 2-hop order lifecycle (all 8 flows incl. permissionless post-deadline recovery), Preview `order.spend` Plutus V3 UPLC co-execution. |
 | **`@cvs/testing`** *(private)* | [packages/testing/](./packages/testing/) | Node 24 + `aiken tx simulate` · Zero WASM | Real Plutus V3 UPLC evaluation harness (`CvsBlueprintRig`, `UplcTxAdapter`), `wire.cddl`/`schema.json`/OpenAPI v1 drift checks (`yaml` + `Ajv2020`), runtime-purity & manifest-publishability gates, and property fuzzers. |
 | **OpenAPI v1 Contract** | [specs/openapi/cvs-api-v1.yaml](./specs/openapi/cvs-api-v1.yaml) | OpenAPI 3.1.0 | Normative `11`-path, `76`-schema HTTP JSON contract for `@cvs/indexer` and `@cvs/client`. |
 
-### Dependency & Runtime Policy
+### Dependency, Bundler & Runtime Policy
 
-- **Browser/Edge SDKs (`@cvs/core`, `@cvs/schemas`, `@cvs/client`, `@cvs/tx`):** Strictly browser/edge-safe — zero Node built-ins (`node:*`, `fs`, `crypto`, `Buffer`, `process`, etc.), zero native/WASM bindings, and zero Node-only workspace imports. Audited pure-JS dependencies (`@noble/hashes`, `@scure/base`) are used instead of hand-rolling primitives.
-- **Node CLIs, Services, Adapters & Tests (`@cvs/indexer`, `@cvs/keeper`, `@cvs/deploy`, `@cvs/testing`, `adapters/*`):** Use vetted OSS npm packages pinned in [package-lock.json](./package-lock.json) (`@blaze-cardano/sdk`, `@cardano-ogmios/client`, `hono`, `drizzle-orm`, `postgres`, `pino`, `prom-client`, `zod`, etc.) while keeping Plutus V3 evaluation on native `aiken tx simulate` (zero WASM in `src/` or runtime `dependencies`).
+- **Browser/Edge SDKs (`@cvs/core`, `@cvs/schemas`, `@cvs/client`, `@cvs/tx`):** Stay free of **server-only** Node APIs (`node:fs`, `node:net`, `node:http`, `node:child_process`, `node:sqlite`, etc.) and Node-service workspace imports. Standard WASM modules and Node polyfills (`Buffer`, etc.) are permitted when adopting maintained Cardano ecosystem libraries (e.g. `@laceio/cardano`, `@lucid-evolution/uplc`, CML) to minimize hand-rolled serialization ahead of future hard forks such as **Dijkstra**.
+- **Node CLIs, Services, Adapters & Tests (`@cvs/indexer`, `@cvs/keeper`, `@cvs/deploy`, `@cvs/testing`, `adapters/*`):** Use vetted OSS npm packages pinned in [package-lock.json](./package-lock.json) (`@blaze-cardano/sdk`, `@cardano-ogmios/client`, `hono`, `drizzle-orm`, `postgres`, `pino`, `prom-client`, `zod`, `commander`, `write-file-atomic`, `safe-stable-stringify`, `fast-check`, `openapi-typescript`).
+
+#### Bundler & Edge Setup (Next.js, Vite, Cloudflare Workers)
+
+If you bundle `@cvs/*` SDKs alongside WASM or Node-polyfill-backed Cardano libraries (such as `@blaze-cardano/sdk`, `@laceio/cardano`, `@lucid-evolution/uplc`, or CML), enable standard WASM + Node polyfills:
+
+- **Next.js (`next.config.mjs`):**
+  ```js
+  export default {
+    webpack(config, { isServer }) {
+      config.experiments = { ...config.experiments, asyncWebAssembly: true, layers: true };
+      if (!isServer) {
+        config.resolve.fallback = { ...config.resolve.fallback, fs: false, net: false, tls: false };
+      }
+      return config;
+    },
+  };
+  ```
+- **Vite (`vite.config.ts`):**
+  ```ts
+  import wasm from "vite-plugin-wasm";
+  import topLevelAwait from "vite-plugin-top-level-await";
+  import { nodePolyfills } from "vite-plugin-node-polyfills";
+
+  export default {
+    plugins: [wasm(), topLevelAwait(), nodePolyfills({ globals: { Buffer: true, process: true } })],
+  };
+  ```
+- **Cloudflare Workers (`wrangler.toml`):**
+  ```toml
+  compatibility_flags = ["nodejs_compat"]
+  ```
 
 ---
 

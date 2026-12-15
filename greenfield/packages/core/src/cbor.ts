@@ -5,6 +5,10 @@
 // - Exact bounded_bytes: <= 64B definite, > 64B indefinite chunked (0x5f, <= 64B chunks, 0xff)
 // - Pure Uint8Array / TextEncoder / TextDecoder — STRICT ZERO Node globals, ZERO WASM!
 
+import {
+  bytesToHex as nobleBytesToHex,
+  hexToBytes as nobleHexToBytes,
+} from "@noble/hashes/utils.js";
 import type { OutputReference, PlutusData } from "./types.ts";
 
 export interface CborDecodeOptions {
@@ -18,35 +22,16 @@ const MAX_U64 = (1n << 64n) - 1n;
 const MIN_NEG_INT64 = -(1n << 64n); // -2^64 (encodes as major 1 arg = 2^64 - 1)
 const CHUNK_LIMIT = 64;
 
-const HEX_CHARS = "0123456789abcdef";
-
 export function bytesToHex(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i]!;
-    out += HEX_CHARS[b >>> 4]! + HEX_CHARS[b & 0x0f]!;
-  }
-  return out;
+  return nobleBytesToHex(bytes);
 }
 
 export function hexToBytes(hex: string): Uint8Array {
-  if (hex.length % 2 !== 0) {
-    throw new Error(`Invalid hex length: ${hex.length}`);
+  try {
+    return nobleHexToBytes(hex);
+  } catch (err) {
+    throw new Error(`Invalid hex string: ${err instanceof Error ? err.message : String(err)}`);
   }
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    const hi = parseHexNibble(hex.charCodeAt(i * 2));
-    const lo = parseHexNibble(hex.charCodeAt(i * 2 + 1));
-    out[i] = (hi << 4) | lo;
-  }
-  return out;
-}
-
-function parseHexNibble(code: number): number {
-  if (code >= 48 && code <= 57) return code - 48; // '0'..'9'
-  if (code >= 97 && code <= 102) return code - 87; // 'a'..'f'
-  if (code >= 65 && code <= 70) return code - 55; // 'A'..'F'
-  throw new Error(`Invalid hex character code: ${code}`);
 }
 
 const utf8Encoder = new TextEncoder();

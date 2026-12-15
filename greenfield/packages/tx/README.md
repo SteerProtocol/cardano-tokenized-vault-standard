@@ -1,11 +1,14 @@
 # `@cvs/tx`
 
-Browser/edge-safe transaction builder suite, Conway CBOR canonical encoder/decoder, Blaze adapter bridge, CIP-113 companion custody/escrow router, ergonomic presets, and 13-check pre-signing wallet-effects verifier for **CVS-WIRE-3**.
+Transaction builder suite, Conway CBOR canonical encoder/decoder, Blaze adapter bridge, CIP-113 companion custody/escrow router, ergonomic presets, `@noble/curves/ed25519` signing/verification, and 13-check pre-signing wallet-effects verifier for **CVS-WIRE-3**.
 
-## Runtime Profile
+## Runtime Profile & Bundler Notes
 
-- **Environment:** Browser, Edge Workers, Deno, Bun, and Node.js (ESM-only).
-- **Guarantees:** Zero Node built-ins, zero WASM, `"sideEffects": false`.
+- **Environment:** Browser, Edge Workers, Deno, Bun, and Node.js (ESM-only, zero server-only Node APIs, `"sideEffects": false`).
+- **Bundler / Edge Setup:** Works out of the box in modern bundlers today (`@noble/curves/ed25519` works synchronously across browsers, WebViews, and non-HTTPS dev origins). When pairing with WASM/polyfill-backed Cardano wallet/tx libraries (`@blaze-cardano/sdk`, `@laceio/cardano`, CML):
+  - **Next.js:** enable `config.experiments = { ...config.experiments, asyncWebAssembly: true, layers: true }` and client `resolve.fallback` for `{ fs: false, net: false, tls: false }`.
+  - **Vite:** enable `vite-plugin-wasm`, `vite-plugin-top-level-await`, and `vite-plugin-node-polyfills`.
+  - **Cloudflare Workers:** set `compatibility_flags = ["nodejs_compat"]` in `wrangler.toml`.
 
 ## Install
 
@@ -22,7 +25,7 @@ npm install @cvs/tx @cvs/schemas @cvs/core
   - Tier-2 Pro-Rata Epochs: `buildSealEpochTx`, `buildBeginRealizingTx`, `buildLockEpochReadyTx`, `buildCompleteEpochTx`, `buildAbortEpochTx`, `buildEpochSettleBatchTx`
   - Admin & Lifecycle: `buildCollectFeesTx`, `buildSetPauseTx`, `buildSetHealthTx`, `buildProposeUpdateTx`, `buildExecuteUpdateTx`, `buildFinalizeCloseTx`
 - **Provider-Agnostic Adapter & Blaze Bridge (`adapter.ts`, `blaze.ts`):** `TxAdapter` interface, `BlazeTxAdapter`, `createBlazeCoreBridge`, `InMemoryMockTxAdapter`, `CARDANO_SLOT_CONFIGS`.
-- **13-Check Pre-Signing Verifier (`verifier.ts`, `conway-cbor.ts`):** `verifyWalletEffects` (validates Conway CBOR body, outputs, reference scripts, withdraw-zero hooks, CIP-113 companion routing, managed/epoch invariants, and net wallet balance delta) + `verifySignedWitnessBinding` (WebCrypto Ed25519 signature verification).
+- **13-Check Pre-Signing Verifier (`verifier.ts`, `conway-cbor.ts`):** `verifyWalletEffects` (validates Conway CBOR body, outputs, reference scripts, withdraw-zero hooks, CIP-113 companion routing, managed/epoch invariants, and net wallet balance delta) + `verifySignedWitnessBinding` (`@noble/curves/ed25519` signature verification).
 
 ## License
 

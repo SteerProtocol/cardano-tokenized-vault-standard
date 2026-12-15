@@ -1,8 +1,10 @@
 // Canonical CVS-WIRE-3 Deployment Manifest v1 Schema, Atomic Persistence & Verifiers.
 
-import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { configure as configureStableStringify } from "safe-stable-stringify";
+import writeFileAtomic from "write-file-atomic";
 import { z } from "zod";
 import {
   TOKEN_CONFIG_HEX,
@@ -290,26 +292,19 @@ export type DeploymentManifestV1 = z.infer<typeof DeploymentManifestV1Schema>;
 // Canonical JSON Serialization, Blueprint Hashing & Atomic File I/O
 // ----------------------------------------------------------------------------
 
-function sortJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(sortJsonValue);
-  }
-  if (value !== null && typeof value === "object") {
-    const out = Object.create(null) as Record<string, unknown>;
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      const v = (value as Record<string, unknown>)[key];
-      if (v !== undefined) {
-        out[key] = sortJsonValue(v);
-      }
-    }
-    return out;
-  }
-  return value;
-}
+const stableStringify = configureStableStringify({
+  deterministic: true,
+  strict: true,
+  bigint: false,
+});
 
 /** Deterministic canonical JSON serialization (recursive lexicographic key sort). */
 export function canonicalJsonStringify(value: unknown, indent?: number): string {
-  return JSON.stringify(sortJsonValue(value), null, indent);
+  const serialized = stableStringify(value, null, indent);
+  if (serialized === undefined) {
+    throw new TypeError("Value is not JSON-serializable");
+  }
+  return serialized;
 }
 
 /** Compute canonical SHA-256 hex digest of a CIP-57 `plutus.json` blueprint string. */
@@ -379,21 +374,10 @@ export function loadManifest(filePath: string): DeploymentManifestV1 {
 /** Atomically write a validated manifest in deterministic canonical JSON format with trailing newline. */
 export function saveManifest(filePath: string, manifest: DeploymentManifestV1): void {
   const validated = parseManifest(manifest);
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true });
+  const resolved = resolve(filePath);
+  mkdirSync(dirname(resolved), { recursive: true });
   const serialized = `${canonicalJsonStringify(validated, 2)}\n`;
-  const tmpPath = `${filePath}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
-  try {
-    writeFileSync(tmpPath, serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
+  writeFileAtomic.sync(resolved, serialized, { encoding: "utf8", mode: 0o600 });
 }
 
 /** Convert a deployment manifest's published `globalRefScripts` into `@cvs/tx`'s `GlobalReferenceScripts`. */

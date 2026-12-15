@@ -31,6 +31,10 @@ import {
   encodeOption,
   encodeOutputReference,
   encodePositionSlotDatum,
+  expectBytesHex as schemasExpectBytesHex,
+  expectConstr,
+  expectInt as schemasExpectInt,
+  expectList as schemasExpectList,
 } from "@cvs/schemas";
 import type {
   DecodedSundaeV4BasicOrder,
@@ -43,50 +47,28 @@ import type {
   SundaeV4ValuationEvidence,
 } from "./types.ts";
 
-function expectConstr(
-  pd: PlutusData,
-  expectedTag?: number,
-  expectedLen?: number,
-): {
-  readonly tag: number;
-  readonly fields: readonly PlutusData[];
-} {
-  if (pd.kind !== "constr") {
-    throw new Error(`Expected PlutusData Constr, got ${pd.kind}`);
-  }
-  if (expectedTag !== undefined && pd.tag !== expectedTag) {
-    throw new Error(`Expected Constr tag ${expectedTag}, got ${pd.tag}`);
-  }
-  if (expectedLen !== undefined && pd.fields.length !== expectedLen) {
-    throw new Error(
-      `Expected Constr(${pd.tag}) with ${expectedLen} fields, got ${pd.fields.length}`,
-    );
-  }
-  return { tag: pd.tag, fields: pd.fields };
-}
-
 function expectList(pd: PlutusData, label: string): readonly PlutusData[] {
-  if (pd.kind !== "list") {
-    throw new Error(`Expected PlutusData List for ${label}, got ${pd.kind}`);
+  try {
+    return schemasExpectList(pd);
+  } catch (err) {
+    throw new Error(`${label}: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return pd.items;
 }
 
 function expectInt(pd: PlutusData, label: string): bigint {
-  if (pd.kind !== "int") {
-    throw new Error(`Expected PlutusData Int for ${label}, got ${pd.kind}`);
+  try {
+    return schemasExpectInt(pd);
+  } catch (err) {
+    throw new Error(`${label}: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return pd.value;
 }
 
 function expectBytesHex(pd: PlutusData, label: string, exactLen?: number): HexString {
-  if (pd.kind !== "bytes") {
-    throw new Error(`Expected PlutusData Bytes for ${label}, got ${pd.kind}`);
+  try {
+    return schemasExpectBytesHex(pd, exactLen);
+  } catch (err) {
+    throw new Error(`${label}: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (exactLen !== undefined && pd.value.length !== exactLen) {
-    throw new Error(`Expected ${exactLen} bytes for ${label}, got ${pd.value.length}`);
-  }
-  return bytesToHex(pd.value);
 }
 
 /** Normalize and validate `SundaeV4Config` invariants before UPLC application or tx construction. */

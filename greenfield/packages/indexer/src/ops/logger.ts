@@ -56,13 +56,14 @@ const SENSITIVE_CONFIG_KEYS_LOWER: ReadonlySet<string> = new Set([
 
 const URL_CREDENTIALS_RE = /(:\/\/)([^:@/\s]*):([^@/\s]+)@/g;
 const SENSITIVE_QUERY_PARAM_RE =
-  /^(?:password|passwd|pwd|token|apikey|api_key|key|secret|auth)$/i;
+  /^(?:password|passwd|pass|pwd|token|apikey|api_key|key|secret|auth)$/i;
 const URL_SENSITIVE_QUERY_RE =
-  /([?&](?:password|passwd|pwd|token|apikey|api_key|key|secret|auth)=)([^&#\s"'<>]+)/gi;
+  /([?&](?:password|passwd|pass|pwd|token|apikey|api_key|key|secret|auth)=)([^&#\s"'<>]+)/gi;
+const URL_REDACT_FIELDS: ReadonlySet<string> = new Set(["databaseUrl", "ogmiosUrl"]);
 
 /**
  * Redact embedded URL credentials (`://user:pass@`, `://:pass@`) and case-insensitive sensitive
- * query parameters (`password`, `passwd`, `pwd`, `token`, `apikey`, `api_key`, `key`, `secret`, `auth`)
+ * query parameters (`password`, `passwd`, `pass`, `pwd`, `token`, `apikey`, `api_key`, `key`, `secret`, `auth`)
  * anywhere inside arbitrary log or error text.
  */
 export function redactUrlCredentialsInText(text: string): string {
@@ -74,10 +75,13 @@ export function redactUrlCredentialsInText(text: string): string {
 /**
  * Mask password credentials embedded in a database or service URL (e.g.
  * `postgres://user:secret@db.internal:5432/cvs` -> `postgres://user:***@db.internal:5432/cvs`).
- * Leaves file paths and `:memory:` unchanged.
+ * Leaves file paths and `:memory:` unchanged unless an `invalidSentinel` is supplied for strict URL inputs.
  */
-export function redactDatabaseUrl(url: string): string {
+export function redactDatabaseUrl(url: string, invalidSentinel?: string): string {
   if (!url.includes("://")) {
+    if (invalidSentinel !== undefined && (url.includes(":") || url.includes("@"))) {
+      return invalidSentinel;
+    }
     return redactUrlCredentialsInText(url);
   }
   try {
@@ -85,15 +89,40 @@ export function redactDatabaseUrl(url: string): string {
     if (parsed.password.length > 0) {
       parsed.password = "***";
     }
-    for (const key of new Set(parsed.searchParams.keys())) {
-      if (SENSITIVE_QUERY_PARAM_RE.test(key)) {
-        parsed.searchParams.set(key, "***");
+    const entries = Array.from(parsed.searchParams.entries());
+    if (entries.some(([k]) => SENSITIVE_QUERY_PARAM_RE.test(k))) {
+      parsed.search = "";
+      for (const [k, v] of entries) {
+        parsed.searchParams.append(k, SENSITIVE_QUERY_PARAM_RE.test(k) ? "***" : v);
       }
     }
     return redactUrlCredentialsInText(parsed.toString());
   } catch {
-    return redactUrlCredentialsInText(url);
+    const masked = redactUrlCredentialsInText(url.replace(/:\/\/[^/\s?#]*@/g, "://***@"));
+    if (invalidSentinel !== undefined) {
+      const schemeSep = masked.indexOf("://");
+      const afterScheme = masked.slice(schemeSep + 3);
+      const authorityEnd = afterScheme.search(/[/?#]/);
+      const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+      const hostPart = authority.startsWith("***@") ? authority.slice(4) : authority;
+      const hostWithoutPort = hostPart.replace(/:[0-9]{1,5}$/, "");
+      if (hostWithoutPort.includes(":") || hostWithoutPort.includes("@")) {
+        return invalidSentinel;
+      }
+    }
+    return masked;
   }
+}
+
+function censorRedactedField(value: unknown, path: readonly string[]): unknown {
+  if (value === undefined) {
+    return undefined;
+  }
+  const leafKey = path[path.length - 1];
+  if (leafKey !== undefined && URL_REDACT_FIELDS.has(leafKey) && typeof value === "string") {
+    return value === ":memory:" ? value : redactDatabaseUrl(value, "<redacted-invalid-url>");
+  }
+  return "[REDACTED]";
 }
 
 function redactConfigValue(value: unknown): unknown {
@@ -132,7 +161,7 @@ export function redactIndexerConfig<T extends Record<string, unknown>>(
   return out;
 }
 
-/** Create a structured JSON Pino logger with mandatory secret redaction paths. */
+/** Create a structured JSON Pino logger with mandatory secret redaction paths and dynamic URL masking. */
 export function createIndexerLogger(opts: CreateIndexerLoggerOptions = {}): Logger {
   const base: Record<string, unknown> = {
     service: opts.service ?? "cvs-indexer",
@@ -146,7 +175,7 @@ export function createIndexerLogger(opts: CreateIndexerLoggerOptions = {}): Logg
     base,
     redact: {
       paths: [...INDEXER_REDACT_PATHS],
-      censor: "[REDACTED]",
+      censor: censorRedactedField,
     },
     timestamp: pino.stdTimeFunctions.isoTime,
   };

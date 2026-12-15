@@ -1,7 +1,8 @@
 // Unified Valuation v2 Preimage, Pull-Oracle Ed25519 Assembly/Verification & Mode-1 VoV Builders
 // (CVS-MANAGED §4.5–§4.7, 1-to-1 with `oracle_preimage.ak`, `pull_oracle_valuation.ak`, `cvs_vault_pricer.ak`).
-// STRICT: Zero Node globals, zero WASM — pure WebCrypto & Uint8Array.
+// STRICT: Zero Node globals, zero WASM — pure JS (`@noble/curves/ed25519`) & Uint8Array.
 
+import { ed25519 } from "@noble/curves/ed25519";
 import {
   CVS_MAGIC_HEX, CVS_WIRE_VERSION, MAX_VALUATION_CLAIMS, blake2b256, blake2b256Hex,
   bytesToHex, concatBytes, hexToBytes, pdBytes, pdConstr, pdInt, pdList, utf8ToBytes,
@@ -25,8 +26,6 @@ export interface PullOracleSigner {
 const NET_DOMAIN_PREFIX = utf8ToBytes("CVS/NET/v3\0"); // 11B
 const MODE2_NAV_PREFIX = utf8ToBytes("CVS/NAV/EXT/v3\0"); // 15B
 const MODE3_NAV_PREFIX = utf8ToBytes("CVS/NAV/EPOCH/v3\0"); // 17B
-const ED25519_PKCS8_PREFIX = hexToBytes("302e020100300506032b657004220420");
-const ED25519_SPKI_PREFIX = hexToBytes("302a300506032b6570032100");
 const MAX_U32 = 0xffffffffn;
 const MAX_U64 = 0xffffffffffffffffn;
 
@@ -56,12 +55,6 @@ function s128be(v: bigint): Uint8Array {
   out[0] = v < 0n ? 0x01 : 0x00;
   out.set(u128be(v < 0n ? -v : v), 1);
   return out;
-}
-
-function toArrayBufferCopy(bytes: Uint8Array): ArrayBuffer {
-  const ab = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(ab).set(bytes);
-  return ab;
 }
 
 function validatePortfolioClaimCommon(claim: PortfolioNavClaim): void {
@@ -214,38 +207,35 @@ export function decodePullOracleEvidence(pd: PlutusData): PullOracleSignerSig[][
   });
 }
 
-/** Sign a message via WebCrypto Ed25519 (accepts raw 32B seed or `CryptoKey`). */
+/** Sign a message with Ed25519 (accepts raw 32-byte seed via `@noble/curves/ed25519` or a WebCrypto `CryptoKey`). */
 export async function signEd25519Raw(
   message: Uint8Array,
   privateKey: Uint8Array | CryptoKey,
 ): Promise<Uint8Array> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) throw new Error("WebCrypto SubtleCrypto is unavailable for Ed25519 signing");
-  let key: CryptoKey;
   if (privateKey instanceof Uint8Array) {
     if (privateKey.length !== 32) {
       throw new Error(`Expected 32-byte Ed25519 private key seed, got ${privateKey.length}`);
     }
-    const pkcs8 = concatBytes([ED25519_PKCS8_PREFIX, privateKey]);
-    key = await subtle.importKey("pkcs8", toArrayBufferCopy(pkcs8), { name: "Ed25519" }, false, ["sign"]);
-  } else {
-    key = privateKey;
+    return ed25519.sign(message, privateKey);
   }
-  return new Uint8Array(await subtle.sign({ name: "Ed25519" }, key, toArrayBufferCopy(message)));
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error("WebCrypto SubtleCrypto is unavailable for CryptoKey Ed25519 signing");
+  return new Uint8Array(await subtle.sign({ name: "Ed25519" }, privateKey, new Uint8Array(message)));
 }
 
-/** Verify an Ed25519 signature via WebCrypto using a raw 32-byte public key. */
+/** Verify an Ed25519 signature via `@noble/curves/ed25519` using a raw 32-byte public key. */
 export async function verifyEd25519Raw(
   vkey32: Uint8Array,
   signature64: Uint8Array,
   message: Uint8Array,
 ): Promise<boolean> {
   if (vkey32.length !== 32 || signature64.length !== 64) return false;
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) throw new Error("WebCrypto SubtleCrypto is unavailable for Ed25519 verification");
-  const spki = concatBytes([ED25519_SPKI_PREFIX, vkey32]);
-  const key = await subtle.importKey("spki", toArrayBufferCopy(spki), { name: "Ed25519" }, false, ["verify"]);
-  return subtle.verify({ name: "Ed25519" }, key, toArrayBufferCopy(signature64), toArrayBufferCopy(message));
+  try {
+    // Reject small-order torsion keys & non-canonical point encodings to match Plutus V3 RFC 8032/libsodium
+    return ed25519.verify(signature64, message, vkey32, { zip215: false });
+  } catch {
+    return false;
+  }
 }
 
 /** Assemble a pull-oracle signed `ValuationEnvelope` across 1..16 Mode 2 / Mode 3 claims. */

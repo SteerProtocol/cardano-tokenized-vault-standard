@@ -546,6 +546,169 @@ describe("Valuation v2 preimages, Ed25519 committee signing & Mode 1 VoV", () =>
     const gRefs: GlobalReferenceScripts = { managedLogic: CONFIG_REF, cvsVaultPricer: STATE_REF };
     assert.equal(gRefs.cvsVaultPricer, STATE_REF);
   });
+
+  it("[A-H-1] rejects Ed25519 small-order torsion, non-canonical encodings, and invalid lengths across verifyEd25519Raw, envelopes, and witness binding", async () => {
+    const msg = new Uint8Array(32).fill(0x42);
+    const zeroKeyHex = "00".repeat(32);
+    const zeroSigHex = "00".repeat(64);
+    const identityPointHex = `01${"00".repeat(31)}`;
+    const identitySigHex = `${identityPointHex}${"00".repeat(32)}`;
+    const order2TorsionKeyHex = `ec${"ff".repeat(30)}7f`;
+    const nonCanonicalYGePKeyHex = `ed${"ff".repeat(30)}7f`;
+
+    // 1. Direct verifyEd25519Raw must return false (never throw) for torsion/non-canonical/malformed inputs
+    assert.equal(await verifyEd25519Raw(hexToBytes(zeroKeyHex), hexToBytes(zeroSigHex), msg), false);
+    assert.equal(
+      await verifyEd25519Raw(hexToBytes(identityPointHex), hexToBytes(identitySigHex), msg),
+      false,
+    );
+    assert.equal(
+      await verifyEd25519Raw(hexToBytes(order2TorsionKeyHex), hexToBytes(zeroSigHex), msg),
+      false,
+    );
+    assert.equal(
+      await verifyEd25519Raw(hexToBytes(nonCanonicalYGePKeyHex), hexToBytes(zeroSigHex), msg),
+      false,
+    );
+
+    const validKp = await createMockEd25519Keypair();
+    const validKeyBytes = hexToBytes(validKp.vkeyHex);
+    const validSigBytes = await validKp.sign(msg);
+    assert.equal(await verifyEd25519Raw(validKeyBytes, validSigBytes, msg), true);
+
+    // Invalid key/signature byte lengths (31B, 33B, 63B, 65B) must return false without throwing
+    assert.equal(await verifyEd25519Raw(new Uint8Array(31), validSigBytes, msg), false);
+    assert.equal(await verifyEd25519Raw(new Uint8Array(33), validSigBytes, msg), false);
+    assert.equal(await verifyEd25519Raw(validKeyBytes, new Uint8Array(63), msg), false);
+    assert.equal(await verifyEd25519Raw(validKeyBytes, new Uint8Array(65), msg), false);
+
+    // 2. verifySignedValuationEnvelope rejects all-zero & identity-point torsion committee signatures
+    const claim: PortfolioNavClaim = {
+      kind: "PortfolioNAV",
+      vaultId: H_VAULT,
+      denomAsset: { kind: "Ada" },
+      basis: { kind: "StrategyNonceExternal", strategyNonce: 1n },
+      validity: { validFrom: 1_700_000_000_000n, validTo: 1_700_000_300_000n },
+      grossAssets: 50_000_000n,
+      totalLiabilities: 0n,
+      netEquity: 50_000_000n,
+    };
+    const zeroEnvelope = {
+      magic: CVS_MAGIC_HEX,
+      wireVersion: CVS_WIRE_VERSION,
+      claims: [claim],
+      evidence: encodePullOracleEvidence([[{ signerIndex: 0, signatureHex: zeroSigHex }]]),
+    };
+    await assert.rejects(
+      verifySignedValuationEnvelope({
+        envelope: zeroEnvelope,
+        networkDomain: NET_DOMAIN,
+        committeePubKeys: [zeroKeyHex],
+        threshold: 1,
+      }),
+      /invalid Ed25519 signature/,
+    );
+    const identityEnvelope = {
+      magic: CVS_MAGIC_HEX,
+      wireVersion: CVS_WIRE_VERSION,
+      claims: [claim],
+      evidence: encodePullOracleEvidence([[{ signerIndex: 0, signatureHex: identitySigHex }]]),
+    };
+    await assert.rejects(
+      verifySignedValuationEnvelope({
+        envelope: identityEnvelope,
+        networkDomain: NET_DOMAIN,
+        committeePubKeys: [identityPointHex],
+        threshold: 1,
+      }),
+      /invalid Ed25519 signature/,
+    );
+
+    // 3. verifySignedWitnessBinding rejects witnesses signed with all-zero or identity-point torsion keys
+    for (const [vkeyHex, signatureHex] of [
+      [zeroKeyHex, zeroSigHex],
+      [identityPointHex, identitySigHex],
+    ] as const) {
+      const vkh = blake2b224Hex(hexToBytes(vkeyHex));
+      const inp: Utxo = {
+        ref: { transactionId: "ee".repeat(32), outputIndex: 0 },
+        address: mkAddr(vkh),
+        value: mkValue(5_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      };
+      const body = {
+        networkId: 0 as const,
+        inputs: [inp.ref],
+        outputs: [
+          {
+            address: mkAddr(vkh),
+            value: mkValue(4_700_000n),
+            datum: null,
+            referenceScriptHash: null,
+          },
+        ],
+        feeLovelace: 300_000n,
+        requiredSigners: [vkh],
+      };
+      const unsignedEnc = encodeConwayTransaction({ body, witnessSet: {} });
+      const plan: TxPlan = {
+        intent: "TorsionWitnessRejectTest",
+        inputs: [inp],
+        referenceInputs: [],
+        outputs: [
+          {
+            address: mkAddr(vkh),
+            value: mkValue(4_700_000n),
+            datum: null,
+            referenceScriptHash: null,
+          },
+        ],
+        mints: [],
+        withdrawals: [],
+        certificates: [],
+        spendRedeemers: [],
+        requiredSigners: [vkh],
+        validityRange: { validFrom: null, validTo: null },
+        auxiliaryData: null,
+        collateralInputs: [],
+        collateralReturn: null,
+        totalCollateral: null,
+        feeLovelace: 300_000n,
+        votingProcedures: [],
+        proposalProcedures: [],
+        donationLovelace: 0n,
+      };
+      const evaluated: EvaluatedTx = {
+        plan,
+        txHex: unsignedEnc.txHex,
+        txBodyHex: unsignedEnc.txBodyHex,
+        txBodyHash: unsignedEnc.txBodyHash,
+        feeLovelace: 300_000n,
+        exUnits: {},
+        sortedInputs: [inp],
+        resolvedCollateralInputs: [],
+        indexedSpendRedeemers: [],
+      };
+      const approval = verifyWalletEffects(evaluated, {
+        userCredentials: [{ type: "VerificationKey", hash: vkh }],
+        expectedMint: {},
+        allowedSigners: [vkh],
+      });
+      const forgedEnc = encodeConwayTransaction({
+        body,
+        witnessSet: { vkeyWitnesses: [{ vkeyHex, signatureHex }] },
+      });
+      await assert.rejects(
+        verifySignedWitnessBinding(approval, {
+          evaluated,
+          txHex: forgedEnc.txHex,
+          vkeyWitnesses: [{ vkeyHex, signatureHex }],
+        }),
+        /invalid Ed25519 signature/,
+      );
+    }
+  });
 });
 
 // ============================================================================

@@ -20,14 +20,20 @@
     "test:adapters": "node --conditions=@cvs/source --test 'adapters/*/test/*.test.ts'",
     "test:adapters:dist": "node --test 'adapters/*/test/*.test.ts'",
     "verify:publish": "node scripts/verify-publish.mjs",
-    "changeset": "changeset"
+    "changeset": "changeset",
+    "gen:openapi": "openapi-typescript specs/openapi/cvs-api-v1.yaml -o packages/client/src/openapi.generated.ts",
+    "db:generate": "drizzle-kit generate --config=packages/indexer/drizzle.config.ts"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.6",
     "@biomejs/biome": "^1.9.4",
     "@changesets/cli": "^3.2.0",
     "@types/node": "24.0.0",
+    "@types/write-file-atomic": "^4.0.3",
     "@types/ws": "^8.18.1",
+    "drizzle-kit": "^0.31.11",
+    "fast-check": "^4.11.0",
+    "openapi-typescript": "^7.13.0",
     "publint": "^0.3.25",
     "typescript": "5.9.3"
   },

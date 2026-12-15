@@ -3,9 +3,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import Ajv2020Import from "ajv/dist/2020.js";
 import addFormatsImport from "ajv-formats";
+import openapiTS, { astToString } from "openapi-typescript";
+import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import {
   BPS_DENOM,
@@ -108,9 +110,11 @@ const SPECS_DIR = join(GREENFIELD_ROOT, "specs");
 const WIRE_CDDL_PATH = join(SPECS_DIR, "vectors/wire.cddl");
 const SCHEMA_JSON_PATH = join(SPECS_DIR, "vectors/schema.json");
 const OPENAPI_YAML_PATH = join(SPECS_DIR, "openapi/cvs-api-v1.yaml");
+const OPENAPI_GENERATED_PATH = join(GREENFIELD_ROOT, "packages/client/src/openapi.generated.ts");
 const AIKEN_TYPES_PATH = join(GREENFIELD_ROOT, "contracts/lib/cvs/types.ak");
 const AIKEN_CONSTANTS_PATH = join(GREENFIELD_ROOT, "contracts/lib/cvs/constants.ak");
 const PACKAGES_DIR = join(GREENFIELD_ROOT, "packages");
+const ADAPTERS_DIR = join(GREENFIELD_ROOT, "adapters");
 
 // ----------------------------------------------------------------------------
 // Spec Parsing Utilities (Zero External Dependencies)
@@ -574,7 +578,7 @@ function assertConformsToOpenApi(
 }
 
 // ----------------------------------------------------------------------------
-// Stack-Based Lexer-Accurate JS/TS Purity Scanner (Zero External Dependencies)
+// TypeScript AST-Accurate JS/TS Import & Server-Only Guardrail Scanner
 // ----------------------------------------------------------------------------
 
 const SOURCE_FILE_EXTENSIONS = [".ts", ".mts", ".js", ".mjs", ".cjs"] as const;
@@ -595,490 +599,383 @@ function walkSourceFiles(dir: string): string[] {
   return results.sort();
 }
 
-const REGEX_PRECEDING_KEYWORDS = new Set([
-  "return",
-  "throw",
-  "case",
-  "delete",
-  "void",
-  "typeof",
-  "yield",
-  "await",
-  "in",
-  "instanceof",
-  "of",
-  "new",
-  "else",
-  "do",
-  "export",
-  "default",
-]);
-
-const CONTROL_PAREN_KEYWORDS = new Set(["if", "while", "for", "with"]);
-
 interface ScannedModuleSpecifier {
   readonly kind: "static" | "dynamic_import" | "require";
   readonly specifier: string;
 }
 
 interface ScannedSource {
-  /** Source with `//` and `/* ... *\/` comments stripped, preserving strings/templates/regexes/code. */
-  readonly noComments: string;
-  /**
-   * Source with comments stripped AND non-interpolation string/template text & regex bodies blanked,
-   * while preserving ALL code inside template literal `${ ... }` interpolations verbatim!
-   */
-  readonly codeOnly: string;
-  /** Lexer-extracted module specifiers from static `import`/`export ... from`, dynamic `import(...)`, and `require(...)`. */
+  /** AST-extracted module specifiers from static `import`/`export ... from`, dynamic `import(...)`, and `require(...)`. */
   readonly moduleSpecifiers: readonly ScannedModuleSpecifier[];
-  /** Lexer-detected `globalThis["Buffer"]` / `` globalThis[`process`] `` computed accesses. */
-  readonly globalThisComputedAccesses: readonly string[];
+  /** Non-literal dynamic `import(expr)` expressions whose target cannot be statically resolved to a string. */
+  readonly nonLiteralDynamicImports: readonly string[];
+  /** Bare runtime identifier references (excluding property names, object literal keys, declarations, types, strings, comments). */
+  readonly identifierReferences: ReadonlySet<string>;
+  /** Property, computed element, and destructuring accesses on `globalThis` (e.g. `globalThis.require`, `globalThis["__dirname"]`, `const { require: r } = globalThis`). */
+  readonly globalThisAccesses: readonly string[];
+  /** Server-only `process` API accesses (`process.getBuiltinModule`, `globalThis.process.getBuiltinModule`, `process["getBuiltinModule"]`). */
+  readonly serverOnlyProcessApis: readonly string[];
 }
 
-function isIdentStart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    ch === "_" ||
-    ch === "$" ||
-    code > 127
-  );
+/** Unwrap parenthesized, `as`, `satisfies`, non-null `!`, and `<T>` type-assertion wrappers around an expression. */
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  for (;;) {
+    if (
+      ts.isParenthesizedExpression(cur) ||
+      ts.isAsExpression(cur) ||
+      ts.isSatisfiesExpression(cur) ||
+      ts.isNonNullExpression(cur) ||
+      ts.isTypeAssertionExpression(cur)
+    ) {
+      cur = cur.expression;
+    } else {
+      return cur;
+    }
+  }
 }
 
-function isIdentContinue(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return isIdentStart(ch) || (code >= 48 && code <= 57);
+/** Recursively evaluate statically-known string expressions (string literals, templates, and `+` concatenations). */
+function tryEvalStaticString(expr: ts.Expression): string | null {
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text;
+  }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    const left = tryEvalStaticString(unwrapped.left);
+    const right = tryEvalStaticString(unwrapped.right);
+    if (left !== null && right !== null) {
+      return left + right;
+    }
+  }
+  if (ts.isTemplateExpression(unwrapped)) {
+    let acc = unwrapped.head.text;
+    for (const span of unwrapped.templateSpans) {
+      const evaluated = tryEvalStaticString(span.expression);
+      if (evaluated === null) return null;
+      acc += evaluated + span.literal.text;
+    }
+    return acc;
+  }
+  return null;
+}
+
+function extractCallModuleSpecifier(arg: ts.Expression): string | null {
+  const staticVal = tryEvalStaticString(arg);
+  if (staticVal !== null) {
+    return staticVal;
+  }
+  const unwrapped = unwrapExpression(arg);
+  if (ts.isTemplateExpression(unwrapped) && unwrapped.head.text.length > 0) {
+    return unwrapped.head.text;
+  }
+  return null;
+}
+
+function isGlobalThisExpression(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpression(expr);
+  return ts.isIdentifier(unwrapped) && unwrapped.text === "globalThis";
+}
+
+function isProcessExpression(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isIdentifier(unwrapped) && unwrapped.text === "process") {
+    return true;
+  }
+  if (
+    ts.isPropertyAccessExpression(unwrapped) &&
+    isGlobalThisExpression(unwrapped.expression) &&
+    unwrapped.name.text === "process"
+  ) {
+    return true;
+  }
+  if (
+    ts.isElementAccessExpression(unwrapped) &&
+    isGlobalThisExpression(unwrapped.expression) &&
+    tryEvalStaticString(unwrapped.argumentExpression) === "process"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isGlobalThisRequireCallee(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpression(expr);
+  if (
+    ts.isPropertyAccessExpression(unwrapped) &&
+    isGlobalThisExpression(unwrapped.expression) &&
+    unwrapped.name.text === "require"
+  ) {
+    return true;
+  }
+  if (
+    ts.isElementAccessExpression(unwrapped) &&
+    isGlobalThisExpression(unwrapped.expression) &&
+    tryEvalStaticString(unwrapped.argumentExpression) === "require"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractBindingElementPropertyName(el: ts.BindingElement): string | null {
+  if (el.dotDotDotToken) return null;
+  if (el.propertyName !== undefined) {
+    if (
+      ts.isIdentifier(el.propertyName) ||
+      ts.isStringLiteral(el.propertyName) ||
+      ts.isNoSubstitutionTemplateLiteral(el.propertyName)
+    ) {
+      return el.propertyName.text;
+    }
+    if (ts.isComputedPropertyName(el.propertyName)) {
+      return tryEvalStaticString(el.propertyName.expression);
+    }
+    return null;
+  }
+  return ts.isIdentifier(el.name) ? el.name.text : null;
+}
+
+function isIdentifierExcludedFromBareReferences(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if (!parent) return false;
+
+  // Property name on dot access (`obj.process`, `obj?.process`)
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
+    return true;
+  }
+  // Object literal keys & class/type member names (`{ process: 1 }`, `{ require() {} }`)
+  if (
+    (ts.isPropertyAssignment(parent) ||
+      ts.isMethodDeclaration(parent) ||
+      ts.isGetAccessorDeclaration(parent) ||
+      ts.isSetAccessorDeclaration(parent) ||
+      ts.isPropertyDeclaration(parent) ||
+      ts.isPropertySignature(parent) ||
+      ts.isMethodSignature(parent)) &&
+    parent.name === node
+  ) {
+    return true;
+  }
+  // Variable / parameter / function / class / enum / namespace / import-equals declarations
+  if (
+    (ts.isVariableDeclaration(parent) ||
+      ts.isParameter(parent) ||
+      ts.isFunctionDeclaration(parent) ||
+      ts.isFunctionExpression(parent) ||
+      ts.isClassDeclaration(parent) ||
+      ts.isClassExpression(parent) ||
+      ts.isEnumDeclaration(parent) ||
+      ts.isEnumMember(parent) ||
+      ts.isModuleDeclaration(parent) ||
+      ts.isImportEqualsDeclaration(parent)) &&
+    parent.name === node
+  ) {
+    return true;
+  }
+  // Destructuring binding elements (`const { env: e } = process` -> `env` & `e` excluded, `process` kept)
+  if (ts.isBindingElement(parent) && (parent.name === node || parent.propertyName === node)) {
+    return true;
+  }
+  // Labels & meta properties (`import.meta`, `new.target`)
+  if (
+    (ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) &&
+    parent.label === node
+  ) {
+    return true;
+  }
+  if (ts.isMetaProperty(parent)) {
+    return true;
+  }
+  // Import/export clauses and specifiers (local `export { foo }` still references `foo`)
+  if (
+    ts.isImportClause(parent) ||
+    ts.isNamespaceImport(parent) ||
+    ts.isImportSpecifier(parent) ||
+    ts.isNamespaceExport(parent)
+  ) {
+    return true;
+  }
+  if (ts.isExportSpecifier(parent)) {
+    const exportDecl = parent.parent.parent;
+    if (exportDecl.moduleSpecifier !== undefined) return true;
+    if (parent.propertyName !== undefined && parent.name === node) return true;
+  }
+  if (ts.isJsxAttribute(parent) && parent.name === node) {
+    return true;
+  }
+  return false;
 }
 
 /**
- * Stack-based JS/TS lexical scanner:
- * - Tracks template literal `${ ... }` interpolations with nested brace depths so code inside `${...}`
- *   is NEVER blanked out.
- * - Properly distinguishes JS/TS regex literals from division `/` (handling quote and slash-star regexes).
- * - Strips only `//` and block comments while keeping line numbers intact.
- * - Extracts static `import`/`export ... from`, dynamic `import(...)` (single, double, backtick),
- *   `require(...)`, and `globalThis["Buffer"|"process"]` directly from the token stream.
+ * TypeScript AST-accurate JS/TS source scanner:
+ * - Parses with `ts.createSourceFile` (eliminating all regex/template/comment/escape edge-case drift).
+ * - Unwraps parenthesized/as/satisfies/non-null/type-assertion wrappers across expressions.
+ * - Extracts static `import`/`export ... from`/`import = require(...)`/`import("...")` type nodes,
+ *   dynamic `import(...)` (string literals, static `+` concatenations, no-substitution templates, any
+ *   template-expression head, and flags non-literal dynamic `import(expr)`), and `require(...)` calls.
+ * - Extracts bare runtime identifier references (excluding dot-access property names, object literal keys,
+ *   parameter/variable declarations, type annotations, and string/comment contents), `globalThis`
+ *   dot/computed/destructured accesses, and `process.getBuiltinModule` server-only Node API usages.
  */
-function scanJsTsSource(src: string): ScannedSource {
-  let noComments = "";
-  let codeOnly = "";
+function scanJsTsSource(filePath: string, src: string): ScannedSource {
+  const sourceFile = ts.createSourceFile(filePath, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const moduleSpecifiers: ScannedModuleSpecifier[] = [];
-  const globalThisComputedAccesses: string[] = [];
+  const nonLiteralDynamicImports: string[] = [];
+  const identifierReferences = new Set<string>();
+  const globalThisAccesses: string[] = [];
+  const serverOnlyProcessApis: string[] = [];
 
-  const n = src.length;
-  let i = 0;
+  const visit = (node: ts.Node, inTypeContext: boolean): void => {
+    const isEnteringType =
+      inTypeContext ||
+      ts.isTypeNode(node) ||
+      ts.isInterfaceDeclaration(node) ||
+      ts.isTypeAliasDeclaration(node) ||
+      ts.isTypeParameterDeclaration(node) ||
+      ts.isTypePredicateNode(node) ||
+      (ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword);
 
-  // Stack of brace depths for active template-literal `${ ... }` interpolations.
-  // Each entry counts nested `{` opened inside that interpolation; closing `}` at depth 0 resumes template text.
-  const templateBraceDepths: number[] = [];
-  // Stack of `(` kinds to distinguish `if (x) /re/` (control -> regex allowed after `)`) from `(a+b) / 2` (division).
-  const parenStack: ("control" | "expr")[] = [];
-
-  let regexAllowed = true;
-  type TokKind = "none" | "ident" | "punct" | "value";
-  const tok = {
-    prevKind: "none" as TokKind,
-    prevText: "",
-    prev2Kind: "none" as TokKind,
-    prev2Text: "",
-    prev3Kind: "none" as TokKind,
-    prev3Text: "",
-  };
-
-  const pushToken = (kind: "ident" | "punct" | "value", text: string): void => {
-    tok.prev3Kind = tok.prev2Kind;
-    tok.prev3Text = tok.prev2Text;
-    tok.prev2Kind = tok.prevKind;
-    tok.prev2Text = tok.prevText;
-    tok.prevKind = kind;
-    tok.prevText = text;
-  };
-
-  const BANNED_COMPUTED_GLOBAL_PROPS = new Set<string>([
-    "Buffer",
-    "process",
-    "require",
-    "__dirname",
-    "__filename",
-    "WebAssembly",
-  ]);
-
-  const readJsEscape = (startIdx: number): { readonly raw: string; readonly decoded: string; readonly nextIdx: number } => {
-    const ch = src[startIdx + 1]!;
-    if (ch === "\n") return { raw: "\\\n", decoded: "", nextIdx: startIdx + 2 };
-    if (ch === "\r" && src[startIdx + 2] === "\n") return { raw: "\\\r\n", decoded: "", nextIdx: startIdx + 3 };
-    if (ch === "x" && startIdx + 3 < n && /^[0-9a-fA-F]{2}$/.test(src.slice(startIdx + 2, startIdx + 4))) {
-      const hex = src.slice(startIdx + 2, startIdx + 4);
-      return { raw: `\\x${hex}`, decoded: String.fromCodePoint(Number.parseInt(hex, 16)), nextIdx: startIdx + 4 };
+    if (isEnteringType) {
+      if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteral(node.argument.literal)
+      ) {
+        moduleSpecifiers.push({ kind: "static", specifier: node.argument.literal.text });
+      }
+      ts.forEachChild(node, (child) => visit(child, true));
+      return;
     }
-    if (ch === "u") {
-      if (src[startIdx + 2] === "{") {
-        const closeBrace = src.indexOf("}", startIdx + 3);
-        if (closeBrace !== -1) {
-          const hex = src.slice(startIdx + 3, closeBrace);
-          if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
-            const cp = Number.parseInt(hex, 16);
-            if (cp <= 0x10ffff) {
-              return { raw: src.slice(startIdx, closeBrace + 1), decoded: String.fromCodePoint(cp), nextIdx: closeBrace + 1 };
+
+    // Static imports: `import ... from "..."` and `import "..."` (including `import type`)
+    if (ts.isImportDeclaration(node)) {
+      if (ts.isStringLiteral(node.moduleSpecifier)) {
+        moduleSpecifiers.push({ kind: "static", specifier: node.moduleSpecifier.text });
+      }
+      return;
+    }
+
+    // Static re-exports: `export ... from "..."` (including `export type`)
+    if (ts.isExportDeclaration(node)) {
+      if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+        moduleSpecifiers.push({ kind: "static", specifier: node.moduleSpecifier.text });
+        return;
+      }
+    }
+
+    // CJS TS import-equals: `import x = require("...")`
+    if (ts.isImportEqualsDeclaration(node)) {
+      if (
+        ts.isExternalModuleReference(node.moduleReference) &&
+        ts.isStringLiteral(node.moduleReference.expression)
+      ) {
+        moduleSpecifiers.push({ kind: "static", specifier: node.moduleReference.expression.text });
+      }
+      return;
+    }
+
+    // Dynamic `import(...)` and `require(...)` calls
+    if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+      const firstArg = node.arguments[0]!;
+      const callee = unwrapExpression(node.expression);
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const staticSpec = tryEvalStaticString(firstArg);
+        const spec = extractCallModuleSpecifier(firstArg);
+        if (spec !== null) {
+          moduleSpecifiers.push({ kind: "dynamic_import", specifier: spec });
+        }
+        if (staticSpec === null) {
+          nonLiteralDynamicImports.push(firstArg.getText(sourceFile));
+        }
+      } else if (
+        (ts.isIdentifier(callee) && callee.text === "require") ||
+        isGlobalThisRequireCallee(callee)
+      ) {
+        const spec = extractCallModuleSpecifier(firstArg);
+        if (spec !== null) {
+          moduleSpecifiers.push({ kind: "require", specifier: spec });
+        }
+      }
+    }
+
+    // `globalThis.foo` / `(globalThis as any).foo` and `process.getBuiltinModule` / `globalThis.process.getBuiltinModule`
+    if (ts.isPropertyAccessExpression(node)) {
+      if (isGlobalThisExpression(node.expression)) {
+        globalThisAccesses.push(node.name.text);
+      }
+      if (node.name.text === "getBuiltinModule" && isProcessExpression(node.expression)) {
+        serverOnlyProcessApis.push("process.getBuiltinModule");
+      }
+    }
+
+    // `globalThis["foo"]` / `globalThis?.["foo"]` / `globalThis["req" + "uire"]` and `process["getBuiltinModule"]`
+    if (ts.isElementAccessExpression(node)) {
+      const key = tryEvalStaticString(node.argumentExpression);
+      if (key !== null) {
+        if (isGlobalThisExpression(node.expression)) {
+          globalThisAccesses.push(key);
+        }
+        if (key === "getBuiltinModule" && isProcessExpression(node.expression)) {
+          serverOnlyProcessApis.push("process.getBuiltinModule");
+        }
+      }
+    }
+
+    // Destructuring from `globalThis` or `process`:
+    // e.g. `const { require: r } = globalThis`, `const { getBuiltinModule } = process`
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer !== undefined
+    ) {
+      if (isGlobalThisExpression(node.initializer)) {
+        for (const el of node.name.elements) {
+          const propName = extractBindingElementPropertyName(el);
+          if (propName !== null) {
+            globalThisAccesses.push(propName);
+            if (propName === "process" && ts.isObjectBindingPattern(el.name)) {
+              for (const nested of el.name.elements) {
+                const nestedProp = extractBindingElementPropertyName(nested);
+                if (nestedProp === "getBuiltinModule") {
+                  serverOnlyProcessApis.push("globalThis.process.getBuiltinModule");
+                }
+              }
             }
           }
         }
-      } else if (startIdx + 5 < n && /^[0-9a-fA-F]{4}$/.test(src.slice(startIdx + 2, startIdx + 6))) {
-        const hex = src.slice(startIdx + 2, startIdx + 6);
-        return { raw: `\\u${hex}`, decoded: String.fromCharCode(Number.parseInt(hex, 16)), nextIdx: startIdx + 6 };
-      }
-    }
-    return { raw: `\\${ch}`, decoded: ch, nextIdx: startIdx + 2 };
-  };
-
-  const recordSpecifierIfApplicable = (strVal: string): void => {
-    if (tok.prevKind === "ident" && (tok.prevText === "from" || tok.prevText === "import")) {
-      moduleSpecifiers.push({ kind: "static", specifier: strVal });
-    } else if (tok.prev2Kind === "ident" && tok.prev2Text === "import" && tok.prevKind === "punct" && tok.prevText === "(") {
-      moduleSpecifiers.push({ kind: "dynamic_import", specifier: strVal });
-    } else if (tok.prev2Kind === "ident" && tok.prev2Text === "require" && tok.prevKind === "punct" && tok.prevText === "(") {
-      moduleSpecifiers.push({ kind: "require", specifier: strVal });
-    } else if (
-      tok.prevKind === "punct" &&
-      tok.prevText === "[" &&
-      ((tok.prev2Kind === "ident" && tok.prev2Text === "globalThis") ||
-        (tok.prev3Kind === "ident" && tok.prev3Text === "globalThis" && tok.prev2Kind === "punct" && tok.prev2Text === "?.")) &&
-      BANNED_COMPUTED_GLOBAL_PROPS.has(strVal)
-    ) {
-      globalThisComputedAccesses.push(strVal);
-    }
-  };
-
-  const scanTemplateChunk = (isStartOfTemplate: boolean): void => {
-    const startPrevTokKind = tok.prevKind;
-    const startPrevTokText = tok.prevText;
-    const startPrev2TokKind = tok.prev2Kind;
-    const startPrev2TokText = tok.prev2Text;
-    let rawChunk = "";
-
-    while (i < n) {
-      const ch = src[i]!;
-      if (ch === "\\" && i + 1 < n) {
-        const esc = readJsEscape(i);
-        noComments += esc.raw;
-        codeOnly += esc.raw.replace(/[^\n]/g, " ");
-        rawChunk += esc.decoded;
-        i = esc.nextIdx;
-        continue;
-      }
-      if (ch === "`") {
-        noComments += "`";
-        codeOnly += "`";
-        i++;
-        if (isStartOfTemplate) {
-          // Simple template literal without `${...}` interpolation
-          recordSpecifierIfApplicable(rawChunk);
-        }
-        pushToken("value", "`");
-        regexAllowed = false;
-        return;
-      }
-      if (ch === "$" && src[i + 1] === "{") {
-        // Template interpolation starts: preserve `${` and all code inside `${ ... }`!
-        if (isStartOfTemplate && rawChunk.startsWith("node:")) {
-          if (startPrev2TokKind === "ident" && startPrev2TokText === "import" && startPrevTokKind === "punct" && startPrevTokText === "(") {
-            moduleSpecifiers.push({ kind: "dynamic_import", specifier: rawChunk });
-          } else if (startPrev2TokKind === "ident" && startPrev2TokText === "require" && startPrevTokKind === "punct" && startPrevTokText === "(") {
-            moduleSpecifiers.push({ kind: "require", specifier: rawChunk });
+      } else if (isProcessExpression(node.initializer)) {
+        for (const el of node.name.elements) {
+          const propName = extractBindingElementPropertyName(el);
+          if (propName === "getBuiltinModule") {
+            serverOnlyProcessApis.push("process.getBuiltinModule");
           }
         }
-        noComments += "${";
-        codeOnly += "${";
-        i += 2;
-        templateBraceDepths.push(0);
-        pushToken("punct", "${");
-        regexAllowed = true;
-        return;
       }
-      noComments += ch;
-      codeOnly += ch === "\n" ? "\n" : " ";
-      rawChunk += ch;
-      i++;
     }
+
+    // Bare runtime identifier references
+    if (ts.isIdentifier(node) && !isIdentifierExcludedFromBareReferences(node)) {
+      identifierReferences.add(node.text);
+    }
+
+    ts.forEachChild(node, (child) => visit(child, false));
   };
 
-  while (i < n) {
-    const c = src[i]!;
-    const next = src[i + 1];
-
-    // Whitespace (preserve verbatim; does not change prevTok or regexAllowed)
-    if (c === " " || c === "\t" || c === "\r" || c === "\n" || c === "\f" || c === "\v") {
-      noComments += c;
-      codeOnly += c;
-      i++;
-      continue;
-    }
-
-    // Line comment `// ...`
-    if (c === "/" && next === "/") {
-      i += 2;
-      while (i < n && src[i] !== "\n") i++;
-      continue;
-    }
-
-    // Block comment `/* ... */`
-    if (c === "/" && next === "*") {
-      i += 2;
-      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) {
-        if (src[i] === "\n") {
-          noComments += "\n";
-          codeOnly += "\n";
-        }
-        i++;
-      }
-      if (i < n) i += 2;
-      continue;
-    }
-
-    // Regex literal vs division `/`
-    if (c === "/" && regexAllowed) {
-      // Scan regex literal `/body/flags`
-      noComments += "/";
-      codeOnly += "/";
-      i++;
-      let inCharClass = false;
-      while (i < n) {
-        const ch = src[i]!;
-        if (ch === "\\" && i + 1 < n) {
-          const esc = src[i + 1]!;
-          noComments += ch + esc;
-          codeOnly += esc === "\n" ? " \n" : "  ";
-          i += 2;
-          continue;
-        }
-        if (ch === "[") {
-          inCharClass = true;
-          noComments += ch;
-          codeOnly += " ";
-          i++;
-          continue;
-        }
-        if (ch === "]") {
-          inCharClass = false;
-          noComments += ch;
-          codeOnly += " ";
-          i++;
-          continue;
-        }
-        if (ch === "/" && !inCharClass) {
-          noComments += "/";
-          codeOnly += "/";
-          i++;
-          // Consume regex flags (e.g. g, i, m, u, v, s, d, y)
-          while (i < n && /[a-zA-Z]/.test(src[i]!)) {
-            noComments += src[i]!;
-            codeOnly += src[i]!;
-            i++;
-          }
-          break;
-        }
-        if (ch === "\n" || ch === "\r") {
-          // Guard against malformed / non-regex line break
-          noComments += ch;
-          codeOnly += ch;
-          i++;
-          break;
-        }
-        noComments += ch;
-        codeOnly += " ";
-        i++;
-      }
-      pushToken("value", "/regex/");
-      regexAllowed = false;
-      continue;
-    }
-
-    // Single or double-quoted string literal
-    if (c === "'" || c === '"') {
-      const quote = c;
-      noComments += quote;
-      codeOnly += quote;
-      i++;
-      let strVal = "";
-      while (i < n) {
-        const ch = src[i]!;
-        if (ch === "\\" && i + 1 < n) {
-          const esc = readJsEscape(i);
-          noComments += esc.raw;
-          codeOnly += esc.raw.replace(/[^\n]/g, " ");
-          strVal += esc.decoded;
-          i = esc.nextIdx;
-          continue;
-        }
-        if (ch === quote) {
-          noComments += quote;
-          codeOnly += quote;
-          i++;
-          break;
-        }
-        noComments += ch;
-        codeOnly += ch === "\n" ? "\n" : " ";
-        strVal += ch;
-        i++;
-      }
-      recordSpecifierIfApplicable(strVal);
-      pushToken("value", quote);
-      regexAllowed = false;
-      continue;
-    }
-
-    // Template literal start `` ` ``
-    if (c === "`") {
-      noComments += "`";
-      codeOnly += "`";
-      i++;
-      scanTemplateChunk(true);
-      continue;
-    }
-
-    // Braces `{` and `}` (tracking template interpolation brace depths!)
-    if (c === "{") {
-      noComments += "{";
-      codeOnly += "{";
-      i++;
-      if (templateBraceDepths.length > 0) {
-        templateBraceDepths[templateBraceDepths.length - 1]! += 1;
-      }
-      pushToken("punct", "{");
-      regexAllowed = true;
-      continue;
-    }
-
-    if (c === "}") {
-      noComments += "}";
-      codeOnly += "}";
-      i++;
-      if (templateBraceDepths.length > 0) {
-        const top = templateBraceDepths[templateBraceDepths.length - 1]!;
-        if (top === 0) {
-          templateBraceDepths.pop();
-          // Immediately resume scanning template literal text after `}`!
-          scanTemplateChunk(false);
-          continue;
-        }
-        templateBraceDepths[templateBraceDepths.length - 1] = top - 1;
-      }
-      pushToken("punct", "}");
-      regexAllowed = true;
-      continue;
-    }
-
-    // Parentheses `(` and `)`
-    if (c === "(") {
-      noComments += "(";
-      codeOnly += "(";
-      i++;
-      parenStack.push(tok.prevKind === "ident" && CONTROL_PAREN_KEYWORDS.has(tok.prevText) ? "control" : "expr");
-      pushToken("punct", "(");
-      regexAllowed = true;
-      continue;
-    }
-
-    if (c === ")") {
-      noComments += ")";
-      codeOnly += ")";
-      i++;
-      const kind = parenStack.pop() ?? "expr";
-      pushToken("punct", ")");
-      regexAllowed = kind === "control";
-      continue;
-    }
-
-    // Brackets `[` and `]`
-    if (c === "[") {
-      noComments += "[";
-      codeOnly += "[";
-      i++;
-      pushToken("punct", "[");
-      regexAllowed = true;
-      continue;
-    }
-
-    if (c === "]") {
-      noComments += "]";
-      codeOnly += "]";
-      i++;
-      pushToken("punct", "]");
-      regexAllowed = false;
-      continue;
-    }
-
-    // Identifiers and keywords
-    if (isIdentStart(c)) {
-      const start = i;
-      i++;
-      while (i < n && isIdentContinue(src[i]!)) i++;
-      const word = src.slice(start, i);
-      const afterDot = tok.prevKind === "punct" && (tok.prevText === "." || tok.prevText === "?.");
-      noComments += word;
-      codeOnly += word;
-      pushToken("ident", word);
-      regexAllowed = !afterDot && REGEX_PRECEDING_KEYWORDS.has(word);
-      continue;
-    }
-
-    // Numbers
-    if (c >= "0" && c <= "9") {
-      const start = i;
-      i++;
-      while (i < n && /[0-9a-zA-Z_.]/.test(src[i]!)) i++;
-      const num = src.slice(start, i);
-      noComments += num;
-      codeOnly += num;
-      pushToken("value", num);
-      regexAllowed = false;
-      continue;
-    }
-
-    // Multi-char operators that affect regexAllowed (`++`, `--`, `=>`, `...`)
-    if ((c === "+" && next === "+") || (c === "-" && next === "-")) {
-      const op = c + next;
-      noComments += op;
-      codeOnly += op;
-      i += 2;
-      pushToken("punct", op);
-      regexAllowed = false;
-      continue;
-    }
-    if (c === "=" && next === ">") {
-      noComments += "=>";
-      codeOnly += "=>";
-      i += 2;
-      pushToken("punct", "=>");
-      regexAllowed = true;
-      continue;
-    }
-
-    if (c === "?" && next === ".") {
-      noComments += "?.";
-      codeOnly += "?.";
-      i += 2;
-      pushToken("punct", "?.");
-      regexAllowed = false;
-      continue;
-    }
-
-    // Other punctuation / operators (including division `/`, `,`, `;`, `:`, `?`, `=`, `+`, `-`, `*`, `&`, `|`, `!`, `<`, `>`, `.`)
-    noComments += c;
-    codeOnly += c;
-    i++;
-    pushToken("punct", c);
-    // Preserve prior `regexAllowed` across `!` so prefix `!/re/` stays true while TS postfix `x! / y` stays false!
-    if (c !== "!") {
-      regexAllowed = c !== ".";
-    }
-  }
-
-  return { noComments, codeOnly, moduleSpecifiers, globalThisComputedAccesses };
+  visit(sourceFile, false);
+  return {
+    moduleSpecifiers,
+    nonLiteralDynamicImports,
+    identifierReferences,
+    globalThisAccesses,
+    serverOnlyProcessApis,
+  };
 }
 
-/** Complete set of Node built-in module specifiers (both bare `"fs"` and `"node:fs"` forms). */
+/** Complete set of Node built-in module specifiers (both bare `"fs"` and `"node:fs"` forms) for phantom-dep exclusion. */
 const NODE_BUILTIN_SPECIFIERS: ReadonlySet<string> = (() => {
   const s = new Set<string>();
   for (const mod of builtinModules) {
@@ -1090,9 +987,66 @@ const NODE_BUILTIN_SPECIFIERS: ReadonlySet<string> = (() => {
   return s;
 })();
 
+/** All Node built-in root names discovered dynamically from `node:module`'s `builtinModules`. */
+const ALL_NODE_BUILTIN_ROOTS: ReadonlySet<string> = (() => {
+  const s = new Set<string>();
+  for (const mod of builtinModules) {
+    const bare = mod.startsWith("node:") ? mod.slice("node:".length) : mod;
+    const slashIdx = bare.indexOf("/");
+    const root = slashIdx === -1 ? bare : bare.slice(0, slashIdx);
+    if (root.length > 0) s.add(root);
+  }
+  return s;
+})();
+
 function isNodeBuiltinSpecifier(specifier: string): boolean {
   return specifier.startsWith("node:") || NODE_BUILTIN_SPECIFIERS.has(specifier);
 }
+
+/**
+ * Fail-closed allowlist of browser-polyfillable Node built-in module roots permitted in browser SDKs
+ * (`@cvs/{core,schemas,client,tx}` and `adapters/*`) under the relaxed WASM / polyfill policy.
+ * Every Node built-in in `module.builtinModules` (and any `node:*` specifier) whose root is NOT in
+ * this allowlist is rejected as server-only (automatically blocking `fs`, `net`, `child_process`,
+ * `repl`, `tty`, `wasi`, `node:sea`, `node:test`, `trace_events`, `domain`, and future Node built-ins).
+ */
+const BROWSER_POLYFILLABLE_NODE_BUILTIN_ROOTS: ReadonlySet<string> = new Set([
+  "assert",
+  "buffer",
+  "crypto",
+  "events",
+  "path",
+  "process",
+  "punycode",
+  "querystring",
+  "stream",
+  "string_decoder",
+  "timers",
+  "url",
+  "util",
+  "zlib",
+]);
+
+function isServerOnlyNodeBuiltinSpecifier(specifier: string): boolean {
+  if (specifier.startsWith("node:")) {
+    const bare = specifier.slice("node:".length);
+    if (bare === "") return true;
+    const slashIdx = bare.indexOf("/");
+    const root = slashIdx === -1 ? bare : bare.slice(0, slashIdx);
+    return !BROWSER_POLYFILLABLE_NODE_BUILTIN_ROOTS.has(root);
+  }
+  if (specifier === "") return false;
+  const slashIdx = specifier.indexOf("/");
+  const root = slashIdx === -1 ? specifier : specifier.slice(0, slashIdx);
+  return ALL_NODE_BUILTIN_ROOTS.has(root) && !BROWSER_POLYFILLABLE_NODE_BUILTIN_ROOTS.has(root);
+}
+
+/** Server-only CJS/Node globals forbidden in browser ESM SDKs (Buffer/process/WebAssembly are permitted). */
+const SERVER_ONLY_NODE_GLOBALS: ReadonlySet<string> = new Set([
+  "require",
+  "__dirname",
+  "__filename",
+]);
 
 /**
  * Extract the npm package name (`@scope/pkg` or `pkg`) from a bare or scoped module specifier.
@@ -1117,14 +1071,13 @@ function extractPackageName(specifier: string): string | null {
 }
 
 const PURE_PACKAGES = ["core", "schemas", "client", "tx"] as const;
+const ADAPTER_PACKAGES = ["liqwid", "sundaeswap-v4"] as const;
 const NODE_PACKAGES = ["indexer", "keeper", "testing", "deploy"] as const;
 const FORBIDDEN_TRANSITIVE_PACKAGES = ["@cvs/indexer", "@cvs/keeper", "@cvs/testing", "@cvs/deploy"] as const;
-const FORBIDDEN_WASM_SPECIFIER_RE =
-  /(?:(?:^|[-/@])wasm(?:$|[-/])|wasm-bindgen|cardano-serialization-lib|cardano-multiplatform-lib|cardano-message-signing|lucid-cardano|@lucid-evolution\/uplc|libsodium|\.wasm(?:\b|$))/i;
 
 interface PurityCheckOptions {
-  readonly checkNodeGlobalsAndImports: boolean;
-  readonly checkWasm: boolean;
+  /** Enforce browser-SDK server-only Node API & Node-service workspace import guardrails. */
+  readonly checkServerOnlyNodeApis: boolean;
   /**
    * When provided, every non-relative, non-Node-builtin module specifier (`@scope/pkg` or `pkg`)
    * must be declared in this package's own `dependencies`, `peerDependencies`, or `optionalDependencies`.
@@ -1132,74 +1085,46 @@ interface PurityCheckOptions {
   readonly declaredDependencies?: ReadonlySet<string>;
 }
 
-/** Run the lexer-accurate purity checks over a single JS/TS source text. */
+/** Run the TypeScript AST-accurate server-only guardrail and phantom-dependency checks over a single JS/TS source text. */
 function checkSourcePurity(rel: string, raw: string, opts: PurityCheckOptions): string[] {
-  const scanned = scanJsTsSource(raw);
+  const scanned = scanJsTsSource(rel, raw);
   const violations: string[] = [];
 
-  if (opts.checkNodeGlobalsAndImports) {
+  if (opts.checkServerOnlyNodeApis) {
     // 1. Module specifiers: static import/export ... from, dynamic import(...), require(...)
     for (const ms of scanned.moduleSpecifiers) {
-      if (isNodeBuiltinSpecifier(ms.specifier)) {
-        violations.push(`${rel}: forbidden Node built-in ${ms.kind} "${ms.specifier}"`);
+      if (isServerOnlyNodeBuiltinSpecifier(ms.specifier)) {
+        violations.push(`${rel}: forbidden server-only Node built-in ${ms.kind} "${ms.specifier}"`);
       }
       for (const forbiddenPkg of FORBIDDEN_TRANSITIVE_PACKAGES) {
         if (ms.specifier === forbiddenPkg || ms.specifier.startsWith(`${forbiddenPkg}/`)) {
-          violations.push(`${rel}: forbidden transitive import of ${ms.specifier}`);
+          violations.push(`${rel}: forbidden Node-service workspace import of ${ms.specifier}`);
         }
       }
     }
 
-    // 2. Banned Node global identifiers (codeOnly preserves `${...}` interpolations & blanks string/template text)
-    if (/\bprocess\b/.test(scanned.codeOnly)) {
-      violations.push(`${rel}: forbidden Node global identifier process`);
-    }
-    if (/\bBuffer\b/.test(scanned.codeOnly)) {
-      violations.push(`${rel}: forbidden Node global identifier Buffer`);
-    }
-    if (/\brequire\b/.test(scanned.codeOnly)) {
-      violations.push(`${rel}: forbidden CommonJS/Node identifier require`);
-    }
-    if (/\b__dirname\b/.test(scanned.codeOnly)) {
-      violations.push(`${rel}: forbidden Node global __dirname`);
-    }
-    if (/\b__filename\b/.test(scanned.codeOnly)) {
-      violations.push(`${rel}: forbidden Node global __filename`);
+    // 2. Non-literal dynamic `import(expr)` calls whose target cannot be statically resolved
+    for (const exprText of scanned.nonLiteralDynamicImports) {
+      violations.push(`${rel}: forbidden non-literal dynamic import(${exprText})`);
     }
 
-    // 3. Computed globalThis["Buffer"|"process"|"require"|"__dirname"|"__filename"] (incl. optional chaining)
-    for (const prop of scanned.globalThisComputedAccesses) {
-      if (prop !== "WebAssembly") {
-        violations.push(`${rel}: forbidden computed globalThis["${prop}"] access`);
+    // 3. Server-only CJS/Node global bare identifier references
+    for (const ident of SERVER_ONLY_NODE_GLOBALS) {
+      if (scanned.identifierReferences.has(ident)) {
+        violations.push(`${rel}: forbidden server-only Node global identifier ${ident}`);
       }
     }
-    if (
-      scanned.globalThisComputedAccesses.filter((p) => p !== "WebAssembly").length === 0 &&
-      /\bglobalThis\s*(?:\?\.\s*)?\[\s*["'`](Buffer|process|require|__dirname|__filename)["'`]\s*\]/.test(
-        scanned.noComments,
-      )
-    ) {
-      violations.push(`${rel}: forbidden computed globalThis[NodeGlobal] access`);
-    }
-  }
 
-  if (opts.checkWasm) {
-    if (/\bWebAssembly\b/.test(scanned.codeOnly)) {
-      violations.push(`${rel}: forbidden WebAssembly reference`);
-    }
-    if (
-      scanned.globalThisComputedAccesses.includes("WebAssembly") ||
-      /\bglobalThis\s*(?:\?\.\s*)?\[\s*["'`]WebAssembly["'`]\s*\]/.test(scanned.noComments)
-    ) {
-      violations.push(`${rel}: forbidden computed globalThis["WebAssembly"] access`);
-    }
-    if (/\.wasm\b/i.test(scanned.noComments)) {
-      violations.push(`${rel}: forbidden .wasm reference`);
-    }
-    for (const ms of scanned.moduleSpecifiers) {
-      if (FORBIDDEN_WASM_SPECIFIER_RE.test(ms.specifier)) {
-        violations.push(`${rel}: forbidden WASM package ${ms.kind} "${ms.specifier}"`);
+    // 4. Server-only globalThis accesses (`globalThis.require`, `globalThis["__dirname"]`, `const { require: r } = globalThis`, etc.)
+    for (const prop of scanned.globalThisAccesses) {
+      if (SERVER_ONLY_NODE_GLOBALS.has(prop)) {
+        violations.push(`${rel}: forbidden globalThis["${prop}"] access`);
       }
+    }
+
+    // 5. Server-only `process` APIs (`process.getBuiltinModule`, `globalThis.process.getBuiltinModule`, `process["getBuiltinModule"]`)
+    for (const api of scanned.serverOnlyProcessApis) {
+      violations.push(`${rel}: forbidden server-only Node API ${api}`);
     }
   }
 
@@ -2935,94 +2860,234 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
       if (!dbClosed) await db.close();
     }
   });
+
+  it("verifies packages/client/src/openapi.generated.ts is fresh with specs/openapi/cvs-api-v1.yaml", async () => {
+    const stripLeadingBanner = (src: string): string =>
+      src
+        .replace(/\r\n/g, "\n")
+        .replace(/^\s*\/\*\*[\s\S]*?\*\/\s*/, "")
+        .trim();
+
+    const generated = astToString(await openapiTS(pathToFileURL(OPENAPI_YAML_PATH)));
+    const committed = readFileSync(OPENAPI_GENERATED_PATH, "utf8");
+
+    assert.equal(
+      stripLeadingBanner(committed),
+      stripLeadingBanner(generated),
+      "packages/client/src/openapi.generated.ts is out of date with specs/openapi/cvs-api-v1.yaml; run: npm --prefix greenfield run gen:openapi",
+    );
+  });
 });
 
 // ----------------------------------------------------------------------------
-// 4. Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals & Zero-WASM)
+// 4. AST-Accurate Browser SDK Server-Only Guardrail & Publishability Gate
 // ----------------------------------------------------------------------------
 
-describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals & Zero-WASM)", () => {
-  it("self-tests the JS/TS scanner against template interpolations, regex edge cases, bare/node: builtins, and globals", () => {
-    const checkAll = (code: string) =>
-      checkSourcePurity("synthetic.ts", code, { checkNodeGlobalsAndImports: true, checkWasm: true });
+describe("Spec-Drift #4: AST-Accurate Browser SDK Server-Only Guardrail & Publishability Gate", () => {
+  it("self-tests the TypeScript AST scanner against template interpolations, regex edge cases, server-only builtins, relaxed WASM/polyfill policy, and AST exclusions", () => {
+    const checkServerOnly = (code: string) =>
+      checkSourcePurity("synthetic.ts", code, { checkServerOnlyNodeApis: true });
 
     // Must CATCH template literal `${...}` interpolations (never blanked!)
-    assert.ok(checkAll("const x = `${process.env.X}`;").length > 0, "must catch `${process.env.X}`");
-    assert.ok(checkAll("const x = `${Buffer.from(y)}`;").length > 0, "must catch `${Buffer.from(x)}`");
-    assert.ok(checkAll("const x = `${WebAssembly.compile(b)}`;").length > 0, "must catch `${WebAssembly.compile(b)}`");
+    assert.ok(checkServerOnly("const x = `${__dirname}`;").length > 0, "must catch `${__dirname}`");
+    assert.ok(checkServerOnly("const x = `${__filename}`;").length > 0, "must catch `${__filename}`");
+    assert.ok(checkServerOnly('const x = `${require("fs")}`;').length > 0, 'must catch `${require("fs")}`');
     assert.ok(
-      checkAll("const x = `outer ${ { a: `${Buffer.from(y)}` }.a }`;").length > 0,
+      checkServerOnly("const x = `outer ${ { a: `${__dirname}` }.a }`;").length > 0,
       "must catch nested braces & nested templates inside `${...}`",
     );
 
     // Must CATCH code following tricky regex literals (`/['"]/`, `/\/*/`) without desynchronizing
-    assert.ok(checkAll("const r = /['\"]/ ; Buffer.from(x);").length > 0, "must catch `/['\"]/ ; Buffer.from(x)`");
-    assert.ok(checkAll("const r = /\\/*/ ; Buffer.from(x);").length > 0, "must catch `/\\/*/ ; Buffer.from(x)`");
-    assert.ok(checkAll("if (ok) /['\"]/ .test(s); process.exit(1);").length > 0, "must handle regex after if (...)");
+    assert.ok(checkServerOnly("const r = /['\"]/ ; const d = __dirname;").length > 0, "must catch `/['\"]/ ; __dirname`");
+    assert.ok(checkServerOnly("const r = /\\/*/ ; const f = __filename;").length > 0, "must catch `/\\/*/ ; __filename`");
+    assert.ok(checkServerOnly('if (ok) /[\'"]/ .test(s); require("fs");').length > 0, "must handle regex after if (...)");
 
-    // Must CATCH bare & node:-prefixed static/dynamic imports and require()
-    assert.ok(checkAll('import fs from "fs";').length > 0, 'must catch `import fs from "fs"`');
-    assert.ok(checkAll('export { randomBytes } from "crypto";').length > 0, 'must catch `export ... from "crypto"`');
-    assert.ok(checkAll("const m = await import(`node:fs`);").length > 0, "must catch `import(`node:fs`)`");
-    assert.ok(checkAll("const m = await import('buffer');").length > 0, "must catch dynamic `import('buffer')`");
-    assert.ok(checkAll('const c = require("crypto");').length > 0, 'must catch `require("crypto")`');
-    assert.ok(checkAll("const c = require(`path`);").length > 0, "must catch `` require(`path`) ``");
+    // Must CATCH bare & node:-prefixed server-only Node built-ins (static, export-from, dynamic, template-head, require)
+    assert.ok(checkServerOnly('import fs from "fs";').length > 0, 'must catch `import fs from "fs"`');
+    assert.ok(checkServerOnly('import { readFile } from "node:fs/promises";').length > 0, 'must catch `node:fs/promises`');
+    assert.ok(checkServerOnly('export { execFile } from "child_process";').length > 0, 'must catch `export ... from "child_process"`');
+    assert.ok(checkServerOnly('import { DatabaseSync } from "node:sqlite";').length > 0, 'must catch `node:sqlite`');
+    assert.ok(checkServerOnly('import net from "net";').length > 0, 'must catch `net`');
+    assert.ok(checkServerOnly('import http from "node:http";').length > 0, 'must catch `node:http`');
+    assert.ok(checkServerOnly('import http2 from "http2";').length > 0, 'must catch `http2`');
+    assert.ok(checkServerOnly('import https from "node:https";').length > 0, 'must catch `node:https`');
+    assert.ok(checkServerOnly('import { Worker } from "worker_threads";').length > 0, 'must catch `worker_threads`');
+    assert.ok(checkServerOnly('import vm from "node:vm";').length > 0, 'must catch `node:vm`');
+    assert.ok(checkServerOnly('import os from "os";').length > 0, 'must catch `os`');
+    assert.ok(checkServerOnly('import dns from "node:dns/promises";').length > 0, 'must catch `node:dns/promises`');
+    assert.ok(checkServerOnly("const m = await import(`node:fs`);").length > 0, "must catch `import(`node:fs`)`");
+    assert.ok(checkServerOnly("const m = await import(`node:fs/${sub}`);").length > 0, "must catch `import(`node:fs/${sub}`)`");
+    assert.ok(checkServerOnly("const m = await import(`node:${mod}`);").length > 0, "must catch `import(`node:${mod}`)`");
+    assert.ok(checkServerOnly("const m = await import('child_process');").length > 0, "must catch dynamic `import('child_process')`");
+    assert.ok(checkServerOnly('const c = require("node:fs");').length > 0, 'must catch `require("node:fs")`');
+    assert.ok(checkServerOnly("const c = require(`os`);").length > 0, "must catch `` require(`os`) ``");
 
-    // Must CATCH bare process, destructured process, __dirname, __filename, and computed globalThis accesses
-    assert.ok(checkAll("const { env } = process;").length > 0, "must catch `const { env } = process`");
-    assert.ok(checkAll("const d = __dirname;").length > 0, "must catch `__dirname`");
-    assert.ok(checkAll("const f = __filename;").length > 0, "must catch `__filename`");
-    assert.ok(checkAll('const B = globalThis["Buffer"];').length > 0, 'must catch `globalThis["Buffer"]`');
-    assert.ok(checkAll("const p = globalThis[`process`];").length > 0, "must catch `` globalThis[`process`] ``");
-    assert.ok(checkAll('const b = globalThis?.["Buffer"];').length > 0, 'must catch globalThis?.["Buffer"]');
-    assert.ok(checkAll('const w = globalThis["WebAssembly"];').length > 0, 'must catch globalThis["WebAssembly"]');
-    assert.ok(checkAll('const w = globalThis?.["WebAssembly"];').length > 0, 'must catch globalThis?.["WebAssembly"]');
-    assert.ok(checkAll('const r = globalThis["require"];').length > 0, 'must catch globalThis["require"]');
-    assert.ok(checkAll('const b = globalThis["\\x42uffer"];').length > 0, 'must catch \\x-escaped globalThis["\\x42uffer"]');
-    assert.ok(checkAll('const p = globalThis["\\u0070rocess"];').length > 0, 'must catch \\u-escaped globalThis["\\u0070rocess"]');
+    // Must CATCH fail-closed Node built-ins beyond a static denylist (`repl`, `tty`, `wasi`, `node:sea`, `node:test`, `trace_events`, `domain`, future `node:*`)
+    assert.ok(checkServerOnly('import "node:repl";').length > 0, 'must catch `import "node:repl"`');
+    assert.ok(checkServerOnly('import "node:test";').length > 0, 'must catch `import "node:test"`');
+    assert.ok(checkServerOnly('import "node:sea";').length > 0, 'must catch `import "node:sea"`');
+    assert.ok(checkServerOnly('import tty from "tty";').length > 0, 'must catch `tty`');
+    assert.ok(checkServerOnly('import wasi from "wasi";').length > 0, 'must catch `wasi`');
+    assert.ok(checkServerOnly('import domain from "domain";').length > 0, 'must catch `domain`');
+    assert.ok(checkServerOnly('import traceEvents from "trace_events";').length > 0, 'must catch `trace_events`');
+    assert.ok(checkServerOnly('import "node:future_builtin";').length > 0, 'must catch future `node:*` built-in');
+
+    // Must CATCH wrapped, concatenated, template-head, and non-literal dynamic `import(...)` evasion vectors
+    assert.ok(checkServerOnly('const m = await import(("node:fs"));').length > 0, 'must catch `await import(("node:fs"))`');
     assert.ok(
-      checkAll("const ratio = x! / y; const b = Buffer.from(z) / 2;").length > 0,
-      "must catch Buffer after TS postfix non-null assertion `x! / y`",
+      checkServerOnly('const m = await import("node:fs" as string);').length > 0,
+      'must catch `await import("node:fs" as string)`',
     );
     assert.ok(
-      checkAll("const ratio = obj.default / y; const b = Buffer.from(z) / 2;").length > 0,
-      "must catch Buffer after member keyword `obj.default / y`",
-    );
-    assert.ok(checkAll('import { x } from "@cvs/indexer";').length > 0, "must catch @cvs/indexer transitive import");
-    assert.ok(checkAll('import { x } from "@cvs/keeper";').length > 0, "must catch @cvs/keeper transitive import");
-    assert.ok(checkAll('import { x } from "@cvs/testing";').length > 0, "must catch @cvs/testing transitive import");
-    assert.ok(checkAll('import { x } from "@cvs/deploy";').length > 0, "must catch @cvs/deploy transitive import");
-    assert.ok(
-      checkAll('import { x } from "cardano-serialization-lib";').length > 0,
-      "must catch cardano-serialization-lib WASM import",
+      checkServerOnly('const m = await import(<string>"node:fs");').length > 0,
+      'must catch `await import(<string>"node:fs")`',
     );
     assert.ok(
-      checkAll('import { x } from "cardano-multiplatform-lib";').length > 0,
-      "must catch cardano-multiplatform-lib WASM import",
+      checkServerOnly('const m = await import("node:fs" satisfies string);').length > 0,
+      'must catch `await import("node:fs" satisfies string)`',
     );
     assert.ok(
-      checkAll('import { x } from "cardano-message-signing";').length > 0,
-      "must catch cardano-message-signing WASM import",
+      checkServerOnly('const m = await import("child_" + "process");').length > 0,
+      'must catch `await import("child_" + "process")`',
     );
-    assert.ok(checkAll('import { x } from "lucid-cardano";').length > 0, "must catch lucid-cardano WASM import");
     assert.ok(
-      checkAll('import { x } from "@lucid-evolution/uplc";').length > 0,
-      "must catch @lucid-evolution/uplc WASM import",
+      checkServerOnly("const m = await import(`fs/${x}`);").length > 0,
+      "must catch `` await import(`fs/${x}`) ``",
     );
-    assert.ok(checkAll('import { x } from "wasm-bindgen";').length > 0, "must catch wasm-bindgen WASM import");
-    assert.ok(checkAll('import { x } from "blake2b-wasm";').length > 0, "must catch blake2b-wasm WASM import");
     assert.ok(
-      checkAll('import sodium from "libsodium-wrappers-sumo";').length > 0,
-      "must catch libsodium-wrappers-sumo WASM import",
+      checkServerOnly("const m = await import(dynamicVar);").length > 0,
+      "must catch non-literal `await import(dynamicVar)`",
+    );
+    assert.ok(
+      checkServerOnly("const m = await import(`${dynamicVar}`);").length > 0,
+      "must catch non-literal `` await import(`${dynamicVar}`) ``",
+    );
+
+    // Must CATCH `globalThis` destructuring, wrapped `globalThis`, and `process.getBuiltinModule(...)` vectors
+    assert.ok(
+      checkServerOnly("const { require: r } = globalThis;").length > 0,
+      "must catch `const { require: r } = globalThis`",
+    );
+    assert.ok(
+      checkServerOnly("const { require } = globalThis;").length > 0,
+      "must catch shorthand `const { require } = globalThis`",
+    );
+    assert.ok(
+      checkServerOnly('const { ["__dirname"]: d } = (globalThis as any);').length > 0,
+      'must catch computed destructuring `const { ["__dirname"]: d } = (globalThis as any)`',
+    );
+    assert.ok(
+      checkServerOnly("const r = (globalThis as any).require;").length > 0,
+      "must catch wrapped `(globalThis as any).require`",
+    );
+    assert.ok(
+      checkServerOnly('const r = (globalThis!)["req" + "uire"];').length > 0,
+      'must catch concatenated `(globalThis!)["req" + "uire"]`',
+    );
+    assert.ok(
+      checkServerOnly('const fs = process.getBuiltinModule("node:fs");').length > 0,
+      'must catch `process.getBuiltinModule("node:fs")`',
+    );
+    assert.ok(
+      checkServerOnly('const fs = globalThis.process.getBuiltinModule("node:fs");').length > 0,
+      'must catch `globalThis.process.getBuiltinModule("node:fs")`',
+    );
+    assert.ok(
+      checkServerOnly('const fs = process["getBuiltinModule"]("node:fs");').length > 0,
+      'must catch `process["getBuiltinModule"]("node:fs")`',
+    );
+    assert.ok(
+      checkServerOnly('const fs = (globalThis as any)["process"]["getBuiltinModule"]("node:fs");').length > 0,
+      'must catch `(globalThis as any)["process"]["getBuiltinModule"]("node:fs")`',
+    );
+    assert.ok(
+      checkServerOnly("const { getBuiltinModule } = process;").length > 0,
+      "must catch destructured `const { getBuiltinModule } = process`",
+    );
+
+    // Must CATCH bare server-only CJS globals, TS postfix `!`, member keyword, and globalThis dot/computed/escaped accesses
+    assert.ok(checkServerOnly("const d = __dirname;").length > 0, "must catch `__dirname`");
+    assert.ok(checkServerOnly("const f = __filename;").length > 0, "must catch `__filename`");
+    assert.ok(checkServerOnly('const r = globalThis["require"];').length > 0, 'must catch globalThis["require"]');
+    assert.ok(checkServerOnly("const r = globalThis.require;").length > 0, "must catch globalThis.require");
+    assert.ok(checkServerOnly("const d = globalThis?.__dirname;").length > 0, "must catch globalThis?.__dirname");
+    assert.ok(checkServerOnly("const d = globalThis[`__dirname`];").length > 0, "must catch `` globalThis[`__dirname`] ``");
+    assert.ok(checkServerOnly('const f = globalThis?.["__filename"];').length > 0, 'must catch globalThis?.["__filename"]');
+    assert.ok(checkServerOnly('const r = globalThis["\\x72equire"];').length > 0, 'must catch \\x-escaped globalThis["\\x72equire"]');
+    assert.ok(checkServerOnly('const d = globalThis["\\u005f_dirname"];').length > 0, 'must catch \\u-escaped globalThis["\\u005f_dirname"]');
+    assert.ok(
+      checkServerOnly("const ratio = x! / y; const d = __dirname;").length > 0,
+      "must catch __dirname after TS postfix non-null assertion `x! / y`",
+    );
+    assert.ok(
+      checkServerOnly("const ratio = obj.default / y; const f = __filename;").length > 0,
+      "must catch __filename after member keyword `obj.default / y`",
+    );
+
+    // Must CATCH Node-service workspace imports in browser SDKs
+    assert.ok(checkServerOnly('import { x } from "@cvs/indexer";').length > 0, "must catch @cvs/indexer import");
+    assert.ok(checkServerOnly('import { x } from "@cvs/keeper";').length > 0, "must catch @cvs/keeper import");
+    assert.ok(checkServerOnly('import { x } from "@cvs/testing";').length > 0, "must catch @cvs/testing import");
+    assert.ok(checkServerOnly('import { x } from "@cvs/deploy";').length > 0, "must catch @cvs/deploy import");
+
+    // Verify AST identifier exclusion rules directly (dot-access properties, object literal keys, params/vars, types)
+    const astScan = scanJsTsSource(
+      "ast-exclusions.ts",
+      `
+        type T = { process: typeof __dirname; require: string };
+        interface I { __filename: number; }
+        function fn(process: number, require: string, __dirname: boolean): T {
+          const obj = { process: 1, require: 2, __dirname: 3, __filename: 4 };
+          const a = obj.process;
+          const b = obj?.require;
+          const c = obj.__dirname;
+          const { __filename: localName } = obj;
+          return { process: String(a + b + c + localName), require: "" };
+        }
+      `,
+    );
+    assert.equal(astScan.identifierReferences.has("process"), false, "dot-access/object-key/param/type `process` must not be a bare ref");
+    assert.equal(astScan.identifierReferences.has("require"), false, "dot-access/object-key/param/type `require` must not be a bare ref");
+    assert.equal(astScan.identifierReferences.has("__dirname"), false, "dot-access/object-key/param/type `__dirname` must not be a bare ref");
+    assert.equal(astScan.identifierReferences.has("__filename"), false, "dot-access/object-key/binding/type `__filename` must not be a bare ref");
+    assert.deepEqual(
+      checkServerOnly(`
+        type T = { __dirname: string; require: () => void };
+        function fn(require: number, __dirname: string) {
+          const obj = { require: 1, __dirname: "x", __filename: "y" };
+          return [obj.require, obj?.__dirname, obj.__filename];
+        }
+      `),
+      [],
+      "AST scanner must not false-positive on property names, object literal keys, parameter declarations, or type annotations",
+    );
+
+    // Relaxed WASM / Polyfill Policy: MUST ALLOW Buffer, process, WebAssembly, .wasm, and browser-polyfillable built-ins
+    assert.deepEqual(
+      checkServerOnly(`
+        import { Buffer } from "node:buffer";
+        import crypto from "node:crypto";
+        import { EventEmitter } from "node:events";
+        import stream from "node:stream";
+        import util from "node:util";
+        import url from "node:url";
+        import path from "node:path";
+        const b = Buffer.from("abcd", "hex");
+        const env = process.env["NODE_ENV"];
+        const mod = WebAssembly.compile(new Uint8Array());
+        const wasmPath = "./uplc.wasm";
+        export const ok = [b, env, mod, wasmPath, crypto, EventEmitter, stream, util, url, path];
+      `),
+      [],
+      "Relaxed WASM/polyfill policy must permit Buffer, process, WebAssembly, .wasm, and browser-polyfillable Node built-ins",
     );
 
     // Must CATCH undeclared phantom hoisted imports (static & dynamic, bare & scoped)
-    const declaredPure = new Set(["zod", "@noble/hashes"]);
+    const declaredDeps = new Set(["zod", "@noble/hashes", "@lucid-evolution/uplc"]);
     const checkWithDeclared = (code: string) =>
       checkSourcePurity("synthetic.ts", code, {
-        checkNodeGlobalsAndImports: true,
-        checkWasm: true,
-        declaredDependencies: declaredPure,
+        checkServerOnlyNodeApis: true,
+        declaredDependencies: declaredDeps,
       });
     assert.ok(
       checkWithDeclared('import { WebSocketServer } from "ws";').length > 0,
@@ -3037,25 +3102,26 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
       'must catch phantom undeclared dynamic import "@blaze-cardano/ogmios"',
     );
 
-    // Must ALLOW declared vetted pure-JS external dependencies (and relative imports) in browser/edge SDKs
+    // Must ALLOW declared external dependencies (including WASM packages when declared) and relative imports
     assert.deepEqual(
       checkWithDeclared(`
         import { z } from "zod";
         import { blake2b } from "@noble/hashes/blake2b";
+        import * as uplc from "@lucid-evolution/uplc";
         import { helper } from "./local.ts";
-        export const ok = [z, blake2b, helper];
+        export const ok = [z, blake2b, uplc, helper];
       `),
       [],
-      "Scanner must permit declared vetted pure-JS external dependencies and relative imports",
+      "Scanner must permit declared dependencies (including WASM libs under relaxed policy) and relative imports",
     );
 
     // Must NOT false-positive on comments, plain string/template text, or normal division
     assert.deepEqual(
-      checkAll(`
-        // Buffer.from(x); process.env.SECRET; import fs from "fs"; WebAssembly.compile(b);
-        /* require("crypto"); globalThis["Buffer"]; __dirname; .wasm */
-        const msg = "Cip113Programmable functions require Buffer or process explanation";
-        const tpl = \`plain text mentioning Buffer and process without interpolation\`;
+      checkServerOnly(`
+        // import fs from "node:fs"; require("child_process"); __dirname; __filename;
+        /* globalThis["require"]; globalThis.__dirname; import("node:sqlite"); */
+        const msg = "Cip113Programmable functions require explanation of __dirname and node:fs";
+        const tpl = \`plain text mentioning require and __dirname without interpolation\`;
         const ratio = a / b / c;
         const arrBuf = new ArrayBuffer(8);
       `),
@@ -3064,19 +3130,21 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
     );
   });
 
-  it("enforces ZERO Node built-in imports, globals, or forbidden transitive imports across packages/{core,schemas,client,tx}/src", () => {
+  it("enforces ZERO server-only Node built-in imports, CJS globals, or Node-service workspace imports across packages/{core,schemas,client,tx}/src", () => {
     const violations: string[] = [];
+    const browserSrcDirs: readonly string[] = PURE_PACKAGES.map((pkg) =>
+      join(PACKAGES_DIR, pkg, "src"),
+    );
 
-    for (const pkg of PURE_PACKAGES) {
-      const srcDir = join(PACKAGES_DIR, pkg, "src");
+    for (const srcDir of browserSrcDirs) {
       const files = walkSourceFiles(srcDir);
-      assert.ok(files.length > 0, `Expected source files in packages/${pkg}/src`);
+      assert.ok(files.length > 0, `Expected source files in ${relative(GREENFIELD_ROOT, srcDir)}`);
 
       for (const file of files) {
         const raw = readFileSync(file, "utf8");
         const rel = relative(GREENFIELD_ROOT, file);
         violations.push(
-          ...checkSourcePurity(rel, raw, { checkNodeGlobalsAndImports: true, checkWasm: false }),
+          ...checkSourcePurity(rel, raw, { checkServerOnlyNodeApis: true }),
         );
       }
     }
@@ -3084,44 +3152,11 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
     assert.deepEqual(
       violations,
       [],
-      `Runtime Purity Gate (Zero-Node-Globals) failed:\n  - ${violations.join("\n  - ")}`,
+      `Browser SDK Server-Only Node API Guardrail failed:\n  - ${violations.join("\n  - ")}`,
     );
   });
 
-  it("enforces ZERO WASM references (WebAssembly, .wasm, wasm-bindgen, CSL, lucid-cardano) across ALL packages/*/src/**/*.{ts,mts,js,mjs,cjs}", () => {
-    const violations: string[] = [];
-    const pkgDirs = readdirSync(PACKAGES_DIR).filter((entry) =>
-      statSync(join(PACKAGES_DIR, entry)).isDirectory(),
-    );
-    const expectedPackages: readonly string[] = [...PURE_PACKAGES, ...NODE_PACKAGES];
-    assert.deepEqual(
-      [...pkgDirs].sort(),
-      [...expectedPackages].sort(),
-      "Workspace package classification mismatch: every directory under greenfield/packages must be explicitly classified in PURE_PACKAGES or NODE_PACKAGES",
-    );
-
-    let scannedFiles = 0;
-    for (const pkg of pkgDirs.sort()) {
-      const files = walkSourceFiles(join(PACKAGES_DIR, pkg, "src"));
-      for (const file of files) {
-        scannedFiles++;
-        const raw = readFileSync(file, "utf8");
-        const rel = relative(GREENFIELD_ROOT, file);
-        violations.push(
-          ...checkSourcePurity(rel, raw, { checkNodeGlobalsAndImports: false, checkWasm: true }),
-        );
-      }
-    }
-
-    assert.ok(scannedFiles > 0, "Expected at least one source file scanned across packages/*/src");
-    assert.deepEqual(
-      violations,
-      [],
-      `Runtime Purity Gate (Zero-WASM) failed:\n  - ${violations.join("\n  - ")}`,
-    );
-  });
-
-  it("audits every workspace package.json for dependency policy and forbids undeclared phantom hoisted imports in src/**/*.ts", () => {
+  it("audits every workspace package.json (packages/* and adapters/*) for dependency policy and forbids undeclared phantom hoisted imports in src/**/*.ts", () => {
     const violations: string[] = [];
     const pkgDirs = readdirSync(PACKAGES_DIR).filter((entry) =>
       statSync(join(PACKAGES_DIR, entry)).isDirectory(),
@@ -3133,6 +3168,15 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
       "Workspace package classification mismatch: every directory under greenfield/packages must be explicitly classified in PURE_PACKAGES or NODE_PACKAGES",
     );
 
+    const adapterDirs = readdirSync(ADAPTERS_DIR).filter((entry) =>
+      statSync(join(ADAPTERS_DIR, entry)).isDirectory(),
+    );
+    assert.deepEqual(
+      [...adapterDirs].sort(),
+      [...ADAPTER_PACKAGES].sort(),
+      "Workspace adapter classification mismatch: every directory under greenfield/adapters must be explicitly classified in ADAPTER_PACKAGES",
+    );
+
     const declaredByPkg = new Map<string, Set<string>>();
 
     for (const pkg of PURE_PACKAGES) {
@@ -3141,7 +3185,7 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
       const ownName = String(pkgJson["name"]);
       assert.equal(ownName, `@cvs/${pkg}`);
       const declared = new Set<string>();
-      declaredByPkg.set(pkg, declared);
+      declaredByPkg.set(`packages/${pkg}`, declared);
 
       for (const depField of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
         const deps = pkgJson[depField] as Record<string, string> | undefined;
@@ -3150,8 +3194,8 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
           declared.add(depName);
           if (depName === ownName) {
             violations.push(`${ownName} (${depField}): self-dependency ${depName}`);
-          } else if (isNodeBuiltinSpecifier(depName)) {
-            violations.push(`${ownName} (${depField}): forbidden Node built-in dependency "${depName}"`);
+          } else if (isServerOnlyNodeBuiltinSpecifier(depName)) {
+            violations.push(`${ownName} (${depField}): forbidden server-only Node built-in dependency "${depName}"`);
           } else if (
             FORBIDDEN_TRANSITIVE_PACKAGES.some(
               (forbidden) => depName === forbidden || depName.startsWith(`${forbidden}/`),
@@ -3160,23 +3204,18 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
             violations.push(
               `${ownName} (${depField}): forbidden Node-only workspace dependency "${depName}"`,
             );
-          } else if (FORBIDDEN_WASM_SPECIFIER_RE.test(depName)) {
-            violations.push(`${ownName} (${depField}): forbidden WASM dependency "${depName}"`);
           }
         }
       }
     }
 
-    // Verify Node-only packages (@cvs/indexer, @cvs/testing, @cvs/deploy) are recognized workspace packages
-    // with no self-dependencies or forbidden WASM bindings (standard OSS npm deps are freely allowed).
-    for (const pkg of NODE_PACKAGES) {
-      const pkgJsonPath = join(PACKAGES_DIR, pkg, "package.json");
-      assert.ok(existsSync(pkgJsonPath), `Missing package.json for Node workspace package @cvs/${pkg}`);
+    for (const adapter of ADAPTER_PACKAGES) {
+      const pkgJsonPath = join(ADAPTERS_DIR, adapter, "package.json");
       const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as Record<string, unknown>;
       const ownName = String(pkgJson["name"]);
-      assert.equal(ownName, `@cvs/${pkg}`);
+      assert.equal(ownName, `@cvs/adapter-${adapter}`);
       const declared = new Set<string>();
-      declaredByPkg.set(pkg, declared);
+      declaredByPkg.set(`adapters/${adapter}`, declared);
 
       for (const depField of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
         const deps = pkgJson[depField] as Record<string, string> | undefined;
@@ -3185,25 +3224,59 @@ describe("Spec-Drift #4: Lexer-Accurate Runtime Purity Gate (Zero-Node-Globals &
           declared.add(depName);
           if (depName === ownName) {
             violations.push(`${ownName} (${depField}): self-dependency ${depName}`);
-          } else if (FORBIDDEN_WASM_SPECIFIER_RE.test(depName)) {
-            violations.push(`${ownName} (${depField}): forbidden WASM dependency "${depName}"`);
+          } else if (isServerOnlyNodeBuiltinSpecifier(depName)) {
+            violations.push(`${ownName} (${depField}): forbidden server-only Node built-in dependency "${depName}"`);
+          } else if (
+            FORBIDDEN_TRANSITIVE_PACKAGES.some(
+              (forbidden) => depName === forbidden || depName.startsWith(`${forbidden}/`),
+            )
+          ) {
+            violations.push(
+              `${ownName} (${depField}): forbidden Node-only workspace dependency "${depName}"`,
+            );
           }
         }
       }
     }
 
-    // Enforce zero phantom hoisted imports across EVERY workspace package (PURE_PACKAGES + NODE_PACKAGES)
-    for (const pkg of allPackages) {
-      const declared = declaredByPkg.get(pkg)!;
-      const srcFiles = walkSourceFiles(join(PACKAGES_DIR, pkg, "src"));
-      assert.ok(srcFiles.length > 0, `Expected source files in packages/${pkg}/src`);
+    // Verify Node-only packages (@cvs/indexer, @cvs/keeper, @cvs/testing, @cvs/deploy) are recognized workspace packages
+    // with no self-dependencies (standard OSS npm deps are freely allowed).
+    for (const pkg of NODE_PACKAGES) {
+      const pkgJsonPath = join(PACKAGES_DIR, pkg, "package.json");
+      assert.ok(existsSync(pkgJsonPath), `Missing package.json for Node workspace package @cvs/${pkg}`);
+      const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as Record<string, unknown>;
+      const ownName = String(pkgJson["name"]);
+      assert.equal(ownName, `@cvs/${pkg}`);
+      const declared = new Set<string>();
+      declaredByPkg.set(`packages/${pkg}`, declared);
+
+      for (const depField of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
+        const deps = pkgJson[depField] as Record<string, string> | undefined;
+        if (!deps) continue;
+        for (const depName of Object.keys(deps)) {
+          declared.add(depName);
+          if (depName === ownName) {
+            violations.push(`${ownName} (${depField}): self-dependency ${depName}`);
+          }
+        }
+      }
+    }
+
+    // Enforce zero phantom hoisted imports across EVERY workspace package (PURE_PACKAGES + NODE_PACKAGES + ADAPTER_PACKAGES)
+    const allWorkspaceDirs: readonly string[] = [
+      ...allPackages.map((pkg) => `packages/${pkg}`),
+      ...ADAPTER_PACKAGES.map((adapter) => `adapters/${adapter}`),
+    ];
+    for (const relPkgDir of allWorkspaceDirs) {
+      const declared = declaredByPkg.get(relPkgDir)!;
+      const srcFiles = walkSourceFiles(join(GREENFIELD_ROOT, relPkgDir, "src"));
+      assert.ok(srcFiles.length > 0, `Expected source files in ${relPkgDir}/src`);
       for (const file of srcFiles) {
         const raw = readFileSync(file, "utf8");
         const rel = relative(GREENFIELD_ROOT, file);
         violations.push(
           ...checkSourcePurity(rel, raw, {
-            checkNodeGlobalsAndImports: false,
-            checkWasm: false,
+            checkServerOnlyNodeApis: false,
             declaredDependencies: declared,
           }),
         );

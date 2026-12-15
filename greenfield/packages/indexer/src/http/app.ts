@@ -3,6 +3,8 @@
 // and consistent `content-type` + `cache-control: no-store` headers on every JSON response.
 
 import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
+import { routePath } from "hono/route";
 import { redactUrlCredentialsInText, type Logger } from "../ops/logger.ts";
 import { normalizeMetricsMethod, type IndexerMetrics } from "../ops/metrics.ts";
 import { CvsReadEngine, ReadEngineHttpError } from "../read-engine.ts";
@@ -13,9 +15,15 @@ import { registerVaultRoutes, type VaultRouteHelpers } from "./routes/vaults.ts"
 
 export const MAX_BODY_BYTES = 1_048_576; // 1 MiB safety cap
 
-const CORS_ALLOW_METHODS = "GET, POST, OPTIONS";
-const CORS_ALLOW_HEADERS =
-  "content-type, accept, authorization, x-cvs-timestamp, x-cvs-signature, x-cvs-key-id";
+const CORS_ALLOW_METHODS = ["GET", "POST", "OPTIONS"];
+const CORS_ALLOW_HEADERS = [
+  "content-type",
+  "accept",
+  "authorization",
+  "x-cvs-timestamp",
+  "x-cvs-signature",
+  "x-cvs-key-id",
+];
 
 export interface IndexerAppOptions {
   /** Optional CORS `Access-Control-Allow-Origin` header value. */
@@ -193,12 +201,12 @@ export function createIndexerApp(
         }
         const method = c.req.method.toUpperCase();
         const status = c.res.status;
-        metrics?.recordHttpRequest(
-          normalizeMetricsMethod(method),
-          pathname,
-          status,
-          durationSec,
-        );
+        const matchedRoute = routePath(c, -1);
+        const route =
+          matchedRoute === "" || matchedRoute === "*" || matchedRoute === "/*"
+            ? "/unmatched"
+            : matchedRoute;
+        metrics?.recordHttpRequest(normalizeMetricsMethod(method), route, status, durationSec);
         logger?.info(
           {
             req: { method, path: pathname },
@@ -211,24 +219,25 @@ export function createIndexerApp(
     });
   }
 
-  // CORS preflight runs BEFORE 405 method guards on all paths when corsOrigin is configured.
-  app.use("*", async (c: Context, next) => {
-    if (corsOrigin !== undefined && c.req.method.toUpperCase() === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "access-control-allow-origin": corsOrigin,
-          "access-control-allow-methods": CORS_ALLOW_METHODS,
-          "access-control-allow-headers": CORS_ALLOW_HEADERS,
-        },
-      });
-    }
-    await next();
-  });
+  // Hono built-in CORS middleware runs BEFORE 405 method guards when corsOrigin is configured.
+  if (corsOrigin !== undefined) {
+    app.use(
+      "*",
+      cors({
+        origin: corsOrigin === "*" ? "*" : () => corsOrigin,
+        allowMethods: CORS_ALLOW_METHODS,
+        allowHeaders: CORS_ALLOW_HEADERS,
+      }),
+    );
+  }
 
   const baseHelpers: HttpResponseHelpers = {
-    json: (_c: Context, status: number, body: unknown, extraHeaders?: Readonly<Record<string, string>>) =>
-      makeJsonWebResponse(status, body, corsOrigin, extraHeaders),
+    json: (
+      _c: Context,
+      status: number,
+      body: unknown,
+      extraHeaders?: Readonly<Record<string, string>>,
+    ) => makeJsonWebResponse(status, body, undefined, extraHeaders),
     methodNotAllowed: (allowed: readonly string[]) => (_c: Context) =>
       makeJsonWebResponse(
         405,
@@ -237,7 +246,7 @@ export function createIndexerApp(
           message: `Method not allowed; expected ${allowed.join(", ")}`,
           allowed,
         },
-        corsOrigin,
+        undefined,
         { allow: allowed.join(", ") },
       ),
   };
@@ -261,14 +270,13 @@ export function createIndexerApp(
     app.get("/metrics", async () => {
       await metrics.refreshNavStaleness(engine.ingestor.db).catch(() => undefined);
       const body = await metrics.renderMetrics();
-      const headers: Record<string, string> = {
-        "content-type": metrics.contentType,
-        "cache-control": "no-store",
-      };
-      if (corsOrigin !== undefined) {
-        headers["access-control-allow-origin"] = corsOrigin;
-      }
-      return new Response(body, { status: 200, headers });
+      return new Response(body, {
+        status: 200,
+        headers: {
+          "content-type": metrics.contentType,
+          "cache-control": "no-store",
+        },
+      });
     });
     app.all("/metrics", baseHelpers.methodNotAllowed(["GET"]));
   }
@@ -280,15 +288,11 @@ export function createIndexerApp(
     } catch {
       pathname = c.req.path;
     }
-    return makeJsonWebResponse(
-      404,
-      {
-        error: "NOT_FOUND",
-        message: `Route not found: ${pathname}`,
-        details: { path: pathname },
-      },
-      corsOrigin,
-    );
+    return makeJsonWebResponse(404, {
+      error: "NOT_FOUND",
+      message: `Route not found: ${pathname}`,
+      details: { path: pathname },
+    });
   });
 
   app.onError((err: Error, c: Context) => {
@@ -296,7 +300,7 @@ export function createIndexerApp(
       return makeJsonWebResponse(
         err.status,
         { error: err.code, message: err.message },
-        corsOrigin,
+        undefined,
         err.status === 413 ? { connection: "close" } : undefined,
       );
     }
@@ -310,11 +314,7 @@ export function createIndexerApp(
       },
       "unhandled http error",
     );
-    return makeJsonWebResponse(
-      500,
-      { error: "INTERNAL_ERROR", message: "Internal server error" },
-      corsOrigin,
-    );
+    return makeJsonWebResponse(500, { error: "INTERNAL_ERROR", message: "Internal server error" });
   });
 
   async function fetch(request: Request): Promise<Response> {
@@ -367,6 +367,7 @@ export function createIndexerApp(
       const init: RequestInit & { duplex?: "half" } = {
         method,
         headers: request.headers,
+        signal: request.signal,
         ...(hasBody ? { body: request.body, duplex: "half" } : {}),
       };
       effectiveRequest = new Request(normalizedUrl, init);

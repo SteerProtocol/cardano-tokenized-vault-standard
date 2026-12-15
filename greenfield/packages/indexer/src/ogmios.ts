@@ -1,7 +1,18 @@
-// Lightweight pure-TypeScript Ogmios v6 JSON-RPC ChainSync Adapter (CVS-ECOSYSTEM §6.1)
-// Zero heavy dependencies — translates Ogmios `findIntersection` / `nextBlock` (`rollForward` /
-// `rollBackward`) messages directly into `CvsBlockIngestor.applyBlock` / `rollbackToSlot`.
+// Ogmios v6 ChainSync Adapter backed by `@cardano-ogmios/client` & `@cardano-ogmios/schema` (CVS-ECOSYSTEM §6.1)
+// Translates Ogmios `findIntersection` / `nextBlock` (`rollForward` / `rollBackward`) messages
+// directly into `CvsBlockIngestor.applyBlock` / `rollbackToSlot`.
 
+import {
+  createChainSynchronizationClient,
+  createConnectionObject,
+  createInteractionContext,
+  safeJSON,
+  type ChainSynchronization,
+  type Connection,
+  type ConnectionConfig,
+  type InteractionContext,
+  type Schema,
+} from "@cardano-ogmios/client";
 import {
   blake2b224Hex,
   compareBytes,
@@ -11,7 +22,6 @@ import {
   type HexString,
 } from "@cvs/core";
 import { compareLedgerRewardAccount, type DecodedRewardAccount } from "@cvs/tx";
-import { decodeRewardAccountBech32 } from "./schema.ts";
 import type {
   ChainBlock,
   ChainOutput,
@@ -20,69 +30,44 @@ import type {
   ChainTx,
   CvsBlockIngestor,
 } from "./ingestor.ts";
+import { decodeRewardAccountBech32 } from "./schema.ts";
 
 // ----------------------------------------------------------------------------
-// Precision-Preserving JSON Parser (64-bit integers > Number.MAX_SAFE_INTEGER)
+// Precision-Preserving JSON Parser (delegated to `@cardano-ogmios/client` `safeJSON`)
 // ----------------------------------------------------------------------------
-
-const SAFE_JSON_PARSE = JSON.parse as (
-  text: string,
-  reviver?: (
-    key: string,
-    value: unknown,
-    context?: { readonly source?: string },
-  ) => unknown,
-) => unknown;
-
-const INTEGER_LITERAL_RE = /^-?\d+$/;
 
 /**
- * Parse an Ogmios JSON-RPC payload while preserving integers outside IEEE-754 safe integer
- * range (`> 2^53 - 1` or `< -(2^53 - 1)`) as lossless `BigInt` values via ES2024 source text.
+ * Parse an Ogmios JSON-RPC payload while preserving 64-bit+ integer quantities
+ * via `@cardano-ogmios/client`'s `safeJSON` (`@cardanosolutions/json-bigint` native BigInt).
  */
 export function parseOgmiosJson<T = unknown>(text: string): T {
-  return SAFE_JSON_PARSE(text, (_k, value, context) => {
-    if (
-      typeof value === "number" &&
-      !Number.isSafeInteger(value) &&
-      context?.source !== undefined &&
-      INTEGER_LITERAL_RE.test(context.source)
-    ) {
-      return BigInt(context.source);
-    }
-    return value;
-  }) as T;
+  return safeJSON.parse(text) as T;
 }
 
 // ----------------------------------------------------------------------------
-// Ogmios v6 JSON-RPC Wire Types
+// Ogmios v6 Wire Types (anchored to `@cardano-ogmios/schema`)
 // ----------------------------------------------------------------------------
 
-export type OgmiosPoint =
-  | "origin"
-  | { readonly slot: number; readonly id: Hash32 };
+export type OgmiosPoint = Schema.PointOrOrigin;
 
-export interface OgmiosTip {
-  readonly slot: number;
-  readonly id: Hash32;
-  readonly height: number;
-}
+export type OgmiosTip = Schema.Tip;
+
+export type OgmiosTxInput = Schema.TransactionOutputReference;
+
+export type OgmiosFindIntersectionResult = Schema.IntersectionFound["result"];
+
+export type OgmiosQuantity = number | string | bigint;
 
 export interface OgmiosValue {
-  readonly ada?: { readonly lovelace: number | string | bigint };
+  readonly ada?: { readonly lovelace: OgmiosQuantity };
   readonly [policyId: string]:
-    | { readonly lovelace: number | string | bigint }
-    | Readonly<Record<string, number | string | bigint>>
+    | { readonly lovelace: OgmiosQuantity }
+    | Readonly<Record<string, OgmiosQuantity>>
     | undefined;
 }
 
-export interface OgmiosTxInput {
-  readonly transaction: { readonly id: Hash32 };
-  readonly index: number;
-}
-
 export interface OgmiosTxOutput {
-  readonly address: string;
+  readonly address: Schema.Address;
   readonly value: OgmiosValue;
   readonly datum?: HexString;
   readonly datumHash?: Hash32;
@@ -94,27 +79,24 @@ export interface OgmiosTxOutput {
 }
 
 export interface OgmiosRedeemer {
-  readonly validator: {
-    readonly purpose: "spend" | "mint" | "withdraw" | "publish" | "vote" | "propose";
-    readonly index: number;
-  };
+  readonly validator: Schema.Redeemer["validator"];
   readonly redeemer: HexString;
 }
 
 export interface OgmiosTransaction {
   readonly id: Hash32;
-  readonly spends?: "inputs" | "collaterals";
+  readonly spends?: Schema.Transaction["spends"];
   readonly inputs?: readonly OgmiosTxInput[];
   readonly collaterals?: readonly OgmiosTxInput[];
   readonly outputs?: readonly OgmiosTxOutput[];
   readonly collateralReturn?: OgmiosTxOutput;
-  readonly mint?: Readonly<Record<string, Readonly<Record<string, number | string | bigint>>>>;
+  readonly mint?: Readonly<Record<string, Readonly<Record<string, OgmiosQuantity>>>>;
   readonly withdrawals?: Readonly<
-    Record<string, { readonly ada: { readonly lovelace: number | string | bigint } }>
+    Record<string, { readonly ada: { readonly lovelace: OgmiosQuantity } }>
   >;
   readonly redeemers?: readonly OgmiosRedeemer[];
   readonly metadata?: {
-    readonly labels?: Readonly<Record<string, { readonly json?: Readonly<Record<string, unknown>> }>>;
+    readonly labels?: Readonly<Record<string, { readonly json?: unknown }>>;
   };
   readonly cbor?: HexString;
 }
@@ -131,19 +113,14 @@ export interface OgmiosBlock {
 export type OgmiosNextBlockResult =
   | {
       readonly direction: "forward";
-      readonly tip: OgmiosTip | "origin";
+      readonly tip: Schema.TipOrOrigin;
       readonly block: OgmiosBlock;
     }
   | {
       readonly direction: "backward";
-      readonly tip: OgmiosTip | "origin";
+      readonly tip: Schema.TipOrOrigin;
       readonly point: OgmiosPoint;
     };
-
-export interface OgmiosFindIntersectionResult {
-  readonly intersection: OgmiosPoint;
-  readonly tip: OgmiosTip | "origin";
-}
 
 export interface OgmiosJsonRpcRequest {
   readonly jsonrpc: "2.0";
@@ -191,7 +168,7 @@ function translateOgmiosValue(val: OgmiosValue): {
 }
 
 function translateOgmiosMint(
-  mint: Readonly<Record<string, Readonly<Record<string, number | string | bigint>>>> | undefined,
+  mint: Readonly<Record<string, Readonly<Record<string, OgmiosQuantity>>>> | undefined,
 ): Record<string, bigint> | undefined {
   if (!mint) return undefined;
   const out: Record<string, bigint> = {};
@@ -254,7 +231,9 @@ function translateOgmiosOutput(o: OgmiosTxOutput, outputIndex?: number): ChainOu
 
 export function translateOgmiosBlock(block: OgmiosBlock): ChainBlock {
   if (block.slot === undefined) {
-    throw new Error(`Cannot translate Ogmios block ${block.id} without a slot (type=${block.type ?? "unknown"})`);
+    throw new Error(
+      `Cannot translate Ogmios block ${block.id} without a slot (type=${block.type ?? "unknown"})`,
+    );
   }
 
   const transactions: ChainTx[] = (block.transactions ?? []).map((tx) => {
@@ -325,7 +304,11 @@ export function translateOgmiosBlock(block: OgmiosBlock): ChainBlock {
       }
       return [];
     });
-    const cip25 = tx.metadata?.labels?.["721"]?.json ?? null;
+    const raw721 = tx.metadata?.labels?.["721"]?.json;
+    const cip25 =
+      raw721 !== null && typeof raw721 === "object" && !Array.isArray(raw721)
+        ? (raw721 as Readonly<Record<string, unknown>>)
+        : null;
     return {
       txId: tx.id.toLowerCase(),
       inputs,
@@ -346,13 +329,60 @@ export function translateOgmiosBlock(block: OgmiosBlock): ChainBlock {
 }
 
 // ----------------------------------------------------------------------------
-// OgmiosChainSyncAdapter (Transport-Agnostic + Optional Native WebSocket Runner)
+// OgmiosChainSyncAdapter (Transport-Agnostic + `@cardano-ogmios/client` Runner)
 // ----------------------------------------------------------------------------
+
+function buildOgmiosConnection(urlStr: string): Connection {
+  const parsed = new URL(urlStr);
+  const tls = parsed.protocol === "wss:" || parsed.protocol === "https:";
+  const port = parsed.port.length > 0 ? Number(parsed.port) : tls ? 443 : 80;
+  const host = parsed.hostname;
+  const fullPath = `${parsed.pathname}${parsed.search}`;
+  const hasCustomPath = fullPath.length > 0 && fullPath !== "/";
+  const pathSuffix = hasCustomPath ? fullPath : "";
+  const hasAuth = parsed.username.length > 0 || parsed.password.length > 0;
+  const authPrefix = hasAuth
+    ? `${parsed.username}${parsed.password.length > 0 ? `:${parsed.password}` : ""}@`
+    : "";
+  const isIpv6 = host.includes(":");
+
+  const cfg: ConnectionConfig =
+    hasCustomPath || hasAuth || isIpv6
+      ? {
+          address: {
+            http: `${tls ? "https" : "http"}://${authPrefix}${parsed.host}${pathSuffix}`,
+            webSocket: `${tls ? "wss" : "ws"}://${authPrefix}${parsed.host}${pathSuffix}`,
+          },
+        }
+      : { host, port, tls };
+
+  return createConnectionObject(cfg);
+}
+
+function closeClientSocket(
+  client: ChainSynchronization.ChainSynchronizationClient | null,
+  context: InteractionContext | null,
+): void {
+  const socket = client?.context.socket ?? context?.socket ?? null;
+  if (!socket) return;
+  try {
+    if (socket.readyState === socket.OPEN) {
+      socket.close(1000, "adapter-stop");
+    } else if (typeof (socket as { terminate?: () => void }).terminate === "function") {
+      (socket as { terminate: () => void }).terminate();
+    } else if (socket.readyState === socket.CONNECTING) {
+      socket.close();
+    }
+  } catch {
+    // ignore close race
+  }
+}
 
 export interface OgmiosAdapterOptions {
   readonly url?: string;
   readonly fallbackPoints?: readonly OgmiosPoint[];
   readonly pruneIntervalBlocks?: number;
+  readonly inFlight?: number;
 }
 
 export class OgmiosChainSyncAdapter {
@@ -360,17 +390,30 @@ export class OgmiosChainSyncAdapter {
   private readonly url: string;
   private readonly fallbackPoints: readonly OgmiosPoint[];
   private readonly pruneIntervalBlocks: number;
+  private readonly inFlight: number;
   private reqCounter = 0;
   private blocksSincePrune = 0;
-  private ws: WebSocket | null = null;
+  private context: InteractionContext | null = null;
+  private client: ChainSynchronization.ChainSynchronizationClient | null = null;
   private stopped = false;
-  private messageQueue: Promise<void> = Promise.resolve();
+  private generation = 0;
 
   constructor(ingestor: CvsBlockIngestor, opts: OgmiosAdapterOptions = {}) {
     this.ingestor = ingestor;
     this.url = opts.url ?? "ws://127.0.0.1:1337";
     this.fallbackPoints = opts.fallbackPoints ?? ["origin"];
     this.pruneIntervalBlocks = opts.pruneIntervalBlocks ?? 100;
+    this.inFlight = Math.max(1, opts.inFlight ?? 1);
+  }
+
+  private async buildIntersectionPoints(): Promise<OgmiosPoint[]> {
+    const locators = await this.ingestor.db.getExponentialIntersectionLocators(
+      this.ingestor.rollbackWindowDepth,
+    );
+    return [
+      ...locators.map((l) => ({ slot: l.slot, id: l.blockHash })),
+      ...this.fallbackPoints,
+    ];
   }
 
   /**
@@ -378,13 +421,7 @@ export class OgmiosChainSyncAdapter {
    * (`1, 2, 4, 8, ..., 2048, k=2160`) from `block_cursors`, falling back to `fallbackPoints`.
    */
   async buildFindIntersectionRequest(id?: string | number): Promise<OgmiosJsonRpcRequest> {
-    const locators = await this.ingestor.db.getExponentialIntersectionLocators(
-      this.ingestor.rollbackWindowDepth,
-    );
-    const points: OgmiosPoint[] = [
-      ...locators.map((l) => ({ slot: l.slot, id: l.blockHash })),
-      ...this.fallbackPoints,
-    ];
+    const points = await this.buildIntersectionPoints();
     return {
       jsonrpc: "2.0",
       method: "findIntersection",
@@ -454,74 +491,175 @@ export class OgmiosChainSyncAdapter {
   }
 
   /**
-   * Start streaming ChainSync over native Node WebSocket (`globalThis.WebSocket`).
-   * Serializes incoming messages via an internal async queue so blocks/rollbacks never interleave.
+   * Start streaming ChainSync via `@cardano-ogmios/client` (`createInteractionContext` +
+   * `createChainSynchronizationClient` with `sequential: true` so blocks/rollbacks never interleave).
    */
   start(onOutcome?: (outcome: OgmiosSyncStepOutcome) => void, onError?: (err: unknown) => void): void {
+    this.stop();
     this.stopped = false;
-    this.messageQueue = Promise.resolve();
-    const ws = new WebSocket(this.url);
-    this.ws = ws;
+    const gen = ++this.generation;
+    void this.connectAndStream(gen, onOutcome, onError);
+  }
 
-    ws.addEventListener("open", () => {
-      this.messageQueue = this.messageQueue.then(async () => {
-        if (this.stopped || ws.readyState !== WebSocket.OPEN) return;
-        try {
-          const req = await this.buildFindIntersectionRequest();
-          if (!this.stopped && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify(req));
+  private async connectAndStream(
+    gen: number,
+    onOutcome?: (outcome: OgmiosSyncStepOutcome) => void,
+    onError?: (err: unknown) => void,
+  ): Promise<void> {
+    let context: InteractionContext | null = null;
+    let client: ChainSynchronization.ChainSynchronizationClient | null = null;
+    let releaseResumeGate!: () => void;
+    const resumeGate = new Promise<void>((resolve) => {
+      releaseResumeGate = resolve;
+    });
+
+    try {
+      const connection = buildOgmiosConnection(this.url);
+      context = await createInteractionContext(
+        (err) => {
+          if (!this.stopped && gen === this.generation) {
+            onError?.(err);
           }
-        } catch (err) {
+        },
+        (code, reason) => {
+          if (this.context === context) {
+            this.context = null;
+            this.client = null;
+          }
+          if (!this.stopped && gen === this.generation) {
+            onError?.(
+              new Error(
+                `Ogmios WebSocket closed unexpectedly (code=${code}, reason=${reason || "none"})`,
+              ),
+            );
+          }
+        },
+        { connection: { address: connection.address, maxPayload: connection.maxPayload } },
+      );
+
+      if (this.stopped || gen !== this.generation) {
+        closeClientSocket(null, context);
+        releaseResumeGate();
+        return;
+      }
+      this.context = context;
+      const activeContext = context;
+
+      const handleStreamError = (err: unknown): void => {
+        const isCurrent = !this.stopped && gen === this.generation;
+        if (isCurrent) {
+          this.generation += 1;
+          this.client = null;
+          this.context = null;
+          closeClientSocket(client, activeContext);
           onError?.(err);
         }
-      });
-    });
+      };
 
-    ws.addEventListener("message", (event) => {
-      if (this.stopped) return;
-      const text = typeof event.data === "string" ? event.data : String(event.data);
-      this.messageQueue = this.messageQueue.then(async () => {
-        if (this.stopped) return;
-        try {
-          const parsed = parseOgmiosJson<OgmiosJsonRpcResponse>(text);
-          const outcome = await this.handleJsonRpcResponse(parsed);
-          onOutcome?.(outcome);
-          if (!this.stopped && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify(this.buildNextBlockRequest()));
-          }
-        } catch (err) {
-          onError?.(err);
-        }
-      });
-    });
+      client = await createChainSynchronizationClient(
+        activeContext,
+        {
+          rollForward: async ({ block, tip }, requestNext) => {
+            await resumeGate;
+            if (this.stopped || gen !== this.generation) return;
+            try {
+              const outcome = await this.processNextBlockResult({
+                direction: "forward",
+                tip,
+                block: block as OgmiosBlock,
+              });
+              if (this.stopped || gen !== this.generation) return;
+              onOutcome?.(outcome);
+              if (
+                !this.stopped &&
+                gen === this.generation &&
+                activeContext.socket.readyState === activeContext.socket.OPEN
+              ) {
+                requestNext();
+              }
+            } catch (err) {
+              handleStreamError(err);
+            }
+          },
+          rollBackward: async ({ point, tip }, requestNext) => {
+            await resumeGate;
+            if (this.stopped || gen !== this.generation) return;
+            try {
+              const outcome = await this.processNextBlockResult({
+                direction: "backward",
+                tip,
+                point,
+              });
+              if (this.stopped || gen !== this.generation) return;
+              onOutcome?.(outcome);
+              if (
+                !this.stopped &&
+                gen === this.generation &&
+                activeContext.socket.readyState === activeContext.socket.OPEN
+              ) {
+                requestNext();
+              }
+            } catch (err) {
+              handleStreamError(err);
+            }
+          },
+        },
+        { sequential: true },
+      );
 
-    ws.addEventListener("error", (err) => {
-      onError?.(err);
-    });
-
-    ws.addEventListener("close", (event) => {
-      if (this.ws === ws) {
-        this.ws = null;
+      if (this.stopped || gen !== this.generation) {
+        closeClientSocket(client, activeContext);
+        releaseResumeGate();
+        return;
       }
-      if (!this.stopped) {
-        onError?.(
-          new Error(
-            `Ogmios WebSocket closed unexpectedly (code=${event.code}, reason=${event.reason || "none"})`,
-          ),
-        );
+      this.client = client;
+
+      const points = await this.buildIntersectionPoints();
+      if (this.stopped || gen !== this.generation) {
+        closeClientSocket(client, activeContext);
+        releaseResumeGate();
+        return;
       }
-    });
+
+      const resumed = await client.resume(points, this.inFlight);
+      if (this.stopped || gen !== this.generation) {
+        closeClientSocket(client, activeContext);
+        releaseResumeGate();
+        return;
+      }
+
+      const intersectionOutcome = this.processFindIntersectionResult(resumed);
+      onOutcome?.(intersectionOutcome);
+      releaseResumeGate();
+    } catch (err) {
+      releaseResumeGate();
+      const isCurrent = !this.stopped && gen === this.generation;
+      if (isCurrent) {
+        this.generation += 1;
+        this.client = null;
+        this.context = null;
+      } else {
+        if (this.client === client) this.client = null;
+        if (this.context === context) this.context = null;
+      }
+      closeClientSocket(client, context);
+      if (isCurrent) {
+        onError?.(err);
+      }
+    }
   }
 
   stop(): void {
     this.stopped = true;
-    if (this.ws !== null) {
-      this.ws.close();
-      this.ws = null;
-    }
+    this.generation += 1;
+    const client = this.client;
+    const context = this.context;
+    this.client = null;
+    this.context = null;
+    closeClientSocket(client, context);
   }
 
-  private updateTip(tip: OgmiosTip | "origin"): ChainTip | undefined {
+  private updateTip(tip: Schema.TipOrOrigin): ChainTip | undefined {
     if (tip === "origin") return undefined;
     const ct: ChainTip = {
       slot: tip.slot,

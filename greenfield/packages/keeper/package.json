@@ -46,7 +46,6 @@
     "access": "public"
   },
   "dependencies": {
-    "@blaze-cardano/ogmios": "^0.0.7",
     "@blaze-cardano/sdk": "^0.2.30",
     "@cardano-ogmios/client": "^6.11.0",
     "@cvs/client": "0.1.0",

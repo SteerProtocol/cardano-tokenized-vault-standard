@@ -6,6 +6,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres, { type Sql, type TransactionSql } from "postgres";
+import { redactDatabaseUrl } from "../ops/logger.ts";
 import { PG_TABLES, ensurePostgresSchema } from "./pg-schema.ts";
 import {
   BaseIndexerStore,
@@ -250,45 +251,7 @@ function hasUnquotedReturningClause(sql: string): boolean {
 
 /** Mask password credentials in a PostgreSQL connection URL before logging/error reporting. */
 export function maskPostgresUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    if (parsed.password.length > 0) {
-      parsed.password = "***";
-    }
-    const entries = Array.from(parsed.searchParams.entries());
-    const hasSecretParam = entries.some(([k]) => {
-      const lower = k.toLowerCase();
-      return lower === "password" || lower === "pass";
-    });
-    if (hasSecretParam) {
-      parsed.search = "";
-      for (const [k, v] of entries) {
-        const lower = k.toLowerCase();
-        parsed.searchParams.append(k, lower === "password" || lower === "pass" ? "***" : v);
-      }
-    }
-    return parsed.toString();
-  } catch {
-    const masked = url
-      .replace(/:\/\/[^/\s?#]*@/g, "://***@")
-      .replace(/([?&](?:password|pass)=)[^&#]*/gi, "$1***");
-    const schemeSep = masked.indexOf("://");
-    if (schemeSep === -1) {
-      if (masked.includes(":") || masked.includes("@")) {
-        return "<redacted-invalid-postgres-url>";
-      }
-      return masked;
-    }
-    const afterScheme = masked.slice(schemeSep + 3);
-    const authorityEnd = afterScheme.search(/[/?#]/);
-    const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
-    const hostPart = authority.startsWith("***@") ? authority.slice(4) : authority;
-    const hostWithoutPort = hostPart.replace(/:[0-9]{1,5}$/, "");
-    if (hostWithoutPort.includes(":") || hostWithoutPort.includes("@")) {
-      return "<redacted-invalid-postgres-url>";
-    }
-    return masked;
-  }
+  return redactDatabaseUrl(url, "<redacted-invalid-postgres-url>");
 }
 
 function toPgParams(params: readonly SqlValue[] | undefined): unknown[] {

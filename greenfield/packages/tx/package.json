@@ -41,7 +41,8 @@
   },
   "dependencies": {
     "@cvs/core": "0.1.0",
-    "@cvs/schemas": "0.1.0"
+    "@cvs/schemas": "0.1.0",
+    "@noble/curves": "^1.9.7"
   },
   "sideEffects": false
 }

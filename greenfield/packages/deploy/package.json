@@ -46,12 +46,14 @@
     "access": "public"
   },
   "dependencies": {
-    "@blaze-cardano/ogmios": "^0.0.7",
     "@blaze-cardano/sdk": "^0.2.30",
     "@cardano-ogmios/client": "^6.11.0",
     "@cvs/core": "0.1.0",
     "@cvs/schemas": "0.1.0",
     "@cvs/tx": "0.1.0",
+    "commander": "^10.0.1",
+    "safe-stable-stringify": "^2.5.0",
+    "write-file-atomic": "^8.0.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
