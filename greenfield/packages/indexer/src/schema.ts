@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS vault_configs (
   PRIMARY KEY (vault_id, config_version)
 );
 CREATE INDEX IF NOT EXISTS idx_vault_configs_current ON vault_configs(vault_id, is_current);
+CREATE INDEX IF NOT EXISTS idx_vault_configs_utxo ON vault_configs(utxo_tx_id, utxo_index);
 
 -- 6. vault_states
 CREATE TABLE IF NOT EXISTS vault_states (
@@ -180,11 +181,14 @@ CREATE TABLE IF NOT EXISTS vault_states (
   managed_json TEXT,
   epoch_json TEXT,
   state_cbor TEXT NOT NULL,
+  state_address_hex TEXT,
+  state_assets_json TEXT,
   is_current INTEGER NOT NULL DEFAULT 1,
   slot INTEGER NOT NULL,
   PRIMARY KEY (vault_id, sequence)
 );
 CREATE INDEX IF NOT EXISTS idx_vault_states_current ON vault_states(vault_id, is_current);
+CREATE INDEX IF NOT EXISTS idx_vault_states_utxo ON vault_states(utxo_tx_id, utxo_index);
 
 -- 7. requests
 CREATE TABLE IF NOT EXISTS requests (
@@ -233,7 +237,9 @@ CREATE TABLE IF NOT EXISTS claims (
   carried_lovelace TEXT NOT NULL,
   created_slot INTEGER NOT NULL,
   delivered_slot INTEGER,
-  delivered_tx_id TEXT
+  delivered_tx_id TEXT,
+  utxo_value_json TEXT,
+  raw_datum_cbor TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_claims_vault_status ON claims(vault_id, status);
 CREATE INDEX IF NOT EXISTS idx_claims_vault_receiver ON claims(vault_id, receiver);
@@ -321,6 +327,8 @@ CREATE TABLE IF NOT EXISTS nav_snapshots (
 );
 CREATE INDEX IF NOT EXISTS idx_nav_snapshots_vault_nonce ON nav_snapshots(vault_id, strategy_nonce, id);
 CREATE INDEX IF NOT EXISTS idx_nav_snapshots_slot ON nav_snapshots(as_of_slot);
+CREATE INDEX IF NOT EXISTS idx_nav_snapshots_vault_slot ON nav_snapshots(vault_id, as_of_slot, id);
+CREATE INDEX IF NOT EXISTS idx_nav_snapshots_vault_inv_slot ON nav_snapshots(vault_id, invalidated_slot, as_of_slot);
 
 -- 14. metadata_cip68
 CREATE TABLE IF NOT EXISTS metadata_cip68 (
@@ -445,6 +453,8 @@ export interface VaultStateRow {
   readonly managed_json: string | null;
   readonly epoch_json: string | null;
   readonly state_cbor: HexString;
+  readonly state_address_hex?: HexString | null;
+  readonly state_assets_json?: string | null;
   readonly is_current: number;
   readonly slot: number;
 }
@@ -490,6 +500,8 @@ export interface ClaimRow {
   readonly created_slot: number;
   readonly delivered_slot: number | null;
   readonly delivered_tx_id: Hash32 | null;
+  readonly utxo_value_json?: string | null;
+  readonly raw_datum_cbor?: HexString | null;
 }
 
 export interface ShareUtxoRow {

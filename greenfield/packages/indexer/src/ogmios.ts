@@ -462,7 +462,7 @@ export class OgmiosChainSyncAdapter {
       this.blocksSincePrune += 1;
       if (this.pruneIntervalBlocks > 0 && this.blocksSincePrune >= this.pruneIntervalBlocks) {
         this.blocksSincePrune = 0;
-        await this.ingestor.db.pruneFinalizedCheckpoints(this.ingestor.rollbackWindowDepth);
+        await this.ingestor.pruneFinalizedCheckpoints(this.ingestor.rollbackWindowDepth);
       }
       return { action: "rollForward", slot: chainBlock.slot, tip };
     }

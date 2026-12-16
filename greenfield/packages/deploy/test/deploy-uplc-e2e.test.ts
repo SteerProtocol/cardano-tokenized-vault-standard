@@ -6,6 +6,7 @@ import { after, describe, it } from "node:test";
 import { Core, calculateMinAda } from "@blaze-cardano/sdk";
 import {
   bytesToHex,
+  decodePlutusData,
   encodePlutusDataHex,
   hexToBytes,
   pdBytes,
@@ -19,7 +20,7 @@ import {
   type OutputReference,
   type PlutusData,
 } from "@cvs/core";
-import { loadCvsBlueprint } from "@cvs/schemas";
+import { decodeConfigDatum, loadCvsBlueprint } from "@cvs/schemas";
 import {
   BlazeTxAdapter,
   CARDANO_SLOT_CONFIGS,
@@ -2006,5 +2007,253 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     const dupReport = await verifyManifestOnChain(manifest, dupAdapter);
     assert.equal(dupReport.ok, false);
     assert.ok(dupReport.issues.some((i) => i.includes("Duplicate live")));
+  });
+});
+
+// ============================================================================
+// Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publishAndRegisterScript
+// ============================================================================
+
+describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publishAndRegisterScript", () => {
+  it("deployVault({ publishVaultMintRef: true }) persists configCbor + vaultMintRef in manifest.json and verifies backwards compatibility with preview.manifest.json", async () => {
+    const kp = await createMockEd25519Keypair();
+    const payerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: kp.vkh },
+      stakeCredential: null,
+    };
+    const fullManifest = buildCompleteValidManifest(payerAddr);
+    const manifestPath = join(SHARED_TMP_DIR, "stage1c-vault-mint-ref.manifest.json");
+
+    const adapter = new InMemoryMockTxAdapter({
+      utxos: [
+        {
+          ref: { transactionId: "31".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(200_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+        {
+          ref: { transactionId: "32".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(10_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+      ],
+      keypairs: [kp],
+      networkId: 0,
+    });
+
+    const deployer = new CvsDeployer({
+      adapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: kp.vkh,
+      holderAddress: payerAddr,
+      manifestPath,
+      manifest: fullManifest,
+    });
+
+    const res = await deployer.deployVault({
+      shareMode: "Cip68Default",
+      vaultKind: "hybrid",
+      shareLabel: "svADA",
+      publishVaultMintRef: true,
+    });
+
+    // configCbor is recorded and round-trips to exact ConfigDatum
+    assert.ok(res.record.configCbor, "Expected configCbor on VaultDeploymentRecord");
+    const decodedCfg = decodeConfigDatum(decodePlutusData(hexToBytes(res.record.configCbor)));
+    assert.equal(decodedCfg.vaultId.toLowerCase(), res.vaultId.toLowerCase());
+    assert.equal(decodedCfg.configVersion, 1n);
+
+    // vaultMintRef is returned on result AND persisted on disk in manifest.json
+    assert.ok(res.vaultMintRef, "Expected vaultMintRef on DeployVaultResult");
+    assert.equal(res.vaultMintRef.scriptHash.toLowerCase(), res.vaultId.toLowerCase());
+    assert.deepEqual(res.record.vaultMintRef, res.vaultMintRef);
+
+    const diskManifest = loadManifest(manifestPath);
+    assert.equal(diskManifest.vaults.length, 1);
+    assert.equal(diskManifest.vaults[0]?.configCbor, res.record.configCbor);
+    assert.deepEqual(diskManifest.vaults[0]?.vaultMintRef, res.vaultMintRef);
+
+    // Verify optional deployCheckpoint parses cleanly on both factory and vault records
+    const withCheckpoints = parseManifest({
+      ...diskManifest,
+      vaults: [
+        {
+          ...diskManifest.vaults[0]!,
+          deployCheckpoint: { slot: 123_456, blockHash: "ab".repeat(32) },
+        },
+      ],
+    });
+    assert.equal(withCheckpoints.vaults[0]?.deployCheckpoint?.slot, 123_456);
+
+    // Backwards compatibility: existing greenfield/deployments/preview.manifest.json still parses cleanly
+    const previewManifestPath = new URL("../../../deployments/preview.manifest.json", import.meta.url);
+    if (existsSync(previewManifestPath)) {
+      const previewManifest = parseManifest(JSON.parse(readFileSync(previewManifestPath, "utf8")));
+      assert.equal(previewManifest.network, "preview");
+    }
+  });
+
+  it("deployVault({ managed }) deploys ManagedVault with managedLogic + >= 6 ADA storageLovelace and publishAndRegisterScript publishes + registers Plutus V3 scripts", async () => {
+    const kp = await createMockEd25519Keypair();
+    const payerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: kp.vkh },
+      stakeCredential: null,
+    };
+    const holderKp = await createMockEd25519Keypair();
+    const holderAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: holderKp.vkh },
+      stakeCredential: null,
+    };
+    const fullManifest = buildCompleteValidManifest(holderAddr);
+    const valuationValidator: Hash28 = "aa".repeat(28);
+    const adapterA: Hash28 = "bb".repeat(28);
+    const adapterB: Hash28 = "cc".repeat(28);
+
+    const adapter = new InMemoryMockTxAdapter({
+      utxos: [
+        {
+          ref: { transactionId: "41".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(300_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+        {
+          ref: { transactionId: "42".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(15_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+      ],
+      keypairs: [kp],
+      networkId: 0,
+    });
+
+    const registeredChecks: string[] = [];
+    let forceAlreadyRegistered = false;
+    const deployer = new CvsDeployer({
+      adapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: kp.vkh,
+      holderAddress: holderAddr,
+      manifest: fullManifest,
+      checkStakeRegistered: async (hash) => {
+        registeredChecks.push(hash);
+        return forceAlreadyRegistered;
+      },
+    });
+
+    // 1. Non-zero genesis deployedValue/liabilities rejected fail-closed
+    await assert.rejects(
+      () =>
+        deployer.deployVault({
+          shareMode: "Cip68Default",
+          managed: {
+            valuationValidator,
+            maxValuationAgeMs: 60_000n,
+            maxNavDeviationBps: 500n,
+            allowedAdapters: [adapterA],
+            initialDeployedValue: 1_000n,
+          },
+        }),
+      /initialDeployedValue === 0n/,
+    );
+
+    // 2. Valid ManagedVault deploys cleanly with >= 6 ADA storageLovelace and managedLogic
+    const mgdRes = await deployer.deployVault({
+      shareMode: "Cip68Default",
+      vaultKind: "hybrid",
+      shareLabel: "svMGD",
+      fees: {
+        entryBps: 25n,
+        exitBps: 50n,
+        managementBps: 100n,
+        performanceBps: 1_000n,
+      },
+      timelockDelayMs: 3_600_000n,
+      maxTxValidityMs: 300_000n,
+      maxRequestTtlMs: 86_400_000n,
+      managed: {
+        valuationValidator,
+        maxValuationAgeMs: 120_000n,
+        maxNavDeviationBps: 500n,
+        allowedAdapters: [adapterA, adapterB],
+      },
+    });
+
+    assert.equal(mgdRes.config.terms.accountingProfile.kind, "ManagedVault");
+    assert.equal(mgdRes.config.terms.accountingProfile.valuationValidator, valuationValidator);
+    assert.deepEqual(mgdRes.config.terms.accountingProfile.allowedAdapters, [adapterA, adapterB]);
+    assert.equal(
+      mgdRes.config.modules.managedLogic?.toLowerCase(),
+      fullManifest.globalRefScripts.managedLogic?.scriptHash.toLowerCase(),
+    );
+    assert.ok(
+      mgdRes.config.storageLovelace >= 6_000_000n,
+      `Expected ManagedVault storageLovelace >= 6 ADA, got ${mgdRes.config.storageLovelace}`,
+    );
+    assert.equal(mgdRes.config.terms.fees.managementBps, 100n);
+    assert.equal(mgdRes.config.terms.fees.performanceBps, 1_000n);
+    assert.ok(mgdRes.record.configCbor, "Expected configCbor on ManagedVault deployment record");
+
+    // 3. publishAndRegisterScript publishes + registers a Plutus V3 script cleanly
+    const pricerVal = BLUEPRINT.validators.get("cvs_vault_pricer.cvs_vault_pricer");
+    assert.ok(pricerVal, "Expected cvs_vault_pricer in blueprint");
+
+    await assert.rejects(
+      () =>
+        deployer.publishAndRegisterScript({
+          label: "bad-hash-adapter",
+          compiledCodeHex: pricerVal.compiledCodeHex,
+          expectedScriptHash: "ff".repeat(28),
+        }),
+      /does not match expectedScriptHash/,
+    );
+
+    const pubReg = await deployer.publishAndRegisterScript({
+      label: "custom-pricer-adapter",
+      compiledCodeHex: pricerVal.compiledCodeHex,
+      expectedScriptHash: pricerVal.hash,
+      registerWithdraw: true,
+    });
+    assert.equal(pubReg.scriptHash, pricerVal.hash.toLowerCase());
+    assert.equal(pubReg.refScript.scriptHash, pricerVal.hash.toLowerCase());
+    assert.equal(pubReg.refScript.sizeBytes, pricerVal.sizeBytes);
+    assert.ok(pubReg.registerTxHash && pubReg.registerTxHash.length === 64);
+    assert.ok(registeredChecks.includes(pricerVal.hash.toLowerCase()));
+
+    // Verify submitted publish tx created the reference-script output at holderAddress
+    const submittedPubTx = adapter.submitted.find(
+      (s) => s.evaluated.txBodyHash === pubReg.refScript.txHash,
+    );
+    assert.ok(submittedPubTx, "Expected submitted publish tx in mock adapter");
+    const pubOut = submittedPubTx.evaluated.plan.outputs[pubReg.refScript.outputIndex];
+    assert.ok(pubOut, "Expected reference script output at recorded outputIndex");
+    assert.equal(pubOut.referenceScriptHash?.toLowerCase(), pricerVal.hash.toLowerCase());
+    assert.deepEqual(pubOut.address, holderAddr);
+
+    // 4. When checkStakeRegistered returns true, registration tx is skipped cleanly
+    forceAlreadyRegistered = true;
+    const pubAlreadyReg = await deployer.publishAndRegisterScript({
+      label: "already-registered-adapter",
+      compiledCodeHex: pricerVal.compiledCodeHex,
+      registerWithdraw: true,
+    });
+    assert.equal(pubAlreadyReg.registerTxHash, undefined);
   });
 });

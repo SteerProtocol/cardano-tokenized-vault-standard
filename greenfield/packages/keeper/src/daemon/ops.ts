@@ -332,6 +332,9 @@ export function createKeeperMetrics(opts: CreateKeeperMetricsOptions = {}): Keep
           logger?.warn(payload, "circuit_breaker_open");
           break;
         }
+        case "config_reloaded":
+          logger?.warn(payload, "config_reloaded");
+          break;
       }
     };
   };
@@ -352,9 +355,19 @@ export function createKeeperMetrics(opts: CreateKeeperMetricsOptions = {}): Keep
   };
 }
 
+export interface KeeperTickLivenessProbe {
+  readonly isRunning: () => boolean;
+  readonly getLastTickCompletedAtMs: () => number | null;
+  readonly getStartedAtMs?: () => number | null;
+  readonly maxTickStalenessMs: number;
+  readonly nowMs?: () => number;
+}
+
 export interface CreateKeeperOpsServerOptions {
   readonly metrics: KeeperMetrics;
   readonly initialReady?: boolean;
+  /** Optional tick liveness monitor; when ticks stall past `maxTickStalenessMs`, `/health/ready` returns 503. */
+  readonly liveness?: KeeperTickLivenessProbe;
 }
 
 export interface KeeperOpsServerHandle {
@@ -395,6 +408,21 @@ export function createKeeperOpsServer(opts: CreateKeeperOpsServerOptions): Keepe
         503,
         { "cache-control": "no-store" },
       );
+    }
+    if (opts.liveness !== undefined && opts.liveness.isRunning()) {
+      const now = opts.liveness.nowMs ? opts.liveness.nowMs() : Date.now();
+      const lastTick = opts.liveness.getLastTickCompletedAtMs();
+      const startedAt = opts.liveness.getStartedAtMs ? opts.liveness.getStartedAtMs() : null;
+      const stalled =
+        (lastTick !== null && now - lastTick > opts.liveness.maxTickStalenessMs) ||
+        (lastTick === null && startedAt !== null && now - startedAt > opts.liveness.maxTickStalenessMs);
+      if (stalled) {
+        return c.json(
+          { status: "not_ready", service: "cvs-keeper", reason: "tick_stalled" },
+          503,
+          { "cache-control": "no-store" },
+        );
+      }
     }
     return c.json(
       { status: "ok", service: "cvs-keeper" },

@@ -667,7 +667,7 @@ export class OgmiosChainSyncSupervisor {
     this.blocksSincePrune += 1;
     if (this.pruneIntervalBlocks > 0 && this.blocksSincePrune >= this.pruneIntervalBlocks) {
       this.blocksSincePrune = 0;
-      await this.ingestor.db.pruneFinalizedCheckpoints(this.ingestor.rollbackWindowDepth);
+      await this.ingestor.pruneFinalizedCheckpoints(this.ingestor.rollbackWindowDepth);
     }
 
     this.metrics?.recordBlock(tip?.slot ?? chainBlock.slot, chainBlock.slot, chainBlock.height);

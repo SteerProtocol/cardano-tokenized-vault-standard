@@ -814,6 +814,13 @@ components:
         maxReadyLagSlots:
           type: "integer"
           minimum: 0
+        upstreamConnected:
+          type: "boolean"
+          description: "Present when Ogmios ChainSync is configured; `false` when upstream ChainSync is disconnected."
+        tipAgeMs:
+          type: "integer"
+          minimum: 0
+          description: "Wall-clock age in milliseconds since the latest indexed block was observed or applied."
 
     ChainTip:
       type: "object"
@@ -1791,6 +1798,11 @@ components:
           type: "string"
         lovelace:
           $ref: "#/components/schemas/DecimalString"
+        assets:
+          type: "object"
+          description: "Optional map of non-ADA native assets (`<policy56>.<assetNameHex>`) physically locked on this UTxO."
+          additionalProperties:
+            $ref: "#/components/schemas/DecimalString"
         datumCbor:
           oneOf:
             - $ref: "#/components/schemas/HexString"
@@ -2142,6 +2154,14 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Hash32"
             - type: "null"
+        utxoValue:
+          type: "object"
+          description: "Physical asset map (`\"lovelace\"` or `<policy56>.<assetNameHex>`) locked on the `claim_script` UTxO."
+          additionalProperties:
+            $ref: "#/components/schemas/DecimalString"
+        rawDatumCbor:
+          description: "Raw on-chain CBOR hex bytes of the `ClaimDatum` inline datum."
+          $ref: "#/components/schemas/HexString"
 
     DiscoverVaultResponse:
       type: "object"

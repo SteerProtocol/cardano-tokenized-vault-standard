@@ -49,13 +49,19 @@ import {
   CARDANO_SLOT_CONFIGS,
   compareLedgerRewardAccount,
   decodeConwayTransaction,
+  encodeCardanoAddressHex,
   hexEq,
   refNftNameOf,
   shareAssetOf,
   type CardanoNetworkId,
   type SlotConfig,
 } from "@cvs/tx";
-import type { HistoricalGuardsIndex, IndexerStore, RollbackResult } from "./db.ts";
+import type {
+  HistoricalGuardsIndex,
+  IndexerStore,
+  PruneCheckpointsResult,
+  RollbackResult,
+} from "./db.ts";
 import {
   encodeAddressBech32,
   formatCredential,
@@ -191,8 +197,14 @@ export interface CvsBlockIngestorOptions {
   /** When `true`, automatically tracks any valid `ConfigDatum` encountered on chain. */
   readonly trackAllVaults?: boolean;
   readonly maxReadyLagSlots?: number;
+  readonly maxReadyTipAgeMs?: number;
+  readonly upstreamConnectedProvider?: () => boolean;
   readonly rollbackWindowDepth?: number;
   readonly referenceScripts?: Readonly<Record<string, string | null>>;
+  /** Optional per-vault reference script overrides (e.g. `vaultMint` per `vaultId`). */
+  readonly vaultReferenceScripts?: Readonly<
+    Record<Hash28, Readonly<Record<string, string | null>>>
+  >;
   /** Optional extra CIP-113 programmable_logic_base hashes for Tier-1 receipt token custody per vault. */
   readonly extraReceiptPlBasesByVault?: Readonly<Record<Hash28, readonly Hash28[]>>;
 }
@@ -206,6 +218,7 @@ interface ParsedOutput {
   readonly utxoRef: string;
   readonly address: Address;
   readonly addressBech32: string;
+  readonly addressHex: HexString;
   readonly lovelace: bigint;
   readonly assets: ReadonlyMap<string, bigint>;
   readonly datumBytes: Uint8Array | null;
@@ -330,6 +343,16 @@ function serializeUtxoValue(lovelace: bigint, assets: ReadonlyMap<string, bigint
   return JSON.stringify(obj);
 }
 
+function serializeNonAdaAssets(assets: ReadonlyMap<string, bigint>): string {
+  const obj: Record<string, string> = {};
+  const keys = [...assets.keys()].sort();
+  for (const k of keys) {
+    const q = assets.get(k)!;
+    if (q > 0n) obj[k] = q.toString();
+  }
+  return JSON.stringify(obj);
+}
+
 function extractVaultTermsForStorage(cfg: ConfigDatum): Record<string, unknown> {
   return {
     networkDomain: cfg.terms.networkDomain,
@@ -436,8 +459,12 @@ export class CvsBlockIngestor {
   readonly networkMagic: number;
   readonly slotConfig: SlotConfig;
   readonly maxReadyLagSlots: number;
+  readonly maxReadyTipAgeMs: number | undefined;
   readonly rollbackWindowDepth: number;
   readonly referenceScripts: Readonly<Record<string, string | null>>;
+  readonly vaultReferenceScripts: Readonly<
+    Record<Hash28, Readonly<Record<string, string | null>>>
+  >;
 
   private readonly configuredFactories: ReadonlySet<Hash28>;
   private readonly configuredVaults: ReadonlySet<Hash28>;
@@ -452,7 +479,10 @@ export class CvsBlockIngestor {
   private shareAssetIndex = new Map<string, ShareAssetTrackInfo[]>();
   private valuationValidatorToVaults = new Map<Hash28, Set<Hash28>>();
   private activeNavDepUtxos = new Set<string>();
+  private activeTrackedUtxos = new Set<string>();
   private observedChainTip: ChainTip | null = null;
+  private lastBlockAppliedAtMs: number | null = null;
+  private upstreamConnectedProvider: (() => boolean) | undefined;
   private initialized = false;
   private initPromise: Promise<void> | null = null;
   private readonly writeTxStorage = new AsyncLocalStorage<IngestorWriteTxContext>();
@@ -478,8 +508,17 @@ export class CvsBlockIngestor {
     this.trackAllFactories = opts.trackAllFactories ?? false;
     this.trackAllVaults = opts.trackAllVaults ?? false;
     this.maxReadyLagSlots = opts.maxReadyLagSlots ?? 60;
+    this.maxReadyTipAgeMs = opts.maxReadyTipAgeMs;
+    this.upstreamConnectedProvider = opts.upstreamConnectedProvider;
     this.rollbackWindowDepth = opts.rollbackWindowDepth ?? 2160;
     this.referenceScripts = opts.referenceScripts ?? {};
+    const normalizedVaultRefScripts: Record<Hash28, Readonly<Record<string, string | null>>> = {};
+    if (opts.vaultReferenceScripts) {
+      for (const [vid, refs] of Object.entries(opts.vaultReferenceScripts)) {
+        normalizedVaultRefScripts[vid.toLowerCase()] = { ...refs };
+      }
+    }
+    this.vaultReferenceScripts = normalizedVaultRefScripts;
     this.trackedFactories = new Set<Hash28>(this.configuredFactories);
     this.trackedVaults = new Set<Hash28>(this.configuredVaults);
   }
@@ -582,7 +621,12 @@ export class CvsBlockIngestor {
         return res;
       } catch (err) {
         if (ctx.cachesDirty) {
-          await this.rebuildCachesFromDb().catch(() => undefined);
+          try {
+            await this.rebuildCachesFromDb();
+          } catch {
+            this.initialized = false;
+            this.initPromise = null;
+          }
         }
         throw err;
       }
@@ -707,6 +751,62 @@ export class CvsBlockIngestor {
         nextActiveNavDepUtxos.add(dep.utxo_ref.toLowerCase());
       }
 
+      const nextActiveTrackedUtxos = new Set<string>();
+      const openPosRows = await this.db.queryAll<{ slot_utxo_ref: string }>(
+        "SELECT slot_utxo_ref FROM position_slots WHERE status = 'open' AND slot_utxo_ref IS NOT NULL",
+      );
+      for (const r of openPosRows) {
+        nextActiveTrackedUtxos.add(r.slot_utxo_ref.toLowerCase());
+      }
+      const curCfgUtxos = await this.db.queryAll<{ utxo_tx_id: Hash32; utxo_index: number }>(
+        "SELECT utxo_tx_id, utxo_index FROM vault_configs WHERE is_current = 1",
+      );
+      for (const r of curCfgUtxos) {
+        nextActiveTrackedUtxos.add(formatOutRef(r.utxo_tx_id, r.utxo_index));
+      }
+      const curStateUtxos = await this.db.queryAll<{ utxo_tx_id: Hash32; utxo_index: number }>(
+        "SELECT utxo_tx_id, utxo_index FROM vault_states WHERE is_current = 1",
+      );
+      for (const r of curStateUtxos) {
+        nextActiveTrackedUtxos.add(formatOutRef(r.utxo_tx_id, r.utxo_index));
+      }
+      const unspentCustody = await this.db.queryAll<{ utxo_ref: string }>(
+        "SELECT utxo_ref FROM cip113_custody_utxos WHERE status = 'unspent'",
+      );
+      for (const r of unspentCustody) {
+        nextActiveTrackedUtxos.add(r.utxo_ref.toLowerCase());
+      }
+      const openReqUtxos = await this.db.queryAll<{ request_ref: string }>(
+        "SELECT request_ref FROM requests WHERE status = 'open'",
+      );
+      for (const r of openReqUtxos) {
+        nextActiveTrackedUtxos.add(r.request_ref.toLowerCase());
+      }
+      const unclaimedClaimUtxos = await this.db.queryAll<{ claim_ref: string }>(
+        "SELECT claim_ref FROM claims WHERE status = 'unclaimed'",
+      );
+      for (const r of unclaimedClaimUtxos) {
+        nextActiveTrackedUtxos.add(r.claim_ref.toLowerCase());
+      }
+      const unspentShareUtxos = await this.db.queryAll<{ utxo_ref: string }>(
+        "SELECT DISTINCT utxo_ref FROM share_utxos WHERE spent_slot IS NULL",
+      );
+      for (const r of unspentShareUtxos) {
+        nextActiveTrackedUtxos.add(r.utxo_ref.toLowerCase());
+      }
+      const factoryRegUtxos = await this.db.queryAll<{ utxo_tx_id: Hash32; utxo_index: number }>(
+        "SELECT utxo_tx_id, utxo_index FROM factory_registries",
+      );
+      for (const r of factoryRegUtxos) {
+        nextActiveTrackedUtxos.add(formatOutRef(r.utxo_tx_id, r.utxo_index));
+      }
+      const activeMetaUtxos = await this.db.queryAll<{ ref_utxo_ref: string }>(
+        "SELECT ref_utxo_ref FROM metadata_cip68 WHERE status = 'active'",
+      );
+      for (const r of activeMetaUtxos) {
+        nextActiveTrackedUtxos.add(r.ref_utxo_ref.toLowerCase());
+      }
+
       return {
         nextTrackedFactories,
         nextTrackedVaults,
@@ -714,6 +814,7 @@ export class CvsBlockIngestor {
         nextValuationValidatorToVaults,
         nextHistoricalGuards,
         nextActiveNavDepUtxos,
+        nextActiveTrackedUtxos,
       };
     });
 
@@ -723,11 +824,47 @@ export class CvsBlockIngestor {
     this.valuationValidatorToVaults = snapshot.nextValuationValidatorToVaults;
     this.historicalGuards = snapshot.nextHistoricalGuards;
     this.activeNavDepUtxos = snapshot.nextActiveNavDepUtxos;
+    this.activeTrackedUtxos = snapshot.nextActiveTrackedUtxos;
     this.initialized = true;
   }
 
   getActiveNavDepUtxos(): ReadonlySet<string> {
     return this.activeNavDepUtxos;
+  }
+
+  getActiveTrackedUtxos(): ReadonlySet<string> {
+    return this.activeTrackedUtxos;
+  }
+
+  setUpstreamConnectedProvider(provider: (() => boolean) | undefined): void {
+    this.upstreamConnectedProvider = provider;
+  }
+
+  isUpstreamConnected(): boolean | undefined {
+    if (this.upstreamConnectedProvider === undefined) return undefined;
+    try {
+      return Boolean(this.upstreamConnectedProvider());
+    } catch {
+      return false;
+    }
+  }
+
+  getLastBlockAppliedAtMs(): number | null {
+    return this.lastBlockAppliedAtMs;
+  }
+
+  getReferenceScriptsForVault(vaultId: Hash28): Readonly<Record<string, string | null>> {
+    const perVault = this.vaultReferenceScripts[vaultId.toLowerCase()];
+    if (!perVault) return this.referenceScripts;
+    return { ...this.referenceScripts, ...perVault };
+  }
+
+  /** Prune finalized rollback checkpoints inside the ingestor's serialized advisory-locked write tx. */
+  async pruneFinalizedCheckpoints(k = this.rollbackWindowDepth): Promise<PruneCheckpointsResult> {
+    await this.ensureInitialized();
+    return this.withWriteTransaction(async () => {
+      return this.db.pruneFinalizedCheckpoints(k);
+    });
   }
 
   getTrackedFactories(): readonly Hash28[] {
@@ -748,6 +885,7 @@ export class CvsBlockIngestor {
       blockHash: tip.blockHash.toLowerCase(),
       height: tip.height,
     };
+    this.lastBlockAppliedAtMs = Date.now();
   }
 
   async getChainTip(): Promise<ChainTip> {
@@ -789,6 +927,7 @@ export class CvsBlockIngestor {
         await this.processTransaction(block.slot, blockHash, tx);
       }
       const updateTip = () => {
+        this.lastBlockAppliedAtMs = Date.now();
         if (this.observedChainTip === null || block.slot >= this.observedChainTip.slot) {
           this.observedChainTip = {
             slot: block.slot,
@@ -1214,13 +1353,16 @@ export class CvsBlockIngestor {
   private parseOutput(txId: Hash32, index: number, out: ChainOutput): ParsedOutput | null {
     let address: Address;
     let addressBech32: string;
+    let addressHex: HexString;
     try {
       if (typeof out.address === "string") {
         const parsed = parseCardanoAddress(out.address);
         address = parsed.address;
         addressBech32 = parsed.bech32;
+        addressHex = parsed.hex;
       } else {
         address = out.address;
+        addressHex = encodeCardanoAddressHex(this.networkId, out.address).toLowerCase();
         addressBech32 = encodeAddressBech32(this.networkId, out.address);
       }
     } catch {
@@ -1257,6 +1399,7 @@ export class CvsBlockIngestor {
       utxoRef: formatOutRef(txId, index),
       address,
       addressBech32,
+      addressHex,
       lovelace,
       assets,
       datumBytes,
@@ -1387,7 +1530,10 @@ export class CvsBlockIngestor {
 
     const continuingConfigVaults = new Set<Hash28>();
     const continuingStateVaults = new Set<Hash28>();
-    const claimOutputsByIndex = new Map<number, ClaimDatum>();
+    const claimOutputsByIndex = new Map<
+      number,
+      { readonly claim: ClaimDatum; readonly out: ParsedOutput }
+    >();
 
     // ------------------------------------------------------------------
     // Pass 1: RegistryDatum (Tag 4) & ConfigDatum (Tag 0)
@@ -1425,6 +1571,7 @@ export class CvsBlockIngestor {
               },
             );
             this.trackedFactories.add(fp);
+            this.activeTrackedUtxos.add(out.utxoRef);
           }
         } catch {
           // ignore non-CVS Tag 4 datum
@@ -1489,7 +1636,16 @@ export class CvsBlockIngestor {
               ?.has(vid) === true;
           if (hasExactStateBeacon && atStateGuard && this.trackedVaults.has(vid)) {
             continuingStateVaults.add(vid);
-            await this.indexStateOutput(blockSlot, blockHash, txId, out.index, st, out.datumHex);
+            await this.indexStateOutput(
+              blockSlot,
+              blockHash,
+              txId,
+              out.index,
+              st,
+              out.datumHex,
+              out.addressHex,
+              serializeNonAdaAssets(out.assets),
+            );
           }
         } catch {
           // ignore
@@ -1577,6 +1733,7 @@ export class CvsBlockIngestor {
                 updated_slot: blockSlot,
               },
             );
+            this.activeTrackedUtxos.add(out.utxoRef);
             if (vRow.ref_nft_name === null) {
               await this.db.loggedUpdate(
                 blockSlot,
@@ -1643,6 +1800,7 @@ export class CvsBlockIngestor {
                 closed_slot: null,
               },
             );
+            this.activeTrackedUtxos.add(out.utxoRef);
           }
         } catch {
           // ignore
@@ -1672,7 +1830,7 @@ export class CvsBlockIngestor {
             inputRefSet.has(stateRefStr) &&
             inputRefSet.has(requestRefStr)
           ) {
-            claimOutputsByIndex.set(out.index, claim);
+            claimOutputsByIndex.set(out.index, { claim, out });
           }
         } catch {
           // ignore
@@ -1682,6 +1840,7 @@ export class CvsBlockIngestor {
 
     // Close spent position_slots UTxOs that were not recreated
     for (const inRef of inputRefStrs) {
+      if (!this.activeTrackedUtxos.has(inRef)) continue;
       const psRow = await this.db.queryOne<{ vault_id: Hash28; slot_id: Hash32 }>(
         "SELECT vault_id, slot_id FROM position_slots WHERE slot_utxo_ref = ? AND status = 'open'",
         [inRef],
@@ -1703,6 +1862,8 @@ export class CvsBlockIngestor {
     const spentConfigVaults = new Set<Hash28>();
     const spentStateVaults = new Set<Hash28>();
     for (const ref of inputRefs) {
+      const inRef = formatOutRef(ref.transactionId, ref.outputIndex);
+      if (!this.activeTrackedUtxos.has(inRef)) continue;
       const cfgRow = await this.db.queryOne<{ vault_id: Hash28 }>(
         "SELECT vault_id FROM vault_configs WHERE utxo_tx_id = ? AND utxo_index = ? AND is_current = 1",
         [ref.transactionId, ref.outputIndex],
@@ -1737,6 +1898,7 @@ export class CvsBlockIngestor {
     // Pass 4: CIP-113 Companion Custody & Escrow UTxOs (`cip113_custody_utxos`)
     // ------------------------------------------------------------------
     for (const inRef of inputRefStrs) {
+      if (!this.activeTrackedUtxos.has(inRef)) continue;
       const cust = await this.db.queryOne<{ utxo_ref: string }>(
         "SELECT utxo_ref FROM cip113_custody_utxos WHERE utxo_ref = ? AND status = 'unspent'",
         [inRef],
@@ -1808,10 +1970,10 @@ export class CvsBlockIngestor {
         try {
           const esc = decodeClaimEscrowDatum(out.plutusData);
           pairedRef = formatOutRef(txId, esc.claimOutputIndex);
-          const pairedClaim = claimOutputsByIndex.get(esc.claimOutputIndex);
+          const pairedClaimEntry = claimOutputsByIndex.get(esc.claimOutputIndex);
           let resolvedVid: Hash28 | null = null;
-          if (pairedClaim) {
-            resolvedVid = pairedClaim.vaultId.toLowerCase();
+          if (pairedClaimEntry) {
+            resolvedVid = pairedClaimEntry.claim.vaultId.toLowerCase();
           } else {
             const reqRef = formatOutRef(esc.requestRef.transactionId, esc.requestRef.outputIndex);
             const reqRow = await this.db.queryOne<{ vault_id: Hash28 }>(
@@ -1853,6 +2015,7 @@ export class CvsBlockIngestor {
           spent_slot: null,
         };
         await this.db.loggedInsert(blockSlot, blockHash, "cip113_custody_utxos", { ...row });
+        this.activeTrackedUtxos.add(out.utxoRef);
         if (role === "request_escrow" && pairedRef !== null && reqEscrowRecovery !== null) {
           if (requestEscrowByPairedRef.has(pairedRef)) {
             duplicatePairedRefs.add(pairedRef);
@@ -1871,6 +2034,7 @@ export class CvsBlockIngestor {
     // Pass 5: Spent Requests & Created Requests (Tag 2 — opaque-body first!)
     // ------------------------------------------------------------------
     for (const inRef of inputRefStrs) {
+      if (!this.activeTrackedUtxos.has(inRef)) continue;
       const reqRow = await this.db.queryOne<{ request_ref: string; vault_id: Hash28 }>(
         "SELECT request_ref, vault_id FROM requests WHERE request_ref = ? AND status = 'open'",
         [inRef],
@@ -2022,12 +2186,14 @@ export class CvsBlockIngestor {
         resolved_tx_id: null,
         raw_datum_cbor: out.datumHex,
       });
+      this.activeTrackedUtxos.add(out.utxoRef);
     }
 
     // ------------------------------------------------------------------
     // Pass 6: Spent Claims & Created Claims (Tag 3)
     // ------------------------------------------------------------------
     for (const inRef of inputRefStrs) {
+      if (!this.activeTrackedUtxos.has(inRef)) continue;
       const claimRow = await this.db.queryOne<Pick<ClaimRow, "claim_ref">>(
         "SELECT claim_ref FROM claims WHERE claim_ref = ? AND status = 'unclaimed'",
         [inRef],
@@ -2047,7 +2213,7 @@ export class CvsBlockIngestor {
       }
     }
 
-    for (const [outIdx, claim] of claimOutputsByIndex.entries()) {
+    for (const [outIdx, { claim, out }] of claimOutputsByIndex.entries()) {
       const outRef = formatOutRef(txId, outIdx);
       await this.db.loggedInsert(blockSlot, blockHash, "claims", {
         claim_ref: outRef,
@@ -2063,13 +2229,17 @@ export class CvsBlockIngestor {
         created_slot: blockSlot,
         delivered_slot: null,
         delivered_tx_id: null,
+        utxo_value_json: serializeUtxoValue(out.lovelace, out.assets),
+        raw_datum_cbor: out.datumHex,
       });
+      this.activeTrackedUtxos.add(outRef);
     }
 
     // ------------------------------------------------------------------
     // Pass 7: Share UTxO & Holder Balance Tracking (`share_utxos` -> `share_holders`)
     // ------------------------------------------------------------------
     for (const inRef of inputRefStrs) {
+      if (!this.activeTrackedUtxos.has(inRef)) continue;
       const sUtxos = await this.db.queryAll<ShareUtxoRow>(
         "SELECT * FROM share_utxos WHERE utxo_ref = ? AND spent_slot IS NULL",
         [inRef],
@@ -2125,9 +2295,16 @@ export class CvsBlockIngestor {
             created_slot: blockSlot,
             spent_slot: null,
           });
+          this.activeTrackedUtxos.add(out.utxoRef);
           await this.adjustShareHolderBalance(blockSlot, blockHash, shareInfo.vaultId, holderCred, qty);
         }
       }
+    }
+
+    // All spent inputs of this transaction have now been processed across Passes 2b–7;
+    // evict them from `activeTrackedUtxos` so future txs skip dead UTxOs in O(1).
+    for (const inRef of inputRefStrs) {
+      this.activeTrackedUtxos.delete(inRef);
     }
 
     // ------------------------------------------------------------------
@@ -2245,6 +2422,17 @@ export class CvsBlockIngestor {
             basisKey = `${claim.basis.epochId.toString()}:${claim.basis.sealedSeq.toString()}:${claim.basis.strategyNonce.toString()}`;
             strategyNonce = claim.basis.strategyNonce.toString();
             provenance = "epoch_attested";
+          }
+
+          // Avoid duplicating/shadowing an existing O2 or on-chain snapshot (live OR invalidated)
+          const existingNav = await this.db.queryOne<{ id: number }>(
+            `SELECT id FROM nav_snapshots
+             WHERE vault_id = ? AND LOWER(envelope_cbor) = LOWER(?)
+             LIMIT 1`,
+            [vid, vr.rawHex],
+          );
+          if (existingNav) {
+            continue;
           }
 
           await this.db.loggedInsert(blockSlot, blockHash, "nav_snapshots", {
@@ -2442,6 +2630,7 @@ export class CvsBlockIngestor {
         { vault_id: vid },
         { updated_slot: blockSlot },
       );
+      this.activeTrackedUtxos.add(formatOutRef(txId, outIdx));
     } else {
       // New config_version (ExecuteUpdate)
       const prevCurrent = await this.db.queryOne<Pick<VaultConfigRow, "config_version">>(
@@ -2493,6 +2682,8 @@ export class CvsBlockIngestor {
     outIdx: number,
     st: StateDatum,
     datumHex: HexString,
+    stateAddressHex: HexString,
+    stateAssetsJson: string,
   ): Promise<void> {
     const vid = st.vaultId.toLowerCase();
     const seq = st.sequence.toString();
@@ -2534,10 +2725,13 @@ export class CvsBlockIngestor {
         managed_json: extractManagedForStorage(st),
         epoch_json: extractEpochForStorage(st),
         state_cbor: datumHex,
+        state_address_hex: stateAddressHex,
+        state_assets_json: stateAssetsJson,
         is_current: 1,
         slot: blockSlot,
       },
     );
+    this.activeTrackedUtxos.add(formatOutRef(txId, outIdx));
 
     await this.db.loggedUpdate(
       blockSlot,
@@ -2660,6 +2854,20 @@ export class CvsBlockIngestor {
         "metadata_cip68",
         { vault_id: vaultId },
         { status: "burned", updated_slot: blockSlot },
+      );
+    }
+
+    const openPosSlots = await this.db.queryAll<{ slot_id: Hash32 }>(
+      "SELECT slot_id FROM position_slots WHERE vault_id = ? AND status = 'open'",
+      [vaultId],
+    );
+    for (const ps of openPosSlots) {
+      await this.db.loggedUpdate(
+        blockSlot,
+        blockHash,
+        "position_slots",
+        { vault_id: vaultId, slot_id: ps.slot_id },
+        { status: "closed", closed_slot: blockSlot },
       );
     }
 

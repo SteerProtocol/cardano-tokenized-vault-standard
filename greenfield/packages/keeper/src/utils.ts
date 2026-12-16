@@ -734,6 +734,142 @@ export function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+export const DEFAULT_PENDING_SPEND_TTL_MS = 90_000;
+
+/**
+ * Lightweight TTL-bounded mempool / pending-spend UTxO tracker.
+ * Used to avoid re-spending unconfirmed vault `STATE` UTxOs across rapid polling ticks
+ * and to exclude unconfirmed keeper wallet UTxOs from Blaze coin selection.
+ */
+export class PendingSpendTracker {
+  private readonly defaultTtlMs: number;
+  private readonly entries = new Map<string, number>();
+
+  constructor(defaultTtlMs: number = DEFAULT_PENDING_SPEND_TTL_MS) {
+    if (!Number.isSafeInteger(defaultTtlMs) || defaultTtlMs < 0) {
+      throw new Error(`Invalid PendingSpendTracker defaultTtlMs: ${String(defaultTtlMs)}`);
+    }
+    this.defaultTtlMs = defaultTtlMs;
+  }
+
+  markSpent(outRef: string, nowMs: number = Date.now(), ttlMs: number = this.defaultTtlMs): void {
+    const key = outRef.toLowerCase();
+    if (ttlMs <= 0) {
+      this.entries.delete(key);
+      return;
+    }
+    this.entries.set(key, nowMs + ttlMs);
+  }
+
+  isPending(outRef: string, nowMs: number = Date.now()): boolean {
+    const key = outRef.toLowerCase();
+    const expiresAt = this.entries.get(key);
+    if (expiresAt === undefined) return false;
+    if (nowMs >= expiresAt) {
+      this.entries.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  clear(outRef: string): void {
+    this.entries.delete(outRef.toLowerCase());
+  }
+
+  /** Clear any tracked OutRef that is no longer present in `liveKeys` (confirmed spent on-chain). */
+  clearMissing(liveKeys: ReadonlySet<string>): void {
+    for (const key of this.entries.keys()) {
+      if (!liveKeys.has(key)) {
+        this.entries.delete(key);
+      }
+    }
+  }
+
+  prune(nowMs: number = Date.now()): void {
+    for (const [key, expiresAt] of this.entries) {
+      if (nowMs >= expiresAt) {
+        this.entries.delete(key);
+      }
+    }
+  }
+
+  clearAll(): void {
+    this.entries.clear();
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
+const TRANSIENT_HTTP_STATUSES = new Set<number>([429, 502, 503, 504]);
+const TRANSIENT_HTTP_RE = /\b(?:429|502|503|504)\b/;
+const TRANSIENT_MSG_RE =
+  /rate\s*limit|too\s+many\s+requests|econnrefused|econnreset|etimedout|enotfound|ehostunreach|enetunreach|epipe|socket\s+hang\s+up|fetch\s+failed|websocket|aborterror|timeouterror|timed\s+out|not\s+enough\s+ada|insufficient\s+(?:funds|ada|lovelace|collateral|balance)|insufficient\b[^.\n]{0,40}\b(?:ada|lovelace|funds|collateral)/i;
+const BAD_INPUTS_UTXO_RE =
+  /badinputsutxo|bad\s+inputs\s+utxo|unknown\s+utxo|missing\s+input|utxo\s+already\s+spent|input\s+already\s+spent/i;
+
+function inspectErrorChain(err: unknown, predicate: (node: unknown, text: string) => boolean): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 5 && cur !== undefined && cur !== null; depth++) {
+    const text =
+      cur instanceof Error
+        ? `${cur.name}: ${cur.message}`
+        : typeof cur === "string"
+          ? cur
+          : typeof cur === "object" && "message" in cur && typeof (cur as { message?: unknown }).message === "string"
+            ? (cur as { message: string }).message
+            : String(cur);
+    if (predicate(cur, text)) return true;
+    if (typeof cur === "object" && "cause" in cur) {
+      cur = (cur as { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when `err` represents a transient provider, rate-limit, transport, timeout,
+ * or keeper-wallet-funding error where recursive batch bisection would only amplify load.
+ */
+export function isTransientProviderError(err: unknown): boolean {
+  return inspectErrorChain(err, (node, text) => {
+    if (node instanceof Error && (node.name === "AbortError" || node.name === "TimeoutError")) {
+      return true;
+    }
+    if (typeof node === "object" && node !== null) {
+      const obj = node as { status?: unknown; statusCode?: unknown; code?: unknown; name?: unknown };
+      if (typeof obj.status === "number" && TRANSIENT_HTTP_STATUSES.has(obj.status)) return true;
+      if (typeof obj.statusCode === "number" && TRANSIENT_HTTP_STATUSES.has(obj.statusCode)) return true;
+      if (
+        typeof obj.name === "string" &&
+        (obj.name === "AbortError" || obj.name === "TimeoutError")
+      ) {
+        return true;
+      }
+      if (
+        typeof obj.code === "string" &&
+        /^(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EPIPE)$/i.test(
+          obj.code,
+        )
+      ) {
+        return true;
+      }
+    }
+    return TRANSIENT_HTTP_RE.test(text) || TRANSIENT_MSG_RE.test(text);
+  });
+}
+
+/**
+ * Returns `true` when `err` represents a normal UTxO contention rejection (`BadInputsUTxO`),
+ * e.g. when a user transaction or prior block already spent the vault `STATE` UTxO.
+ */
+export function isBadInputsUtxoError(err: unknown): boolean {
+  return inspectErrorChain(err, (_node, text) => BAD_INPUTS_UTXO_RE.test(text));
+}
+
 export function safeNowMs(fn?: () => bigint): bigint {
   return fn ? fn() : BigInt(Date.now());
 }

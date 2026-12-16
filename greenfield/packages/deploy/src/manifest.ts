@@ -138,6 +138,14 @@ export const OutRefRecordSchema = z
   .strict();
 export type OutRefRecord = z.infer<typeof OutRefRecordSchema>;
 
+export const DeployCheckpointSchema = z
+  .object({
+    slot: z.number().int().min(0),
+    blockHash: hash32Schema,
+  })
+  .strict();
+export type DeployCheckpoint = z.infer<typeof DeployCheckpointSchema>;
+
 export const GlobalRefScriptRecordSchema = z
   .object({
     scriptHash: hash28Schema,
@@ -205,6 +213,7 @@ export const FactoryDeploymentRecordSchema = z
     templateVersion: z.number().int().min(0),
     moduleSet: ManifestModuleSetSchema,
     metadataUri: z.string().optional(),
+    deployCheckpoint: DeployCheckpointSchema.optional(),
   })
   .strict();
 export type FactoryDeploymentRecord = z.infer<typeof FactoryDeploymentRecordSchema>;
@@ -251,6 +260,9 @@ export const VaultDeploymentRecordSchema = z
     cip113IssuanceRef: OutRefRecordSchema.optional(),
     cip113Protocol: Cip113ProtocolRecordSchema.optional(),
     underlyingCip113Protocol: Cip113ProtocolRecordSchema.nullable().optional(),
+    configCbor: hexBytesSchema.optional(),
+    vaultMintRef: GlobalRefScriptRecordSchema.optional(),
+    deployCheckpoint: DeployCheckpointSchema.optional(),
   })
   .strict();
 export type VaultDeploymentRecord = z.infer<typeof VaultDeploymentRecordSchema>;

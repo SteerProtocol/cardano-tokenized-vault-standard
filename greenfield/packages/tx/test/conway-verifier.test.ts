@@ -2463,4 +2463,136 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /[Dd]uplicate/,
     );
   });
+
+  it("Stage 1C Golden Fixture: decodes & Conway-verifies real @blaze-cardano/sdk Conway #6.258 serialized transaction CBOR (unsorted inputs, mixed Babbage/Shelley outputs, inline datum, mint, withdraw-zero, map redeemers, collateral)", () => {
+    // Authentic Conway-era CBOR bytes serialized by `@blaze-cardano/sdk` (`Core.setInConwayEra(true)` +
+    // `Core.Transaction.toCbor()`) — NOT produced by `encodeConwayTransaction`, breaking self-round-trip bias.
+    const REAL_BLAZE_CONWAY_TX_HEX =
+      "84ad00d90102828258209999999999999999999999999999999999999999999999999999999999999999018258202222222222222222222222222222222222222222222222222222222222222222000182a300581d70dc412c4a049d645300322c8dc4448bcc1da9be9478b9fb73b30aa97301821a00b71b00a1581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa145535441544501028201d81843d8798082581d6011111111111111111111111111111111111111111111111111111111821a010b0760a1581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1490014df1073764144411a00989680021a0007a120031a07270ff405a1581df01a610c5dc96607487c111abe90cef380e7dbe9819cb5edf52f27b7ac00081a07270e0009a1581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1490014df1073764144411a009896800dd90102818258205555555555555555555555555555555555555555555555555555555555555555000ed9010281581c111111111111111111111111111111111111111111111111111111110f001082581d60111111111111111111111111111111111111111111111111111111111a008d24d0111a000b71b012d9010281825820777777777777777777777777777777777777777777777777777777777777777700a105a382000182d87980821a000186a01a017d784082010082d87a80821a0001d4c01a01c9c38082030082d87980821a00030d401a02faf080f5f6";
+    const EXPECTED_BLAZE_CONWAY_TX_ID =
+      "7c8c59113d17fbad7cc46bd0731c9eeef0fa11de02dad54368f4a953a7753fa7";
+
+    // Authentic Babbage-era (untagged sets, list redeemers) Blaze CBOR — must fail strictCanonical
+    // and decode cleanly under strictCanonical: false.
+    const REAL_BLAZE_BABBAGE_TX_HEX =
+      "84ad00828258209999999999999999999999999999999999999999999999999999999999999999018258202222222222222222222222222222222222222222222222222222222222222222000182a300581d70dc412c4a049d645300322c8dc4448bcc1da9be9478b9fb73b30aa97301821a00b71b00a1581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa145535441544501028201d81843d8798082581d6011111111111111111111111111111111111111111111111111111111821a010b0760a1581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1490014df1073764144411a00989680021a0007a120031a07270ff405a1581df01a610c5dc96607487c111abe90cef380e7dbe9819cb5edf52f27b7ac00081a07270e0009a1581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1490014df1073764144411a009896800d818258205555555555555555555555555555555555555555555555555555555555555555000e81581c111111111111111111111111111111111111111111111111111111110f001082581d60111111111111111111111111111111111111111111111111111111111a008d24d0111a000b71b01281825820777777777777777777777777777777777777777777777777777777777777777700a10583840001d87980821a000186a01a017d7840840100d87a80821a0001d4c01a01c9c380840300d87980821a00030d401a02faf080f5f6";
+    assert.throws(
+      () => decodeConwayTransaction(hexToBytes(REAL_BLAZE_BABBAGE_TX_HEX), { strictCanonical: true }),
+      /Missing Conway #6\.258 set tag/,
+    );
+    const decodedBabbage = decodeConwayTransaction(hexToBytes(REAL_BLAZE_BABBAGE_TX_HEX), {
+      strictCanonical: false,
+    });
+    assert.equal(
+      decodedBabbage.body.txBodyHash,
+      "1594a7df8fc2dd034280c8aea8e5db7ad21398c14f53f4d4ac4dffa81911d0e3",
+    );
+
+    const userVkh = "11".repeat(28);
+    const stateGuardHash = "dc412c4a049d645300322c8dc4448bcc1da9be9478b9fb73b30aa973";
+    const syncLogicHash = "1a610c5dc96607487c111abe90cef380e7dbe9819cb5edf52f27b7ac";
+    const vaultId = "aa".repeat(28);
+    const shareAssetName = "0014df107376414441";
+    const shareAssetKey = assetKey(vaultId, shareAssetName);
+    const stateBeaconKey = assetKey(vaultId, "5354415445");
+
+    const decoded = decodeConwayTransaction(hexToBytes(REAL_BLAZE_CONWAY_TX_HEX), {
+      strictCanonical: true,
+    });
+    assert.equal(decoded.isValid, true);
+    assert.equal(decoded.body.txBodyHash, EXPECTED_BLAZE_CONWAY_TX_ID);
+    assert.equal(decoded.body.feeLovelace, 500_000n);
+    assert.equal(decoded.body.networkId, 0);
+    assert.equal(decoded.body.validityIntervalStart, 120_000_000n);
+    assert.equal(decoded.body.ttl, 120_000_500n);
+    assert.equal(decoded.body.totalCollateral, 750_000n);
+    // Blaze serialized inputs unsorted inside #6.258 set: [99..#1, 22..#0]
+    assert.deepEqual(decoded.body.inputs, [
+      { transactionId: "99".repeat(32), outputIndex: 1 },
+      { transactionId: "22".repeat(32), outputIndex: 0 },
+    ]);
+    assert.deepEqual(decoded.body.referenceInputs, [{ transactionId: "77".repeat(32), outputIndex: 0 }]);
+    assert.equal(decoded.body.outputs.length, 2);
+    assert.ok(decoded.body.outputs[0]!.inlineDatum !== null, "Expected Babbage map inline datum on STATE output");
+    assert.equal(decoded.body.outputs[1]!.inlineDatum, null);
+    assert.equal(decoded.body.mint[shareAssetKey], 10_000_000n);
+    assert.equal(decoded.body.withdrawals.length, 1);
+    assert.equal(decoded.body.withdrawals[0]!.credential.hash, syncLogicHash);
+    assert.equal(decoded.body.withdrawals[0]!.lovelace, 0n);
+    assert.equal(decoded.witnessSet.redeemers.length, 3);
+
+    const userAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: userVkh },
+      stakeCredential: null,
+    };
+    const stateAddr: Address = {
+      paymentCredential: { type: "Script", hash: stateGuardHash },
+      stakeCredential: null,
+    };
+
+    const userIn: Utxo = {
+      ref: { transactionId: "22".repeat(32), outputIndex: 0 },
+      address: userAddr,
+      value: mkValue(28_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const stateIn: Utxo = {
+      ref: { transactionId: "99".repeat(32), outputIndex: 1 },
+      address: stateAddr,
+      value: mkValue(2_000_000n, { [stateBeaconKey]: 1n }),
+      datum: pdConstr(0, []),
+      referenceScriptHash: null,
+    };
+    const colIn: Utxo = {
+      ref: { transactionId: "55".repeat(32), outputIndex: 0 },
+      address: userAddr,
+      value: mkValue(10_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const evaluated: EvaluatedTx = {
+      plan: emptyPlan({ intent: "BlazeGolden.SyncDeposit" }),
+      sortedInputs: [userIn, stateIn],
+      resolvedCollateralInputs: [colIn],
+      indexedSpendRedeemers: [{ index: 1, redeemer: pdConstr(0, []) }],
+      txHex: REAL_BLAZE_CONWAY_TX_HEX,
+      txBodyHex: decoded.body.rawBodyHex,
+      txBodyHash: decoded.body.txBodyHash,
+      exUnits: {
+        "spend:1": { mem: 100_000n, steps: 25_000_000n },
+        "mint:0": { mem: 120_000n, steps: 30_000_000n },
+        "withdraw:0": { mem: 200_000n, steps: 50_000_000n },
+      },
+      feeLovelace: 500_000n,
+    };
+
+    const approval = verifyWalletEffects(evaluated, {
+      userCredentials: [userAddr.paymentCredential],
+      allowedWithdrawZeroScripts: [syncLogicHash],
+      expectedMint: { [shareAssetKey]: 10_000_000n },
+      allowedSigners: [userVkh],
+      networkId: 0,
+      maxFeeLovelace: 2_000_000n,
+      maxValidityWindowSlots: 1_000n,
+    });
+    assert.equal(approval.txBodyHash, EXPECTED_BLAZE_CONWAY_TX_ID);
+    assert.equal(approval.feeLovelace, 500_000n);
+    assert.equal(approval.userNetDeltas.lovelace, -10_500_000n);
+    assert.equal(approval.userNetDeltas[shareAssetKey], 10_000_000n);
+
+    // Fail-closed: omitting syncLogic from allowedWithdrawZeroScripts must reject
+    assert.throws(
+      () =>
+        verifyWalletEffects(evaluated, {
+          userCredentials: [userAddr.paymentCredential],
+          allowedWithdrawZeroScripts: [],
+          expectedMint: { [shareAssetKey]: 10_000_000n },
+          allowedSigners: [userVkh],
+          networkId: 0,
+        }),
+      /unauthorized withdrawal script/,
+    );
+  });
 });

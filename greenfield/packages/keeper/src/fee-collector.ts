@@ -32,7 +32,7 @@ import {
   buildStateUtxoFromRead, collectAllowedSigners, collectRoleAuthWithdrawScripts,
   collectVaultCip113Protocols, computeSnappedValidityWindow, decodeOrReconstructStateDatum,
   dedupHashes, enrichManagedCompanionCustody, enrichManagedStateUtxo, floorPosixMsToSlotStart,
-  formatError, isKeeperOwnedAddress, mergeGlobalRefs, outRefKey, parseManagedValuationFromRead, parseOutRef,
+  formatError, isBadInputsUtxoError, isKeeperOwnedAddress, mergeGlobalRefs, outRefKey, parseManagedValuationFromRead, parseOutRef,
   refreshPinnedExpectedBasis, resolveAnchoredSlotMs, resolveRoleWitness, safeNowMs, utxoHasPolicy,
 } from "./utils.ts";
 
@@ -685,9 +685,10 @@ export class FeeCollectorWorker {
         const txHash = await this.adapter.submitTx(signed);
 
         if (planned.usesCheckpointNav) this.lastCheckpointMs.set(vault.vaultId.toLowerCase(), now);
+        const spentStateRef = outRefKey(stateUtxo.ref);
         if (planned.safety !== undefined) {
           this.emit({ type: "safety_checkpoint", vaultId: vault.vaultId, txHash, reason: planned.safety.reason, targetHealth: planned.safety.targetHealth, timestampMs: now });
-          return { kind: "submitted", action: "safety_checkpoint", mode: "CheckpointOnly", safetyReason: planned.safety.reason, txHash, itemCount: 1 };
+          return { kind: "submitted", action: "safety_checkpoint", mode: "CheckpointOnly", safetyReason: planned.safety.reason, txHash, spentStateRef, itemCount: 1 };
         }
         this.emit({
           type: "fee_collected", vaultId: vault.vaultId, txHash, mode: planned.mode,
@@ -695,8 +696,11 @@ export class FeeCollectorWorker {
           ...(planned.expectedPayout?.feeShares !== undefined ? { feeShares: planned.expectedPayout.feeShares } : {}),
           timestampMs: now,
         });
-        return { kind: "submitted", action: "fee_collected", mode: planned.mode, txHash, itemCount: 1 };
+        return { kind: "submitted", action: "fee_collected", mode: planned.mode, txHash, spentStateRef, itemCount: 1 };
       } catch (err) {
+        if (isBadInputsUtxoError(err)) {
+          return this.skip(vault.vaultId, "contention_retry", now);
+        }
         return this.fail(vault.vaultId, formatError(err), now);
       }
     }

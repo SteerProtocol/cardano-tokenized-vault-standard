@@ -40,13 +40,44 @@ export class SqliteIndexerStore extends BaseIndexerStore {
       this.sqlite.exec("PRAGMA synchronous = NORMAL;");
     }
     this.sqlite.exec("PRAGMA busy_timeout = 5000;");
+    // Pre-DDL idempotent upgrade for pre-O2 SQLite databases lacking `nav_snapshots.invalidated_slot`
+    // so SCHEMA_DDL can safely create `idx_nav_snapshots_vault_inv_slot` on existing tables.
+    const existingNavTable = this.sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nav_snapshots'")
+      .get() as { name?: string } | undefined;
+    if (existingNavTable?.name === "nav_snapshots") {
+      const preNavCols = this.sqlite
+        .prepare("PRAGMA table_info(nav_snapshots)")
+        .all() as { name: string }[];
+      if (!preNavCols.some((c) => c.name === "invalidated_slot")) {
+        this.sqlite.exec("ALTER TABLE nav_snapshots ADD COLUMN invalidated_slot INTEGER");
+      }
+    }
     this.sqlite.exec(SCHEMA_DDL);
-    // Idempotent upgrade for pre-O2 SQLite databases lacking `nav_snapshots.invalidated_slot`
+    // Idempotent additive column upgrades for existing SQLite databases
     const navCols = this.sqlite
       .prepare("PRAGMA table_info(nav_snapshots)")
       .all() as { name: string }[];
     if (!navCols.some((c) => c.name === "invalidated_slot")) {
       this.sqlite.exec("ALTER TABLE nav_snapshots ADD COLUMN invalidated_slot INTEGER");
+    }
+    const stateCols = this.sqlite
+      .prepare("PRAGMA table_info(vault_states)")
+      .all() as { name: string }[];
+    if (!stateCols.some((c) => c.name === "state_address_hex")) {
+      this.sqlite.exec("ALTER TABLE vault_states ADD COLUMN state_address_hex TEXT");
+    }
+    if (!stateCols.some((c) => c.name === "state_assets_json")) {
+      this.sqlite.exec("ALTER TABLE vault_states ADD COLUMN state_assets_json TEXT");
+    }
+    const claimCols = this.sqlite
+      .prepare("PRAGMA table_info(claims)")
+      .all() as { name: string }[];
+    if (!claimCols.some((c) => c.name === "utxo_value_json")) {
+      this.sqlite.exec("ALTER TABLE claims ADD COLUMN utxo_value_json TEXT");
+    }
+    if (!claimCols.some((c) => c.name === "raw_datum_cbor")) {
+      this.sqlite.exec("ALTER TABLE claims ADD COLUMN raw_datum_cbor TEXT");
     }
   }
 

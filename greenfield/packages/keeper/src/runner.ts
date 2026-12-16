@@ -1,13 +1,15 @@
 // CVS-WIRE-3 Keeper Orchestrator (`KeeperRunner`).
-// Coordinates `PullOracleNavPublisher`, `SettleBatchWorker`, `ClaimDeliveryWorker`,
-// `ExpiryRecoveryWorker`, and `FeeCollectorWorker` with deterministic `runOnce()` ticks,
-// `start()`/`stop()` polling loop, exponential backoff, per-vault circuit breaker
-// (`maxConsecutiveFailures`, `cooldownMs`), and structured `KeeperTelemetryEvent` telemetry hook.
+// Coordinates `PullOracleNavPublisher`, `EpochKeeperWorker`, `SettleBatchWorker`,
+// `ClaimDeliveryWorker`, `ExpiryRecoveryWorker`, and `FeeCollectorWorker` with deterministic
+// `runOnce()` ticks, `start()`/`stop()` polling loop, exponential backoff, per-(vaultId, worker)
+// circuit breakers, pending STATE UTxO confirmation guards, live ConfigDatum reload on
+// `config_version_mismatch`, and structured `KeeperTelemetryEvent` telemetry hook.
 // STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
-import type { Hash28 } from "@cvs/core";
+import { decodePlutusData, hexToBytes, type Hash28 } from "@cvs/core";
 import type { CvsClient } from "@cvs/client";
-import type { TxAdapter } from "@cvs/tx";
+import { decodeConfigDatum } from "@cvs/schemas";
+import { hexEq, type TxAdapter } from "@cvs/tx";
 import { ClaimDeliveryWorker } from "./claims.ts";
 import { EpochKeeperWorker } from "./epoch-keeper.ts";
 import { FeeCollectorWorker } from "./fee-collector.ts";
@@ -20,14 +22,46 @@ import type {
   KeeperTelemetryHook,
   KeeperTickResult,
   KeeperWalletConfig,
+  KeeperWorkerKind,
   VaultKeeperActionResult,
   VaultKeeperConfig,
 } from "./types.ts";
-import { formatError, safeNowMs } from "./utils.ts";
+import {
+  PendingSpendTracker,
+  formatError,
+  isBadInputsUtxoError,
+  safeNowMs,
+} from "./utils.ts";
 
 interface CircuitState {
   consecutiveFailures: number;
   openUntilMs: bigint | null;
+}
+
+export type VaultWorkerName = "nav" | "epoch" | "settler" | "claims" | "recovery" | "fees";
+
+const ALL_VAULT_WORKERS: readonly VaultWorkerName[] = [
+  "nav",
+  "epoch",
+  "settler",
+  "claims",
+  "recovery",
+  "fees",
+];
+
+function toKeeperWorkerKind(worker: VaultWorkerName): KeeperWorkerKind {
+  switch (worker) {
+    case "nav":
+      return "nav-publisher";
+    case "fees":
+      return "fee-collector";
+    default:
+      return worker;
+  }
+}
+
+function workerCircuitKey(vaultId: Hash28, worker: VaultWorkerName): string {
+  return `${vaultId.toLowerCase()}:${worker}`;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
@@ -44,10 +78,18 @@ export interface KeeperRunnerOptions {
   readonly maxBackoffMs?: number;
   readonly maxConsecutiveFailures?: number;
   readonly cooldownMs?: number;
+  /**
+   * Optional TTL in ms to hold a spent vault `STATE` OutRef as pending confirmation across ticks
+   * (cleared immediately once `client.readVault` reports a newer `stateRef`).
+   * Defaults to `0` (disabled) for raw `KeeperRunner` instances; `runKeeperDaemon` sets `90_000` ms.
+   */
+  readonly pendingStateTtlMs?: number;
   readonly maxBasisRetries?: number;
   readonly maxClaimsPerTx?: number;
   readonly maxRecoveriesPerTick?: number;
   readonly maxEscrowsPerTx?: number;
+  /** Cooldown in ms before `ExpiryRecoveryWorker` retries a failed request/escrow OutRef (default: `60_000`). */
+  readonly failedOutRefCooldownMs?: number;
   /** Run only `ClaimDeliveryWorker` (disables nav-publisher, settler, recovery, and fee-collector). */
   readonly claimsOnly?: boolean;
   /** Enable `PullOracleNavPublisher` for vaults with `vault.navPublisher` configured (default: `true` unless `claimsOnly`). */
@@ -73,11 +115,13 @@ export class KeeperRunner {
   readonly recovery: ExpiryRecoveryWorker;
   readonly feeCollector: FeeCollectorWorker;
 
-  private readonly vaults: readonly VaultKeeperConfig[];
+  private readonly client: CvsClient;
+  private readonly vaults: VaultKeeperConfig[];
   private readonly pollIntervalMs: number;
   private readonly maxBackoffMs: number;
   private readonly maxConsecutiveFailures: number;
   private readonly cooldownMs: number;
+  private readonly pendingStateTtlMs: number;
   private readonly claimsOnly: boolean;
   private readonly enableNavPublisher: boolean;
   private readonly enableEpochKeeper: boolean;
@@ -89,8 +133,12 @@ export class KeeperRunner {
   private readonly onEvent?: KeeperTelemetryHook;
   private readonly onTick?: (result: KeeperTickResult, durationMs: number) => void;
 
-  private readonly vaultCircuits = new Map<string, CircuitState>();
+  private readonly workerCircuits = new Map<string, CircuitState>();
   private readonly claimsCircuit: CircuitState = { consecutiveFailures: 0, openUntilMs: null };
+  private readonly pendingStateTracker: PendingSpendTracker;
+  private readonly pendingStateByVault = new Map<string, string>();
+  private _lastTickCompletedAtMs: number | null = null;
+  private _startedAtMs: number | null = null;
   private running = false;
   private loopGen = 0;
   private abortController: AbortController | null = null;
@@ -103,6 +151,7 @@ export class KeeperRunner {
     const maxBackoffMs = opts.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
     const maxConsecutiveFailures = opts.maxConsecutiveFailures ?? DEFAULT_MAX_CONSECUTIVE_FAILURES;
     const cooldownMs = opts.cooldownMs ?? DEFAULT_COOLDOWN_MS;
+    const pendingStateTtlMs = opts.pendingStateTtlMs ?? 0;
 
     if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 1) {
       throw new Error(`Invalid pollIntervalMs: ${String(pollIntervalMs)}`);
@@ -116,20 +165,20 @@ export class KeeperRunner {
     if (!Number.isSafeInteger(cooldownMs) || cooldownMs < 0) {
       throw new Error(`Invalid cooldownMs: ${String(cooldownMs)}`);
     }
+    if (!Number.isSafeInteger(pendingStateTtlMs) || pendingStateTtlMs < 0) {
+      throw new Error(`Invalid pendingStateTtlMs: ${String(pendingStateTtlMs)}`);
+    }
 
+    this.client = opts.client;
     this.vaults = opts.vaults.map((v) =>
       v.nowMs === undefined && opts.nowMs !== undefined ? { ...v, nowMs: opts.nowMs } : v,
     );
-    for (const v of this.vaults) {
-      const k = v.vaultId.toLowerCase();
-      if (!this.vaultCircuits.has(k)) {
-        this.vaultCircuits.set(k, { consecutiveFailures: 0, openUntilMs: null });
-      }
-    }
     this.pollIntervalMs = pollIntervalMs;
     this.maxBackoffMs = maxBackoffMs;
     this.maxConsecutiveFailures = maxConsecutiveFailures;
     this.cooldownMs = cooldownMs;
+    this.pendingStateTtlMs = pendingStateTtlMs;
+    this.pendingStateTracker = new PendingSpendTracker(pendingStateTtlMs);
     this.claimsOnly = opts.claimsOnly === true;
     this.enableNavPublisher = this.claimsOnly ? false : (opts.enableNavPublisher ?? true);
     this.enableEpochKeeper = this.claimsOnly ? false : (opts.enableEpochKeeper ?? false);
@@ -140,6 +189,15 @@ export class KeeperRunner {
     this.nowMs = opts.nowMs;
     this.onEvent = opts.onEvent;
     this.onTick = opts.onTick;
+
+    for (const v of this.vaults) {
+      for (const w of this.getEnabledWorkersForVault(v)) {
+        const k = workerCircuitKey(v.vaultId, w);
+        if (!this.workerCircuits.has(k)) {
+          this.workerCircuits.set(k, { consecutiveFailures: 0, openUntilMs: null });
+        }
+      }
+    }
 
     this.navPublisher = new PullOracleNavPublisher({
       client: opts.client,
@@ -182,6 +240,9 @@ export class KeeperRunner {
         ? { maxRecoveriesPerTick: opts.maxRecoveriesPerTick }
         : {}),
       ...(opts.maxEscrowsPerTx !== undefined ? { maxEscrowsPerTx: opts.maxEscrowsPerTx } : {}),
+      ...(opts.failedOutRefCooldownMs !== undefined
+        ? { failedOutRefCooldownMs: opts.failedOutRefCooldownMs }
+        : {}),
       ...(opts.onEvent !== undefined ? { onEvent: opts.onEvent } : {}),
     });
 
@@ -194,6 +255,35 @@ export class KeeperRunner {
     });
   }
 
+  private getEnabledWorkersForVault(vault: VaultKeeperConfig): VaultWorkerName[] {
+    const out: VaultWorkerName[] = [];
+    if (!this.claimsOnly) {
+      if (
+        this.enableNavPublisher &&
+        vault.navPublisher !== undefined &&
+        vault.navPublisher.enabled !== false
+      ) {
+        out.push("nav");
+      }
+      if (this.enableEpochKeeper && vault.epochKeeper?.enabled === true) {
+        out.push("epoch");
+      }
+      if (this.enableSettler) {
+        out.push("settler");
+      }
+      if (this.enableRecovery) {
+        out.push("recovery");
+      }
+      if (this.enableFeeCollector && vault.feeCollector?.enabled === true) {
+        out.push("fees");
+      }
+    }
+    if (this.enableClaims && vault.config.modules.claimScript !== null) {
+      out.push("claims");
+    }
+    return out;
+  }
+
   private hasActivePerVaultWorkers(): boolean {
     if (this.claimsOnly) return false;
     if (this.enableSettler || this.enableRecovery) return true;
@@ -203,16 +293,10 @@ export class KeeperRunner {
     ) {
       return true;
     }
-    if (
-      this.enableEpochKeeper &&
-      this.vaults.some((v) => v.epochKeeper?.enabled === true)
-    ) {
+    if (this.enableEpochKeeper && this.vaults.some((v) => v.epochKeeper?.enabled === true)) {
       return true;
     }
-    if (
-      this.enableFeeCollector &&
-      this.vaults.some((v) => v.feeCollector?.enabled === true)
-    ) {
+    if (this.enableFeeCollector && this.vaults.some((v) => v.feeCollector?.enabled === true)) {
       return true;
     }
     return false;
@@ -226,12 +310,12 @@ export class KeeperRunner {
     return safeNowMs(this.nowMs ?? this.vaults[0]?.nowMs);
   }
 
-  private getVaultCircuit(vaultId: Hash28): CircuitState {
-    const k = vaultId.toLowerCase();
-    let st = this.vaultCircuits.get(k);
+  private getWorkerCircuit(vaultId: Hash28, worker: VaultWorkerName): CircuitState {
+    const k = workerCircuitKey(vaultId, worker);
+    let st = this.workerCircuits.get(k);
     if (!st) {
       st = { consecutiveFailures: 0, openUntilMs: null };
-      this.vaultCircuits.set(k, st);
+      this.workerCircuits.set(k, st);
     }
     return st;
   }
@@ -248,12 +332,38 @@ export class KeeperRunner {
     return this.running;
   }
 
-  getConsecutiveFailures(vaultId?: Hash28): number {
+  /** Wall-clock UNIX ms timestamp of the last completed `runOnce()` tick, or `null` before first completion. */
+  get lastTickCompletedAtMs(): number | null {
+    return this._lastTickCompletedAtMs;
+  }
+
+  /** Wall-clock UNIX ms timestamp when `start()` was invoked, or `null` when stopped. */
+  get startedAtMs(): number | null {
+    return this._startedAtMs;
+  }
+
+  /** Inspect the live (possibly reloaded) `VaultKeeperConfig` for a given `vaultId`. */
+  getVaultConfig(vaultId: Hash28): VaultKeeperConfig | undefined {
+    const target = vaultId.toLowerCase();
+    return this.vaults.find((v) => v.vaultId.toLowerCase() === target);
+  }
+
+  getConsecutiveFailures(vaultId?: Hash28, worker?: VaultWorkerName): number {
+    if (vaultId !== undefined && worker !== undefined) {
+      return this.workerCircuits.get(workerCircuitKey(vaultId, worker))?.consecutiveFailures ?? 0;
+    }
     if (vaultId !== undefined) {
-      return this.vaultCircuits.get(vaultId.toLowerCase())?.consecutiveFailures ?? 0;
+      const prefix = `${vaultId.toLowerCase()}:`;
+      let maxFailures = 0;
+      for (const [k, st] of this.workerCircuits) {
+        if (k.startsWith(prefix) && st.consecutiveFailures > maxFailures) {
+          maxFailures = st.consecutiveFailures;
+        }
+      }
+      return maxFailures;
     }
     let maxFailures = this.claimsCircuit.consecutiveFailures;
-    for (const st of this.vaultCircuits.values()) {
+    for (const st of this.workerCircuits.values()) {
       if (st.consecutiveFailures > maxFailures) {
         maxFailures = st.consecutiveFailures;
       }
@@ -261,33 +371,58 @@ export class KeeperRunner {
     return maxFailures;
   }
 
-  isCircuitOpen(nowMs?: bigint, vaultId?: Hash28): boolean {
+  isCircuitOpen(nowMs?: bigint, vaultId?: Hash28, worker?: VaultWorkerName): boolean {
     const now = nowMs ?? this.currentNowMs();
-    if (vaultId !== undefined) {
-      const st = this.vaultCircuits.get(vaultId.toLowerCase());
+    if (vaultId !== undefined && worker !== undefined) {
+      const st = this.workerCircuits.get(workerCircuitKey(vaultId, worker));
       return st !== undefined && this.isStateOpen(st, now);
     }
-    if (this.vaults.length === 0 || this.isClaimsOnlyMode()) {
+    if (vaultId !== undefined) {
+      const vault = this.getVaultConfig(vaultId);
+      if (vault === undefined) return false;
+      const enabled = this.getEnabledWorkersForVault(vault);
+      if (enabled.length === 0) return false;
+      return enabled.every((w) => this.isStateOpen(this.getWorkerCircuit(vault.vaultId, w), now));
+    }
+    if (this.vaults.length === 0) {
       return this.isStateOpen(this.claimsCircuit, now);
     }
+    let checkedAny = false;
     for (const v of this.vaults) {
-      if (!this.isStateOpen(this.getVaultCircuit(v.vaultId), now)) {
-        return false;
+      const enabled = this.getEnabledWorkersForVault(v);
+      for (const w of enabled) {
+        checkedAny = true;
+        if (!this.isStateOpen(this.getWorkerCircuit(v.vaultId, w), now)) {
+          return false;
+        }
       }
+    }
+    if (!checkedAny) {
+      return this.isClaimsOnlyMode() ? this.isStateOpen(this.claimsCircuit, now) : false;
     }
     return true;
   }
 
-  resetCircuitBreaker(vaultId?: Hash28): void {
-    if (vaultId !== undefined) {
-      const st = this.vaultCircuits.get(vaultId.toLowerCase());
+  resetCircuitBreaker(vaultId?: Hash28, worker?: VaultWorkerName): void {
+    if (vaultId !== undefined && worker !== undefined) {
+      const st = this.workerCircuits.get(workerCircuitKey(vaultId, worker));
       if (st) {
         st.consecutiveFailures = 0;
         st.openUntilMs = null;
       }
       return;
     }
-    for (const st of this.vaultCircuits.values()) {
+    if (vaultId !== undefined) {
+      for (const w of ALL_VAULT_WORKERS) {
+        const st = this.workerCircuits.get(workerCircuitKey(vaultId, w));
+        if (st) {
+          st.consecutiveFailures = 0;
+          st.openUntilMs = null;
+        }
+      }
+      return;
+    }
+    for (const st of this.workerCircuits.values()) {
       st.consecutiveFailures = 0;
       st.openUntilMs = null;
     }
@@ -308,11 +443,18 @@ export class KeeperRunner {
           }
         }
       };
-      if (this.vaults.length === 0 || this.isClaimsOnlyMode()) {
+      if (this.vaults.length === 0) {
         consider(this.claimsCircuit);
       } else {
+        let consideredAny = false;
         for (const v of this.vaults) {
-          consider(this.getVaultCircuit(v.vaultId));
+          for (const w of this.getEnabledWorkersForVault(v)) {
+            consideredAny = true;
+            consider(this.getWorkerCircuit(v.vaultId, w));
+          }
+        }
+        if (!consideredAny && this.isClaimsOnlyMode()) {
+          consider(this.claimsCircuit);
         }
       }
       if (minRemaining !== null) {
@@ -321,17 +463,24 @@ export class KeeperRunner {
       }
     }
 
-    // Only back off when all currently active (non-open) vaults are experiencing failures
+    // Only back off when all currently active (non-open) vault/worker pairs are experiencing failures
     let activeFailures: number | null = null;
-    if (this.vaults.length === 0 || this.isClaimsOnlyMode()) {
+    if (this.vaults.length === 0) {
       activeFailures = this.claimsCircuit.consecutiveFailures;
     } else {
+      let checkedAny = false;
       for (const v of this.vaults) {
-        const st = this.getVaultCircuit(v.vaultId);
-        if (this.isStateOpen(st, now)) continue;
-        if (activeFailures === null || st.consecutiveFailures < activeFailures) {
-          activeFailures = st.consecutiveFailures;
+        for (const w of this.getEnabledWorkersForVault(v)) {
+          checkedAny = true;
+          const st = this.getWorkerCircuit(v.vaultId, w);
+          if (this.isStateOpen(st, now)) continue;
+          if (activeFailures === null || st.consecutiveFailures < activeFailures) {
+            activeFailures = st.consecutiveFailures;
+          }
         }
+      }
+      if (!checkedAny && this.isClaimsOnlyMode()) {
+        activeFailures = this.claimsCircuit.consecutiveFailures;
       }
     }
 
@@ -342,13 +491,65 @@ export class KeeperRunner {
     return Math.min(this.maxBackoffMs, this.pollIntervalMs * 2 ** exp);
   }
 
+  private recordPendingStateSpend(vaultId: Hash28, spentStateRef: string | undefined): void {
+    if (this.pendingStateTtlMs <= 0 || spentStateRef === undefined || spentStateRef.length === 0) {
+      return;
+    }
+    const refLower = spentStateRef.toLowerCase();
+    const nowNum = Number(this.currentNowMs());
+    this.pendingStateTracker.markSpent(refLower, nowNum, this.pendingStateTtlMs);
+    this.pendingStateByVault.set(vaultId.toLowerCase(), refLower);
+  }
+
+  private async tryReloadVaultConfig(
+    vaultIndex: number,
+    triggerWorker: KeeperWorkerKind,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const vault = this.vaults[vaultIndex];
+    if (vault === undefined) return false;
+    try {
+      const readRes = await this.client.readVault(
+        vault.vaultId,
+        { include: ["snapshot", "context"] },
+        { ...(signal !== undefined ? { signal } : {}) },
+      );
+      const configCbor =
+        readRes.snapshot?.config?.configCbor ?? readRes.context?.configUtxo?.datumCbor ?? null;
+      if (typeof configCbor !== "string" || configCbor.trim().length === 0) {
+        return false;
+      }
+      const decoded = decodeConfigDatum(decodePlutusData(hexToBytes(configCbor.trim())));
+      if (!hexEq(decoded.vaultId, vault.vaultId)) {
+        return false;
+      }
+      if (decoded.configVersion <= vault.config.configVersion) {
+        return false;
+      }
+      const previousConfigVersion = vault.config.configVersion;
+      this.vaults[vaultIndex] = { ...vault, config: decoded };
+      this.emit({
+        type: "config_reloaded",
+        vaultId: vault.vaultId,
+        previousConfigVersion,
+        newConfigVersion: decoded.configVersion,
+        triggerWorker,
+        timestampMs: this.currentNowMs(),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Execute a single deterministic keeper tick across all configured vaults:
    * 1. `PullOracleNavPublisher` per active vault with `navPublisher` configured
-   * 2. `SettleBatchWorker` per active (non-circuit-open) vault
-   * 3. `ClaimDeliveryWorker` across all active vaults
-   * 4. `ExpiryRecoveryWorker` per active vault
-   * 5. `FeeCollectorWorker` per active vault (skipped on vaults whose `stateUtxo` was spent by `SettleBatchWorker`)
+   * 2. `EpochKeeperWorker` per active vault with `epochKeeper.enabled === true`
+   * 3. `SettleBatchWorker` per active vault (skipped if `STATE` spent or pending confirmation)
+   * 4. `ClaimDeliveryWorker` across all active claim-eligible vaults
+   * 5. `ExpiryRecoveryWorker` per active vault
+   * 6. `FeeCollectorWorker` per active vault (skipped if `STATE` spent or pending confirmation)
    * Overlapping calls coalesce onto the in-flight tick so direct/loop invocations never race.
    */
   async runOnce(opts: { readonly signal?: AbortSignal } = {}): Promise<KeeperTickResult> {
@@ -367,23 +568,27 @@ export class KeeperRunner {
   private async executeTick(opts: { readonly signal?: AbortSignal }): Promise<KeeperTickResult> {
     const wallStartMs = Date.now();
     const finish = (result: KeeperTickResult): KeeperTickResult => {
-      this.onTick?.(result, Math.max(0, Date.now() - wallStartMs));
+      const completedAtMs = Date.now();
+      this._lastTickCompletedAtMs = completedAtMs;
+      this.onTick?.(result, Math.max(0, completedAtMs - wallStartMs));
       return result;
     };
     const now = this.currentNowMs();
 
-    // Determine active vaults for this tick (per-vault circuit isolation + half-open probes)
-    const activeVaults: VaultKeeperConfig[] = [];
+    // Determine active (vaultId, worker) pairs for this tick (per-worker isolation + half-open probes)
+    const activeWorkerKeys = new Set<string>();
     for (const vault of this.vaults) {
-      const vc = this.getVaultCircuit(vault.vaultId);
-      if (vc.openUntilMs !== null) {
-        if (now < vc.openUntilMs) {
-          continue;
+      for (const w of this.getEnabledWorkersForVault(vault)) {
+        const st = this.getWorkerCircuit(vault.vaultId, w);
+        if (st.openUntilMs !== null) {
+          if (now < st.openUntilMs) {
+            continue;
+          }
+          // Cooldown elapsed: transition this (vault, worker) to half-open probe
+          st.openUntilMs = null;
         }
-        // Cooldown elapsed: transition this vault to half-open probe
-        vc.openUntilMs = null;
+        activeWorkerKeys.add(workerCircuitKey(vault.vaultId, w));
       }
-      activeVaults.push(vault);
     }
 
     let claimsOpenAtStart = false;
@@ -395,8 +600,11 @@ export class KeeperRunner {
       }
     }
 
+    const hasAnyEnabledVaultWorker = this.vaults.some(
+      (v) => this.getEnabledWorkersForVault(v).length > 0,
+    );
     if (
-      (this.vaults.length > 0 && activeVaults.length === 0) ||
+      (hasAnyEnabledVaultWorker && activeWorkerKeys.size === 0) ||
       (this.vaults.length === 0 && claimsOpenAtStart) ||
       (this.isClaimsOnlyMode() && claimsOpenAtStart)
     ) {
@@ -426,27 +634,46 @@ export class KeeperRunner {
     let epochActions = 0;
     let feesCollected = 0;
 
-    const vaultHadError = new Map<string, boolean>();
-    for (const v of activeVaults) {
-      vaultHadError.set(v.vaultId.toLowerCase(), false);
-    }
+    const workerRan = new Set<string>();
+    const workerFailed = new Set<string>();
+    const configReloadAttempted = new Set<string>();
+
+    const maybeReloadConfig = async (
+      vaultIndex: number,
+      reason: string | undefined,
+      triggerWorker: KeeperWorkerKind,
+    ): Promise<void> => {
+      if (reason !== "config_version_mismatch") return;
+      const v = this.vaults[vaultIndex];
+      if (!v) return;
+      const vk = v.vaultId.toLowerCase();
+      if (configReloadAttempted.has(vk)) return;
+      configReloadAttempted.add(vk);
+      await this.tryReloadVaultConfig(vaultIndex, triggerWorker, opts.signal);
+    };
 
     // 1. PullOracleNavPublisher (skipped in claimsOnly mode or when vault.navPublisher is absent/disabled)
     if (this.enableNavPublisher && !this.claimsOnly) {
-      for (const vault of activeVaults) {
+      for (let i = 0; i < this.vaults.length; i++) {
         if (opts.signal?.aborted) break;
+        const vault = this.vaults[i]!;
         if (!vault.navPublisher || vault.navPublisher.enabled === false) continue;
-        const vk = vault.vaultId.toLowerCase();
+        const wk = workerCircuitKey(vault.vaultId, "nav");
+        if (!activeWorkerKeys.has(wk)) continue;
+        workerRan.add(wk);
         try {
           const res = await this.navPublisher.runVault(vault, {
             ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
           });
           navPublications.push({ ...res, vaultId: vault.vaultId });
           if (res.kind === "submitted") navPublished += 1;
-          else if (res.kind === "error") vaultHadError.set(vk, true);
+          else if (res.kind === "error") workerFailed.add(wk);
+          else if (res.kind === "skipped") {
+            await maybeReloadConfig(i, res.reason, "nav-publisher");
+          }
         } catch (err) {
           const msg = formatError(err);
-          vaultHadError.set(vk, true);
+          workerFailed.add(wk);
           this.emit({
             type: "nav_error",
             vaultId: vault.vaultId,
@@ -465,29 +692,119 @@ export class KeeperRunner {
       }
     }
 
-    // Shared stateUtxo contention tracker across EpochKeeperWorker, SettleBatchWorker, and FeeCollectorWorker
+    // Cross-tick pending STATE UTxO confirmation check (1B.1):
+    // If a previous tick spent a vault's STATE UTxO and TTL hasn't elapsed, probe `basis.stateRef`
+    // once to skip STATE-spending workers cleanly until the confirmation block lands.
+    const stateUtxoPendingConfirmation = new Set<string>();
+    if (this.pendingStateTtlMs > 0 && this.pendingStateByVault.size > 0 && !this.claimsOnly) {
+      const nowNum = Number(now);
+      for (const vault of this.vaults) {
+        if (opts.signal?.aborted) break;
+        const vk = vault.vaultId.toLowerCase();
+        const pendingRef = this.pendingStateByVault.get(vk);
+        if (pendingRef === undefined) continue;
+        if (!this.pendingStateTracker.isPending(pendingRef, nowNum)) {
+          this.pendingStateByVault.delete(vk);
+          continue;
+        }
+        const hasActiveStateWorker =
+          activeWorkerKeys.has(workerCircuitKey(vault.vaultId, "epoch")) ||
+          activeWorkerKeys.has(workerCircuitKey(vault.vaultId, "settler")) ||
+          activeWorkerKeys.has(workerCircuitKey(vault.vaultId, "fees"));
+        if (!hasActiveStateWorker) continue;
+        try {
+          const probe = await this.client.readVault(
+            vault.vaultId,
+            { include: [] },
+            { ...(opts.signal !== undefined ? { signal: opts.signal } : {}) },
+          );
+          if (probe.basis.stateRef !== null && probe.basis.stateRef.toLowerCase() === pendingRef) {
+            stateUtxoPendingConfirmation.add(vk);
+          } else {
+            this.pendingStateTracker.clear(pendingRef);
+            this.pendingStateByVault.delete(vk);
+          }
+        } catch {
+          // If the lightweight basis probe fails, fall through so the worker reports the error normally.
+        }
+      }
+    }
+
+    // Shared intra-tick stateUtxo contention tracker across EpochKeeperWorker, SettleBatchWorker, and FeeCollectorWorker
     const stateUtxoSpentBy = new Map<string, "epoch" | "settler">();
 
     // 2. EpochKeeperWorker (skipped in claimsOnly mode or when disabled / vault.epochKeeper.enabled !== true)
     if (this.enableEpochKeeper && !this.claimsOnly) {
-      for (const vault of activeVaults) {
+      for (let i = 0; i < this.vaults.length; i++) {
         if (opts.signal?.aborted) break;
+        const vault = this.vaults[i]!;
         if (vault.epochKeeper?.enabled !== true) continue;
+        const wk = workerCircuitKey(vault.vaultId, "epoch");
+        if (!activeWorkerKeys.has(wk)) continue;
         const vk = vault.vaultId.toLowerCase();
+        if (stateUtxoPendingConfirmation.has(vk)) {
+          this.emit({
+            type: "epoch_skipped",
+            vaultId: vault.vaultId,
+            reason: "state_utxo_pending_confirmation",
+            timestampMs: this.currentNowMs(),
+          });
+          epochResults.push({
+            kind: "skipped",
+            itemCount: 0,
+            reason: "state_utxo_pending_confirmation",
+            vaultId: vault.vaultId,
+          });
+          continue;
+        }
+        workerRan.add(wk);
         try {
           const res = await this.epochKeeper.runVault(vault, {
             ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
           });
+          if (res.kind === "error" && isBadInputsUtxoError(res.error ?? "")) {
+            this.emit({
+              type: "epoch_skipped",
+              vaultId: vault.vaultId,
+              reason: "contention_retry",
+              timestampMs: this.currentNowMs(),
+            });
+            epochResults.push({
+              kind: "skipped",
+              itemCount: 0,
+              reason: "contention_retry",
+              vaultId: vault.vaultId,
+            });
+            continue;
+          }
           epochResults.push({ ...res, vaultId: vault.vaultId });
           if (res.kind === "submitted") {
             epochActions += 1;
             stateUtxoSpentBy.set(vk, "epoch");
+            this.recordPendingStateSpend(vault.vaultId, res.spentStateRef);
           } else if (res.kind === "error") {
-            vaultHadError.set(vk, true);
+            workerFailed.add(wk);
+          } else if (res.kind === "skipped") {
+            await maybeReloadConfig(i, res.reason, "epoch");
           }
         } catch (err) {
+          if (isBadInputsUtxoError(err)) {
+            this.emit({
+              type: "epoch_skipped",
+              vaultId: vault.vaultId,
+              reason: "contention_retry",
+              timestampMs: this.currentNowMs(),
+            });
+            epochResults.push({
+              kind: "skipped",
+              itemCount: 0,
+              reason: "contention_retry",
+              vaultId: vault.vaultId,
+            });
+            continue;
+          }
           const msg = formatError(err);
-          vaultHadError.set(vk, true);
+          workerFailed.add(wk);
           this.emit({
             type: "epoch_error",
             vaultId: vault.vaultId,
@@ -506,11 +823,30 @@ export class KeeperRunner {
       }
     }
 
-    // 3. SettleBatchWorker (skipped if EpochKeeperWorker already spent stateUtxo for this vault)
+    // 3. SettleBatchWorker (skipped if EpochKeeperWorker spent stateUtxo or STATE is pending confirmation)
     if (this.enableSettler && !this.claimsOnly) {
-      for (const vault of activeVaults) {
+      for (let i = 0; i < this.vaults.length; i++) {
         if (opts.signal?.aborted) break;
+        const vault = this.vaults[i]!;
+        const wk = workerCircuitKey(vault.vaultId, "settler");
+        if (!activeWorkerKeys.has(wk)) continue;
         const vk = vault.vaultId.toLowerCase();
+        if (stateUtxoPendingConfirmation.has(vk)) {
+          this.emit({
+            type: "batch_skipped",
+            vaultId: vault.vaultId,
+            reason: "state_utxo_pending_confirmation",
+            candidateCount: 0,
+            timestampMs: this.currentNowMs(),
+          });
+          settled.push({
+            kind: "skipped",
+            itemCount: 0,
+            reason: "state_utxo_pending_confirmation",
+            vaultId: vault.vaultId,
+          });
+          continue;
+        }
         if (stateUtxoSpentBy.has(vk)) {
           this.emit({
             type: "batch_skipped",
@@ -527,16 +863,55 @@ export class KeeperRunner {
           });
           continue;
         }
+        workerRan.add(wk);
         try {
           const res = await this.settler.runVault(vault, {
             ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
           });
+          if (res.kind === "error" && isBadInputsUtxoError(res.error ?? "")) {
+            this.emit({
+              type: "batch_skipped",
+              vaultId: vault.vaultId,
+              reason: "contention_retry",
+              candidateCount: 0,
+              timestampMs: this.currentNowMs(),
+            });
+            settled.push({
+              kind: "skipped",
+              itemCount: 0,
+              reason: "contention_retry",
+              vaultId: vault.vaultId,
+            });
+            continue;
+          }
           settled.push({ ...res, vaultId: vault.vaultId });
-          if (res.kind === "submitted") stateUtxoSpentBy.set(vk, "settler");
-          else if (res.kind === "error") vaultHadError.set(vk, true);
+          if (res.kind === "submitted") {
+            stateUtxoSpentBy.set(vk, "settler");
+            this.recordPendingStateSpend(vault.vaultId, res.spentStateRef);
+          } else if (res.kind === "error") {
+            workerFailed.add(wk);
+          } else if (res.kind === "skipped") {
+            await maybeReloadConfig(i, res.reason, "settler");
+          }
         } catch (err) {
+          if (isBadInputsUtxoError(err)) {
+            this.emit({
+              type: "batch_skipped",
+              vaultId: vault.vaultId,
+              reason: "contention_retry",
+              candidateCount: 0,
+              timestampMs: this.currentNowMs(),
+            });
+            settled.push({
+              kind: "skipped",
+              itemCount: 0,
+              reason: "contention_retry",
+              vaultId: vault.vaultId,
+            });
+            continue;
+          }
           const msg = formatError(err);
-          vaultHadError.set(vk, true);
+          workerFailed.add(wk);
           this.emit({
             type: "worker_error",
             worker: "settler",
@@ -549,35 +924,58 @@ export class KeeperRunner {
       }
     }
 
-    // 3. ClaimDeliveryWorker
+    // 4. ClaimDeliveryWorker
     let claimsRan = false;
     let claimsAllFailed = false;
+    const claimsActiveVaults = this.vaults.filter(
+      (v) =>
+        v.config.modules.claimScript !== null &&
+        activeWorkerKeys.has(workerCircuitKey(v.vaultId, "claims")),
+    );
+    const anyClaimScriptConfigured = this.vaults.some((v) => v.config.modules.claimScript !== null);
+    const claimsInputVaults =
+      claimsActiveVaults.length > 0
+        ? claimsActiveVaults
+        : !anyClaimScriptConfigured && this.vaults.length > 0
+          ? this.vaults
+          : [];
     const claimEligibleVaultKeys = new Set<string>(
-      activeVaults
-        .filter((v) => v.config.modules.claimScript !== null)
-        .map((v) => v.vaultId.toLowerCase()),
+      claimsActiveVaults.map((v) => v.vaultId.toLowerCase()),
     );
     const claimFailedVaultKeys = new Set<string>();
     const claimSucceededOrIdleVaultKeys = new Set<string>();
     let hasUnattributedClaimError = false;
-    if (this.enableClaims && !claimsOpenAtStart && activeVaults.length > 0 && !opts.signal?.aborted) {
+    if (
+      this.enableClaims &&
+      !claimsOpenAtStart &&
+      claimsInputVaults.length > 0 &&
+      !opts.signal?.aborted
+    ) {
       claimsRan = true;
+      for (const v of claimsActiveVaults) {
+        workerRan.add(workerCircuitKey(v.vaultId, "claims"));
+      }
       try {
-        const resList = await this.claims.run(activeVaults, {
+        const resList = await this.claims.run(claimsInputVaults, {
           ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
         });
         for (const res of resList) {
           claims.push(res);
           const vk = res.vaultId?.toLowerCase();
           if (res.kind === "error") {
-            if (vk !== undefined && vaultHadError.has(vk)) {
+            if (vk !== undefined && claimEligibleVaultKeys.has(vk)) {
               claimFailedVaultKeys.add(vk);
-              vaultHadError.set(vk, true);
+              workerFailed.add(`${vk}:claims`);
             } else {
               hasUnattributedClaimError = true;
             }
           } else if (vk !== undefined) {
             claimSucceededOrIdleVaultKeys.add(vk);
+          }
+        }
+        if (hasUnattributedClaimError && claimSucceededOrIdleVaultKeys.size === 0) {
+          for (const vk of claimEligibleVaultKeys) {
+            workerFailed.add(`${vk}:claims`);
           }
         }
         // M2: Only attribute a global claimsCircuit failure when EVERY active claim-eligible vault
@@ -595,6 +993,9 @@ export class KeeperRunner {
       } catch (err) {
         const msg = formatError(err);
         claimsAllFailed = true;
+        for (const vk of claimEligibleVaultKeys) {
+          workerFailed.add(`${vk}:claims`);
+        }
         this.emit({
           type: "worker_error",
           worker: "claims",
@@ -605,22 +1006,25 @@ export class KeeperRunner {
       }
     }
 
-    // 4. ExpiryRecoveryWorker
+    // 5. ExpiryRecoveryWorker
     if (this.enableRecovery && !this.claimsOnly) {
-      for (const vault of activeVaults) {
+      for (let i = 0; i < this.vaults.length; i++) {
         if (opts.signal?.aborted) break;
-        const vk = vault.vaultId.toLowerCase();
+        const vault = this.vaults[i]!;
+        const wk = workerCircuitKey(vault.vaultId, "recovery");
+        if (!activeWorkerKeys.has(wk)) continue;
+        workerRan.add(wk);
         try {
           const resList = await this.recovery.runVault(vault, {
             ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
           });
           for (const res of resList) {
             recoveries.push({ ...res, vaultId: vault.vaultId });
-            if (res.kind === "error") vaultHadError.set(vk, true);
+            if (res.kind === "error") workerFailed.add(wk);
           }
         } catch (err) {
           const msg = formatError(err);
-          vaultHadError.set(vk, true);
+          workerFailed.add(wk);
           this.emit({
             type: "worker_error",
             worker: "recovery",
@@ -633,12 +1037,30 @@ export class KeeperRunner {
       }
     }
 
-    // 6. FeeCollectorWorker (skipped in claimsOnly mode or if EpochKeeperWorker / SettleBatchWorker spent stateUtxo!)
+    // 6. FeeCollectorWorker (skipped in claimsOnly mode or if STATE was spent / pending confirmation)
     if (this.enableFeeCollector && !this.claimsOnly) {
-      for (const vault of activeVaults) {
+      for (let i = 0; i < this.vaults.length; i++) {
         if (opts.signal?.aborted) break;
+        const vault = this.vaults[i]!;
         if (vault.feeCollector?.enabled !== true) continue;
+        const wk = workerCircuitKey(vault.vaultId, "fees");
+        if (!activeWorkerKeys.has(wk)) continue;
         const vk = vault.vaultId.toLowerCase();
+        if (stateUtxoPendingConfirmation.has(vk)) {
+          this.emit({
+            type: "fee_skipped",
+            vaultId: vault.vaultId,
+            reason: "state_utxo_pending_confirmation",
+            timestampMs: this.currentNowMs(),
+          });
+          feeCollections.push({
+            kind: "skipped",
+            itemCount: 0,
+            reason: "state_utxo_pending_confirmation",
+            vaultId: vault.vaultId,
+          });
+          continue;
+        }
         const spentBy = stateUtxoSpentBy.get(vk);
         if (spentBy !== undefined) {
           const reason =
@@ -657,16 +1079,53 @@ export class KeeperRunner {
           });
           continue;
         }
+        workerRan.add(wk);
         try {
           const res = await this.feeCollector.runVault(vault, {
             ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
           });
+          if (res.kind === "error" && isBadInputsUtxoError(res.error ?? "")) {
+            this.emit({
+              type: "fee_skipped",
+              vaultId: vault.vaultId,
+              reason: "contention_retry",
+              timestampMs: this.currentNowMs(),
+            });
+            feeCollections.push({
+              kind: "skipped",
+              itemCount: 0,
+              reason: "contention_retry",
+              vaultId: vault.vaultId,
+            });
+            continue;
+          }
           feeCollections.push({ ...res, vaultId: vault.vaultId });
-          if (res.kind === "submitted") feesCollected += 1;
-          else if (res.kind === "error") vaultHadError.set(vk, true);
+          if (res.kind === "submitted") {
+            feesCollected += 1;
+            this.recordPendingStateSpend(vault.vaultId, res.spentStateRef);
+          } else if (res.kind === "error") {
+            workerFailed.add(wk);
+          } else if (res.kind === "skipped") {
+            await maybeReloadConfig(i, res.reason, "fee-collector");
+          }
         } catch (err) {
+          if (isBadInputsUtxoError(err)) {
+            this.emit({
+              type: "fee_skipped",
+              vaultId: vault.vaultId,
+              reason: "contention_retry",
+              timestampMs: this.currentNowMs(),
+            });
+            feeCollections.push({
+              kind: "skipped",
+              itemCount: 0,
+              reason: "contention_retry",
+              vaultId: vault.vaultId,
+            });
+            continue;
+          }
           const msg = formatError(err);
-          vaultHadError.set(vk, true);
+          workerFailed.add(wk);
           this.emit({
             type: "fee_error",
             vaultId: vault.vaultId,
@@ -704,30 +1163,32 @@ export class KeeperRunner {
         consecutiveFailures: this.getConsecutiveFailures(),
       });
     }
-    let emittedVaultCircuitOpen = false;
-    const claimsOnlyMode = this.isClaimsOnlyMode();
 
-    for (const vault of activeVaults) {
-      const vk = vault.vaultId.toLowerCase();
-      const vc = this.getVaultCircuit(vault.vaultId);
-      const failed = (vaultHadError.get(vk) ?? false) || (claimsOnlyMode && claimsAllFailed);
-      if (failed) {
-        vc.consecutiveFailures += 1;
-        if (vc.consecutiveFailures >= this.maxConsecutiveFailures) {
-          vc.openUntilMs = endNow + BigInt(this.cooldownMs);
-          emittedVaultCircuitOpen = true;
-          this.emit({
-            type: "circuit_breaker_open",
-            vaultId: vault.vaultId,
-            consecutiveFailures: vc.consecutiveFailures,
-            cooldownMs: this.cooldownMs,
-            cooldownUntilMs: vc.openUntilMs,
-            timestampMs: endNow,
-          });
+    let emittedVaultCircuitOpen = false;
+    for (const vault of this.vaults) {
+      for (const w of this.getEnabledWorkersForVault(vault)) {
+        const wk = workerCircuitKey(vault.vaultId, w);
+        if (!workerRan.has(wk)) continue;
+        const st = this.getWorkerCircuit(vault.vaultId, w);
+        if (workerFailed.has(wk)) {
+          st.consecutiveFailures += 1;
+          if (st.consecutiveFailures >= this.maxConsecutiveFailures) {
+            st.openUntilMs = endNow + BigInt(this.cooldownMs);
+            emittedVaultCircuitOpen = true;
+            this.emit({
+              type: "circuit_breaker_open",
+              vaultId: vault.vaultId,
+              worker: toKeeperWorkerKind(w),
+              consecutiveFailures: st.consecutiveFailures,
+              cooldownMs: this.cooldownMs,
+              cooldownUntilMs: st.openUntilMs,
+              timestampMs: endNow,
+            });
+          }
+        } else {
+          st.consecutiveFailures = 0;
+          st.openUntilMs = null;
         }
-      } else {
-        vc.consecutiveFailures = 0;
-        vc.openUntilMs = null;
       }
     }
 
@@ -739,6 +1200,7 @@ export class KeeperRunner {
           if (!emittedVaultCircuitOpen) {
             this.emit({
               type: "circuit_breaker_open",
+              worker: "claims",
               consecutiveFailures: this.claimsCircuit.consecutiveFailures,
               cooldownMs: this.cooldownMs,
               cooldownUntilMs: this.claimsCircuit.openUntilMs,
@@ -772,6 +1234,7 @@ export class KeeperRunner {
   start(): void {
     if (this.running) return;
     this.running = true;
+    this._startedAtMs = Date.now();
     this.loopGen += 1;
     const gen = this.loopGen;
     const controller = new AbortController();
@@ -818,6 +1281,7 @@ export class KeeperRunner {
   /** Stop the background polling loop, abort in-flight work, and cancel any scheduled timer. */
   stop(): void {
     this.running = false;
+    this._startedAtMs = null;
     this.loopGen += 1;
     if (this.sleepAbortController !== null) {
       this.sleepAbortController.abort();
@@ -840,6 +1304,7 @@ export class KeeperRunner {
    */
   async stopAndDrain(): Promise<void> {
     this.running = false;
+    this._startedAtMs = null;
     this.loopGen += 1;
     if (this.sleepAbortController !== null) {
       this.sleepAbortController.abort();

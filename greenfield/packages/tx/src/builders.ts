@@ -1122,6 +1122,8 @@ export interface InitializeVaultParams {
   readonly txUpper?: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
+  /** Optional Plutus V3 script CBOR hex strings (e.g., parameterized `vault_mint(seed)` compiled code) attached to `plan.providedScripts`. */
+  readonly providedScripts?: readonly HexString[];
 }
 
 export function buildInitializeVaultTx(p: InitializeVaultParams): TxPlan {
@@ -1391,6 +1393,9 @@ export function buildInitializeVaultTx(p: InitializeVaultParams): TxPlan {
     requiredSigners,
     certificates,
     validityRange: { validFrom: txLower, validTo: txUpper },
+    ...(p.providedScripts && p.providedScripts.length > 0
+      ? { providedScripts: [...p.providedScripts] }
+      : {}),
   };
 }
 

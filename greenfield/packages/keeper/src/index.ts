@@ -21,11 +21,15 @@ export {
   type RunKeeperDaemonResult,
 } from "./cli.ts";
 export {
+  DEFAULT_PENDING_SPEND_TTL_MS,
+  PendingSpendTracker,
   bech32Decode,
   computeSnappedValidityWindow,
   enrichManagedCompanionCustody,
   enrichManagedStateUtxo,
   extractMatchingPortfolioNav,
+  isBadInputsUtxoError,
+  isTransientProviderError,
   outRefKey,
   parseAddress,
   parseEpochStateDto,

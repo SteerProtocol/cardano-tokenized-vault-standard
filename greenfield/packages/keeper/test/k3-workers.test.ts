@@ -2097,4 +2097,114 @@ describe("@cvs/keeper K3: PullOracleNavPublisher, FeeCollectorWorker & KeeperRun
     assert.equal(oobRes.kind, "skipped");
     assert.equal(oobRes.reason, "invalid_valuation_envelope");
   });
+
+  it("Stage 1B.5: PullOracleNavPublisher emits slotId in serialized positions (from state.managed.positionSlots or explicit override) and validates slotId hex", async () => {
+    const seed = new Uint8Array(32).fill(0x5a);
+    const cfg = makeConfig({ managed: true });
+    const slotIdA = "aa".repeat(32);
+    const slotIdB = "bb".repeat(32);
+    const explicitSlotId = "cc".repeat(32);
+    const st = makeState(cfg, {
+      managed: {
+        strategyNonce: 4n,
+        deployedValue: 30_000_000n,
+        liabilities: 0n,
+        navAnchorNum: 80_000_001n,
+        navAnchorDen: 50_001_000n,
+        positionSlots: [
+          { slotId: slotIdA, adapterHash: "41".repeat(28), deployedPrincipal: 20_000_000n, deadlinePosixMs: null },
+          { slotId: slotIdB, adapterHash: "42".repeat(28), deployedPrincipal: 10_000_000n, deadlinePosixMs: null },
+        ],
+      },
+    });
+    const readResp = makeReadResponse(cfg, st);
+    const postedBodies: Record<string, unknown>[] = [];
+    const client = new CvsClient({
+      baseUrl: "http://indexer.local",
+      fetchFn: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/v1/internal/nav-snapshots") {
+          postedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return new Response(
+            JSON.stringify({
+              id: 42,
+              vaultId: cfg.vaultId,
+              basisKind: "STRATEGY_NONCE",
+              basisKey: "4",
+              asOfSlot: BASE_SLOT,
+              deduplicated: false,
+              dependsOnUtxosCount: 0,
+              createdAt: "2026-01-01T00:00:00Z",
+            }),
+            { status: 201 },
+          );
+        }
+        return new Response(JSON.stringify(readResp), { status: 200 });
+      },
+    });
+    const attestor = createEd25519CommitteeAttestor({
+      networkDomain: NETWORK_DOMAIN,
+      signers: [{ index: 0, privateKeyPkcs8Der: seed }],
+    });
+    const pub = new PullOracleNavPublisher({ client, slotConfig: SLOT_CFG });
+
+    // 1. Auto-populates slotId from state.managed.positionSlots[slotIndex] & honors explicit slotId override
+    const res = await pub.runVault({
+      vaultId: cfg.vaultId,
+      config: cfg,
+      nowMs: () => NOW_MS,
+      navPublisher: {
+        calculator: async () => ({
+          grossAssets: 32_000_000n,
+          totalLiabilities: 0n,
+          positions: [
+            { slotIndex: 0, protocolId: "liqwid", positionType: "supply", assetValue: 21_000_000n, debtValue: 0n },
+            {
+              slotIndex: 1,
+              slotId: explicitSlotId.toUpperCase(),
+              protocolId: "minswap",
+              positionType: "lp",
+              assetValue: 11_000_000n,
+              debtValue: 0n,
+            },
+          ],
+        }),
+        attestor,
+        auth: { bearerToken: "tok" },
+      },
+    });
+    assert.equal(res.kind, "submitted");
+    assert.equal(postedBodies.length, 1);
+    const positions = postedBodies[0]!["positions"] as Array<Record<string, unknown>>;
+    assert.equal(positions.length, 2);
+    assert.equal(positions[0]!["slotIndex"], 0);
+    assert.equal(positions[0]!["slotId"], slotIdA, "slotId must be derived from state.managed.positionSlots[0]");
+    assert.equal(positions[1]!["slotIndex"], 1);
+    assert.equal(positions[1]!["slotId"], explicitSlotId, "explicit slotId must be normalized to lowercase");
+
+    // 2. Malformed slotId fails closed before calling attestor
+    let attestorCalls = 0;
+    const badRes = await pub.runVault({
+      vaultId: cfg.vaultId,
+      config: cfg,
+      nowMs: () => NOW_MS,
+      navPublisher: {
+        calculator: async () => ({
+          grossAssets: 32_000_000n,
+          totalLiabilities: 0n,
+          positions: [
+            { slotIndex: 0, slotId: "not_a_hash32", protocolId: "liqwid", positionType: "supply", assetValue: 10_000n, debtValue: 0n },
+          ],
+        }),
+        attestor: async (c, ctx) => {
+          attestorCalls += 1;
+          return attestor(c, ctx);
+        },
+        auth: { bearerToken: "tok" },
+      },
+    });
+    assert.equal(badRes.kind, "error");
+    assert.match(badRes.error ?? "", /slotId/);
+    assert.equal(attestorCalls, 0);
+  });
 });

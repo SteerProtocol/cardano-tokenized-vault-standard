@@ -2,7 +2,7 @@
 // PullOracleNavPublisher, SettleBatchWorker, ClaimDeliveryWorker, ExpiryRecoveryWorker, FeeCollectorWorker, and KeeperRunner.
 // STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
-import type { Address, ConfigDatum, Credential, Hash28, HexString, OutputReference } from "@cvs/core";
+import type { Address, ConfigDatum, Credential, Hash28, Hash32, HexString, OutputReference } from "@cvs/core";
 import type {
   BasisCursor,
   ExpectedBasis,
@@ -32,6 +32,7 @@ export type KeeperWorkerKind =
   | "runner";
 
 export interface ExternalNavPositionInput {
+  readonly slotId?: Hash32;
   readonly slotIndex: number;
   readonly protocolId: string;
   readonly positionType: string;
@@ -291,9 +292,18 @@ export type KeeperTelemetryEvent =
   | {
       readonly type: "circuit_breaker_open";
       readonly vaultId?: Hash28;
+      readonly worker?: KeeperWorkerKind;
       readonly consecutiveFailures: number;
       readonly cooldownMs: number;
       readonly cooldownUntilMs: bigint;
+      readonly timestampMs: bigint;
+    }
+  | {
+      readonly type: "config_reloaded";
+      readonly vaultId: Hash28;
+      readonly previousConfigVersion: bigint;
+      readonly newConfigVersion: bigint;
+      readonly triggerWorker: KeeperWorkerKind;
       readonly timestampMs: bigint;
     };
 
@@ -333,6 +343,7 @@ export interface VaultKeeperConfig {
 export interface KeeperActionResult {
   readonly kind: "submitted" | "skipped" | "error";
   readonly txHash?: HexString;
+  readonly spentStateRef?: OutRefString;
   readonly itemCount: number;
   readonly reason?: string;
   readonly error?: string;

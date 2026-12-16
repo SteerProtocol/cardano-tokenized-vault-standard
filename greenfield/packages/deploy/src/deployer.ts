@@ -9,10 +9,17 @@
 // (`verifyWalletEffects`) AND cryptographic post-signing witness binding (`verifySignedWitnessBinding`).
 
 import {
+  MODE_ASYNC_ENTRY,
+  MODE_ASYNC_EXIT,
+  MODE_SYNC_ENTRY,
+  MODE_SYNC_EXIT,
   TOKEN_CONFIG_HEX,
   TOKEN_REGISTRY_HEX,
   TOKEN_STATE_HEX,
+  blake2b224Hex,
   bytesToHex,
+  concatBytes,
+  encodePlutusDataHex,
   hexToBytes,
   utf8ToBytes,
   type Address,
@@ -34,6 +41,7 @@ import {
   applyFactoryMint,
   applyVaultMint,
   decodeConfigDatum,
+  encodeConfigDatum,
   moduleSetFromBlueprint,
   requireValidatorHash,
   type Cip68VaultMetadata,
@@ -198,10 +206,54 @@ export interface BootstrapFactoryResult {
   readonly manifest: DeploymentManifestV1;
 }
 
+export interface PublishAndRegisterScriptOptions {
+  readonly label: string;
+  readonly compiledCodeHex: HexString;
+  readonly expectedScriptHash?: Hash28;
+  readonly registerWithdraw?: boolean;
+  readonly excludeOutRefs?: ReadonlySet<string>;
+}
+
+export interface PublishAndRegisterScriptResult {
+  readonly scriptHash: Hash28;
+  readonly refScript: GlobalRefScriptRecord;
+  readonly registerTxHash?: Hash32;
+}
+
+export interface ManagedVaultDeployOptions {
+  readonly valuationValidator: Hash28;
+  readonly maxValuationAgeMs: bigint;
+  readonly maxNavDeviationBps: bigint;
+  readonly allowedAdapters: readonly Hash28[];
+  readonly initialDeployedValue?: bigint;
+  readonly initialLiabilities?: bigint;
+  readonly storageLovelace?: bigint;
+}
+
+export interface DeployVaultFeesOptions {
+  readonly entryBps?: bigint;
+  readonly exitBps?: bigint;
+  readonly managementBps?: bigint;
+  readonly performanceBps?: bigint;
+  readonly feeRecipient?: Address;
+}
+
+export interface DeployVaultGovernanceOptions {
+  readonly admin?: RoleAuth | null;
+  readonly manager?: RoleAuth | null;
+  readonly pauseAuthority?: RoleAuth | null;
+  readonly metadataAuthority?: RoleAuth | null;
+  readonly timelockDelayMs?: bigint;
+  readonly maxPauseDurationMs?: bigint;
+  readonly minReserveTopupLovelace?: bigint;
+}
+
 export interface DeployVaultOptions {
   readonly shareMode: "Cip68Default" | "Cip113Programmable";
   readonly vaultKind?: "sync" | "async" | "hybrid";
   readonly underlying?: Asset;
+  /** Ergonomic alias for `underlying`. */
+  readonly underlyingAsset?: Asset;
   readonly underlyingCip113?: Cip113ProtocolRef | null;
   readonly shareLabel?: string;
   readonly networkDomain?: Hash32;
@@ -211,11 +263,19 @@ export interface DeployVaultOptions {
   readonly exitBps?: bigint;
   readonly managementBps?: bigint;
   readonly performanceBps?: bigint;
+  readonly fees?: DeployVaultFeesOptions;
+  readonly governance?: DeployVaultGovernanceOptions;
+  readonly timelockDelayMs?: bigint;
+  readonly maxTxValidityMs?: bigint;
+  readonly maxRequestTtlMs?: bigint;
   readonly factoryRegistered?: boolean;
   readonly templateVersion?: bigint;
   readonly enableEpoch?: boolean;
   readonly allowlistedSettlers?: readonly RoleAuth[];
+  /** Ergonomic alias for `allowlistedSettlers`. */
+  readonly settlers?: readonly RoleAuth[];
   readonly epochDrainTimeoutMs?: bigint;
+  readonly managed?: ManagedVaultDeployOptions;
   readonly metadata?: Omit<Cip68VaultMetadata, "vaultId" | "underlying" | "factoryPolicy">;
   readonly cip113Shares?: {
     readonly sharePolicy: Hash28;
@@ -224,6 +284,7 @@ export interface DeployVaultOptions {
     readonly thirdPartyValidator?: Hash28 | null;
   };
   readonly cip113?: Cip113TxContext;
+  readonly publishVaultMintRef?: boolean;
   readonly publishIssuanceRefScript?: boolean;
   readonly registerIssuanceLogic?: boolean;
   readonly atomicRegistryInsert?: boolean;
@@ -243,6 +304,7 @@ export interface DeployVaultResult {
   readonly configOutRef: OutputReference;
   readonly stateOutRef: OutputReference;
   readonly metadataOutRef?: OutputReference;
+  readonly vaultMintRef?: GlobalRefScriptRecord;
   readonly issuanceScriptHash?: Hash28;
   readonly issuanceRefOutRef?: OutputReference;
   readonly record: VaultDeploymentRecord;
@@ -1263,6 +1325,210 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
+  // Reusable Custom Plutus V3 Script Publisher & Withdraw-Zero Registrar
+  // --------------------------------------------------------------------------
+
+  async publishAndRegisterScript(
+    opts: PublishAndRegisterScriptOptions,
+  ): Promise<PublishAndRegisterScriptResult> {
+    const compiledCodeHex = opts.compiledCodeHex.toLowerCase();
+    const scriptBytes = hexToBytes(compiledCodeHex);
+    if (scriptBytes.length === 0) {
+      throw new Error(`PublishAndRegisterScript(${opts.label}): compiledCodeHex must be non-empty`);
+    }
+    const scriptHash = blake2b224Hex(
+      concatBytes([new Uint8Array([3]), scriptBytes]),
+    ).toLowerCase();
+    if (
+      opts.expectedScriptHash !== undefined &&
+      scriptHash !== opts.expectedScriptHash.toLowerCase()
+    ) {
+      throw new Error(
+        `PublishAndRegisterScript(${opts.label}): computed Plutus V3 hash ${scriptHash} does not match expectedScriptHash ${opts.expectedScriptHash.toLowerCase()}`,
+      );
+    }
+
+    const pparams = await this.adapter.getProtocolParameters();
+    const coinsPerUtxoByte =
+      pparams.coinsPerUtxoByte > 0n ? pparams.coinsPerUtxoByte : this.coinsPerUtxoByte;
+    const minLovelace = computeReferenceScriptMinLovelace({
+      address: this.holderAddress,
+      scriptCborHex: compiledCodeHex,
+      coinsPerUtxoByte,
+      networkId: this.networkId,
+    });
+    const estimatedFeeLovelace =
+      BigInt(pparams.minFeeA) * BigInt(scriptBytes.length + 500) +
+      BigInt(pparams.minFeeB) +
+      100_000n;
+
+    const payerUtxos = await this.adapter.getUtxosAt(this.payerAddress);
+    const fundingInputs = selectCleanAdaInputs(
+      payerUtxos,
+      minLovelace + estimatedFeeLovelace + DEFAULT_CHANGE_BUFFER_LOVELACE,
+      opts.excludeOutRefs,
+    );
+
+    const pubPlan = buildPublishReferenceScriptTx({
+      scriptHash,
+      scriptCborHex: compiledCodeHex,
+      holderAddress: this.holderAddress,
+      fundingInputs,
+      changeAddress: this.payerAddress,
+      omitChangeOutput: this.adapter.name === "blaze-cardano",
+      minFeeA: BigInt(pparams.minFeeA),
+      minFeeB: BigInt(pparams.minFeeB),
+      coinsPerUtxoByte,
+      networkId: this.networkId,
+    });
+
+    const holderCountedAsUser = this.isAddressCountedAsPayerUser(this.holderAddress);
+    const label = `PublishReferenceScript(${opts.label})`;
+    let verifiedRefOutIndex = -1;
+    let verifiedRefLovelace = 0n;
+
+    const pubRes = await this.executeVerifiedPlan(
+      pubPlan,
+      {
+        userCredentials: [this.payerAddress.paymentCredential],
+        allowedUserStakeCredentials: this.getAllowedUserStakeCredentials(),
+        expectedMint: {},
+        allowedSigners: [],
+        allowReferenceScriptsOnOutputs: true,
+        expectedReferenceScriptHashes: [scriptHash],
+        networkId: this.networkId,
+        maxFeeLovelace: 5_000_000n,
+      },
+      (approval, evaluated) => {
+        assertZeroUnexpectedNativeOutflow(label, approval);
+
+        const decoded = decodeConwayTransaction(hexToBytes(evaluated.txHex), {
+          strictCanonical: false,
+        });
+        const matchingIndices: number[] = [];
+        for (let i = 0; i < decoded.body.outputs.length; i++) {
+          if (decoded.body.outputs[i]!.referenceScriptHash?.toLowerCase() === scriptHash) {
+            matchingIndices.push(i);
+          }
+        }
+        if (matchingIndices.length !== 1) {
+          throw new Error(
+            `${label}: expected exactly 1 output carrying script hash ${scriptHash}, found ${matchingIndices.length}`,
+          );
+        }
+        const refOutIndex = matchingIndices[0]!;
+        const refOutput = decoded.body.outputs[refOutIndex]!;
+        if (!addressesEqualIgnoreCase(refOutput.address, this.holderAddress)) {
+          throw new Error(
+            `${label}: reference script output[${refOutIndex}] address does not match configured holderAddress`,
+          );
+        }
+        const maxRefLovelace = minLovelace + MAX_REF_SCRIPT_OVERAGE_LOVELACE;
+        if (refOutput.value.lovelace < minLovelace || refOutput.value.lovelace > maxRefLovelace) {
+          throw new Error(
+            `${label}: output lovelace ${refOutput.value.lovelace} outside allowed range [${minLovelace}, ${maxRefLovelace}]`,
+          );
+        }
+
+        const expectedNetDelta = holderCountedAsUser
+          ? -approval.feeLovelace
+          : -(refOutput.value.lovelace + approval.feeLovelace);
+        const actualNetDelta = approval.userNetDeltas.lovelace ?? 0n;
+        if (actualNetDelta !== expectedNetDelta) {
+          throw new Error(
+            `${label}: expected exact payer net lovelace delta ${expectedNetDelta}, got ${actualNetDelta}`,
+          );
+        }
+        const expectedNonUserOutputLovelace = holderCountedAsUser ? 0n : refOutput.value.lovelace;
+        const totalNonUserOutputLovelace = decoded.body.outputs.reduce(
+          (sum, out) =>
+            this.isAddressCountedAsPayerUser(out.address) ? sum : sum + out.value.lovelace,
+          0n,
+        );
+        if (totalNonUserOutputLovelace !== expectedNonUserOutputLovelace) {
+          throw new Error(
+            `${label}: total non-user output lovelace ${totalNonUserOutputLovelace} != expected ${expectedNonUserOutputLovelace}`,
+          );
+        }
+
+        verifiedRefOutIndex = refOutIndex;
+        verifiedRefLovelace = refOutput.value.lovelace;
+      },
+    );
+
+    const refScript: GlobalRefScriptRecord = {
+      scriptHash,
+      txHash: pubRes.txHash,
+      outputIndex: verifiedRefOutIndex,
+      sizeBytes: scriptBytes.length,
+      lovelace: verifiedRefLovelace.toString(),
+    };
+
+    let registerTxHash: Hash32 | undefined;
+    if (opts.registerWithdraw) {
+      const alreadyRegistered = this.checkStakeRegistered
+        ? await this.checkStakeRegistered(scriptHash)
+        : false;
+      if (!alreadyRegistered) {
+        const regEstimatedFee =
+          BigInt(pparams.minFeeA) * 540n + BigInt(pparams.minFeeB) + 100_000n;
+        const freshUtxos = await this.adapter.getUtxosAt(this.payerAddress);
+        const regFundingInputs = selectCleanAdaInputs(
+          freshUtxos,
+          this.keyDepositLovelace + regEstimatedFee + DEFAULT_CHANGE_BUFFER_LOVELACE,
+          opts.excludeOutRefs,
+        );
+        const regPlan = buildRegisterWithdrawScriptsTx({
+          scriptHashes: [scriptHash],
+          fundingInputs: regFundingInputs,
+          changeAddress: this.payerAddress,
+          keyDepositLovelace: this.keyDepositLovelace,
+          omitChangeOutput: this.adapter.name === "blaze-cardano",
+          minFeeA: BigInt(pparams.minFeeA),
+          minFeeB: BigInt(pparams.minFeeB),
+          coinsPerUtxoByte,
+          networkId: this.networkId,
+        });
+        const regLabel = `RegisterWithdrawScript(${opts.label})`;
+        const regRes = await this.executeVerifiedPlan(
+          regPlan,
+          {
+            userCredentials: [this.payerAddress.paymentCredential],
+            allowedUserStakeCredentials: this.getAllowedUserStakeCredentials(),
+            expectedMint: {},
+            allowedSigners: [],
+            allowedCertificates: [
+              {
+                kind: "RegisterCredential",
+                credential: { type: "Script", hash: scriptHash },
+              },
+            ],
+            networkId: this.networkId,
+            maxFeeLovelace: 5_000_000n,
+          },
+          (approval) => {
+            assertZeroUnexpectedNativeOutflow(regLabel, approval);
+            const expectedNetDelta = -(this.keyDepositLovelace + approval.feeLovelace);
+            const actualNetDelta = approval.userNetDeltas.lovelace ?? 0n;
+            if (actualNetDelta !== expectedNetDelta) {
+              throw new Error(
+                `${regLabel}: expected exact payer net lovelace delta ${expectedNetDelta}, got ${actualNetDelta}`,
+              );
+            }
+          },
+        );
+        registerTxHash = regRes.txHash;
+      }
+    }
+
+    return {
+      scriptHash,
+      refScript,
+      ...(registerTxHash !== undefined ? { registerTxHash } : {}),
+    };
+  }
+
+  // --------------------------------------------------------------------------
   // Phase 4: Deploy CIP-68 or CIP-113 Vault (Standalone or Factory-Registered)
   // --------------------------------------------------------------------------
 
@@ -1276,10 +1542,36 @@ export class CvsDeployer {
     if (enableEpoch && vaultKind === "sync") {
       throw new Error('deployVault: enableEpoch=true requires vaultKind "async" or "hybrid"');
     }
-    const modules = moduleSetFromBlueprint(this.blueprint, {
+    if (opts.managed !== undefined) {
+      if (
+        opts.managed.initialDeployedValue !== undefined &&
+        opts.managed.initialDeployedValue !== 0n
+      ) {
+        throw new Error(
+          `deployVault: genesis ManagedVault requires initialDeployedValue === 0n (got ${opts.managed.initialDeployedValue})`,
+        );
+      }
+      if (
+        opts.managed.initialLiabilities !== undefined &&
+        opts.managed.initialLiabilities !== 0n
+      ) {
+        throw new Error(
+          `deployVault: genesis ManagedVault requires initialLiabilities === 0n (got ${opts.managed.initialLiabilities})`,
+        );
+      }
+    }
+    const baseModules = moduleSetFromBlueprint(this.blueprint, {
+      ...(opts.managed ? { enableManaged: true } : {}),
       ...(enableEpoch ? { enableEpoch: true } : {}),
     });
-    const underlying: Asset = opts.underlying ?? { kind: "Ada" };
+    const modules: ModuleSet =
+      opts.managed && this.manifest.globalRefScripts.managedLogic
+        ? {
+            ...baseModules,
+            managedLogic: this.manifest.globalRefScripts.managedLogic.scriptHash,
+          }
+        : baseModules;
+    const underlying: Asset = opts.underlying ?? opts.underlyingAsset ?? { kind: "Ada" };
     const shareLabel = opts.shareLabel ?? (underlying.kind === "Ada" ? "svADA" : "svTOKEN");
     const networkDomain = opts.networkDomain ?? defaultNetworkDomain(this.network);
 
@@ -1305,8 +1597,22 @@ export class CvsDeployer {
       pparams.coinsPerUtxoByte > 0n ? pparams.coinsPerUtxoByte : this.coinsPerUtxoByte;
 
     const admin: RoleAuth | null =
-      opts.admin !== undefined ? opts.admin : { kind: "Key", vkh: this.payerKeyHash };
+      opts.governance?.admin !== undefined
+        ? opts.governance.admin
+        : opts.admin !== undefined
+          ? opts.admin
+          : { kind: "Key", vkh: this.payerKeyHash };
+    const manager: RoleAuth | null =
+      opts.governance?.manager !== undefined
+        ? opts.governance.manager
+        : opts.managed
+          ? (admin ?? { kind: "Key", vkh: this.payerKeyHash })
+          : null;
+    if (opts.managed && manager === null) {
+      throw new Error("deployVault: ManagedVault requires a non-null governance.manager");
+    }
     const feeRecipient: Address =
+      opts.fees?.feeRecipient ??
       opts.feeRecipient ??
       (opts.shareMode === "Cip113Programmable" && opts.cip113Shares
         ? {
@@ -1320,9 +1626,26 @@ export class CvsDeployer {
             },
           }
         : this.payerAddress);
+    const entryBps = opts.fees?.entryBps ?? opts.entryBps ?? 0n;
+    const exitBps = opts.fees?.exitBps ?? opts.exitBps ?? 0n;
+    const managementBps = opts.fees?.managementBps ?? opts.managementBps ?? 0n;
+    const performanceBps = opts.fees?.performanceBps ?? opts.performanceBps ?? 0n;
     const allowlistedSettlers: readonly RoleAuth[] | undefined =
       opts.allowlistedSettlers ??
+      opts.settlers ??
       (enableEpoch ? [{ kind: "Key", vkh: this.payerKeyHash }] : undefined);
+    const timelockDelayMs = opts.governance?.timelockDelayMs ?? opts.timelockDelayMs;
+    const activeTimeFees = managementBps > 0n || performanceBps > 0n;
+    const effectiveTxLower =
+      opts.txLower !== undefined
+        ? opts.txLower
+        : activeTimeFees
+          ? opts.txUpper !== undefined
+            ? opts.txUpper > 60_000n
+              ? opts.txUpper - 60_000n
+              : 0n
+            : BigInt(Date.now())
+          : undefined;
 
     const buildPresetAndMetadata = (
       targetVaultId: Hash28,
@@ -1353,11 +1676,26 @@ export class CvsDeployer {
           : {}),
         modules,
         admin,
+        ...(opts.governance?.pauseAuthority !== undefined
+          ? { pauseAuthority: opts.governance.pauseAuthority }
+          : {}),
+        ...(opts.governance?.metadataAuthority !== undefined
+          ? { metadataAuthority: opts.governance.metadataAuthority }
+          : {}),
+        ...(timelockDelayMs !== undefined ? { timelockDelayMs } : {}),
+        ...(opts.governance?.maxPauseDurationMs !== undefined
+          ? { maxPauseDurationMs: opts.governance.maxPauseDurationMs }
+          : {}),
+        ...(opts.governance?.minReserveTopupLovelace !== undefined
+          ? { minReserveTopupLovelace: opts.governance.minReserveTopupLovelace }
+          : {}),
+        ...(opts.maxTxValidityMs !== undefined ? { maxTxValidityMs: opts.maxTxValidityMs } : {}),
+        ...(opts.maxRequestTtlMs !== undefined ? { maxRequestTtlMs: opts.maxRequestTtlMs } : {}),
         feeRecipient,
-        entryBps: opts.entryBps ?? 0n,
-        exitBps: opts.exitBps ?? 0n,
-        managementBps: opts.managementBps ?? 0n,
-        performanceBps: opts.performanceBps ?? 0n,
+        entryBps,
+        exitBps,
+        managementBps,
+        performanceBps,
         vaultId: targetVaultId,
         factoryPolicy,
       };
@@ -1370,8 +1708,25 @@ export class CvsDeployer {
           : {}),
       };
 
-      const preset =
+      const managedExecutionModes =
         vaultKind === "sync"
+          ? MODE_SYNC_ENTRY | MODE_SYNC_EXIT
+          : vaultKind === "async"
+            ? MODE_ASYNC_ENTRY | MODE_ASYNC_EXIT
+            : MODE_SYNC_ENTRY | MODE_SYNC_EXIT | MODE_ASYNC_ENTRY | MODE_ASYNC_EXIT;
+
+      const preset = opts.managed
+        ? cvsPresets.managedVault({
+            ...basePresetParams,
+            ...asyncExtra,
+            manager: manager!,
+            valuationValidator: opts.managed.valuationValidator,
+            maxValuationAgeMs: opts.managed.maxValuationAgeMs,
+            maxNavDeviationBps: opts.managed.maxNavDeviationBps,
+            allowedAdapters: opts.managed.allowedAdapters,
+            executionModes: managedExecutionModes,
+          })
+        : vaultKind === "sync"
           ? cvsPresets.syncVault(basePresetParams)
           : vaultKind === "async"
             ? cvsPresets.asyncVault({ ...basePresetParams, ...asyncExtra, enableSyncFallback: false })
@@ -1399,6 +1754,7 @@ export class CvsDeployer {
       targetVaultId: Hash28,
       targetIssuanceHash: Hash28 | undefined,
       cip113Context: Cip113TxContext | undefined,
+      planProvidedScripts?: readonly HexString[],
     ): {
       readonly basePlan: TxPlan;
       readonly preset: {
@@ -1413,13 +1769,15 @@ export class CvsDeployer {
     } => {
       const { preset, cip68Metadata } = buildPresetAndMetadata(targetVaultId, targetIssuanceHash);
       const DEFAULT_VAULT_OUTPUT_LOVELACE = 2_000_000n;
+      const defaultStorageLovelace = opts.managed ? 6_000_000n : DEFAULT_VAULT_OUTPUT_LOVELACE;
+      const explicitStorageLovelace = opts.storageLovelace ?? opts.managed?.storageLovelace;
 
       let storageLovelace =
-        opts.storageLovelace !== undefined
-          ? opts.storageLovelace > 0n
-            ? opts.storageLovelace
+        explicitStorageLovelace !== undefined
+          ? explicitStorageLovelace > 0n
+            ? explicitStorageLovelace
             : 1n
-          : DEFAULT_VAULT_OUTPUT_LOVELACE;
+          : defaultStorageLovelace;
       let metadataLovelace =
         opts.metadataLovelace !== undefined
           ? opts.metadataLovelace > 0n
@@ -1458,10 +1816,13 @@ export class CvsDeployer {
           registerIssuanceLogic: opts.registerIssuanceLogic,
           atomicRegistryInsert: opts.atomicRegistryInsert,
           cip113: cip113Context,
-          txLower: opts.txLower,
+          txLower: effectiveTxLower,
           txUpper: opts.txUpper,
           slotConfig: this.slotConfig,
           globalRefs,
+          ...(planProvidedScripts && planProvidedScripts.length > 0
+            ? { providedScripts: planProvidedScripts }
+            : {}),
         });
 
         const cfgOut = basePlan.outputs[0]!;
@@ -1483,9 +1844,12 @@ export class CvsDeployer {
         const requiredStorageMinAda =
           exactConfigMinAda > exactStateMinAda ? exactConfigMinAda : exactStateMinAda;
 
-        if (opts.storageLovelace !== undefined && opts.storageLovelace < requiredStorageMinAda) {
+        if (
+          explicitStorageLovelace !== undefined &&
+          explicitStorageLovelace < requiredStorageMinAda
+        ) {
           throw new Error(
-            `DeployVault: storageLovelace (${opts.storageLovelace}) is below Conway minimum UTxO requirement (${requiredStorageMinAda} lovelace: config=${exactConfigMinAda}, state=${exactStateMinAda} at coinsPerUtxoByte=${coinsPerUtxoByte})`,
+            `DeployVault: storageLovelace (${explicitStorageLovelace}) is below Conway minimum UTxO requirement (${requiredStorageMinAda} lovelace: config=${exactConfigMinAda}, state=${exactStateMinAda} at coinsPerUtxoByte=${coinsPerUtxoByte})`,
           );
         }
 
@@ -1529,10 +1893,10 @@ export class CvsDeployer {
         }
 
         const nextStorage =
-          opts.storageLovelace ??
-          (requiredStorageMinAda > DEFAULT_VAULT_OUTPUT_LOVELACE
+          explicitStorageLovelace ??
+          (requiredStorageMinAda > defaultStorageLovelace
             ? requiredStorageMinAda
-            : DEFAULT_VAULT_OUTPUT_LOVELACE);
+            : defaultStorageLovelace);
         const nextMetadata = cip68Metadata
           ? (opts.metadataLovelace ??
             (requiredMetaMinAda > DEFAULT_VAULT_OUTPUT_LOVELACE
@@ -1793,17 +2157,14 @@ export class CvsDeployer {
       storageLovelace,
       metadataLovelace,
       companionLovelace,
-    } = resolveVaultInitPlan(seedUtxo, vaultId, issuanceScriptHash, effectiveCip113);
+    } = resolveVaultInitPlan(seedUtxo, vaultId, issuanceScriptHash, effectiveCip113, providedScripts);
 
     const certDeposits =
       (opts.underlyingCip113 ? this.keyDepositLovelace : 0n) +
       (opts.registerIssuanceLogic ? this.keyDepositLovelace : 0n);
 
     const plan = this.attachChangeAndCollateral(
-      {
-        ...basePlan,
-        providedScripts,
-      },
+      basePlan,
       seedUtxo,
       collateralUtxo,
       certDeposits,
@@ -2027,8 +2388,9 @@ export class CvsDeployer {
       opts.shareMode === "Cip113Programmable" && opts.cip113Shares
         ? opts.cip113Shares.sharePolicy
         : vaultId;
+    const configCbor = encodePlutusDataHex(encodeConfigDatum(config));
 
-    const record: VaultDeploymentRecord = {
+    let record: VaultDeploymentRecord = {
       vaultId,
       shareMode: opts.shareMode,
       factoryRegistered,
@@ -2049,13 +2411,36 @@ export class CvsDeployer {
       ...(opts.underlyingCip113 !== undefined
         ? { underlyingCip113Protocol: opts.underlyingCip113 }
         : {}),
+      configCbor,
     };
 
+    const vaultIdx = this.manifest.vaults.length;
     this.manifest = parseManifest({
       ...this.manifest,
       vaults: [...this.manifest.vaults, record],
     });
     this.checkpoint();
+
+    let vaultMintRef: GlobalRefScriptRecord | undefined;
+    if (opts.publishVaultMintRef) {
+      const pubMint = await this.publishAndRegisterScript({
+        label: `vault_mint(${vaultId.slice(0, 12)})`,
+        compiledCodeHex: vaultScript.compiledCodeHex,
+        expectedScriptHash: vaultId,
+      });
+      vaultMintRef = pubMint.refScript;
+      record = {
+        ...record,
+        vaultMintRef,
+      };
+      const updatedVaults = [...this.manifest.vaults];
+      updatedVaults[vaultIdx] = record;
+      this.manifest = parseManifest({
+        ...this.manifest,
+        vaults: updatedVaults,
+      });
+      this.checkpoint();
+    }
 
     return {
       txHash: res.txHash,
@@ -2064,6 +2449,7 @@ export class CvsDeployer {
       configOutRef,
       stateOutRef,
       ...(metadataOutRef ? { metadataOutRef } : {}),
+      ...(vaultMintRef ? { vaultMintRef } : {}),
       ...(issuanceScriptHash ? { issuanceScriptHash } : {}),
       ...(issuanceRefOutRef ? { issuanceRefOutRef } : {}),
       record,

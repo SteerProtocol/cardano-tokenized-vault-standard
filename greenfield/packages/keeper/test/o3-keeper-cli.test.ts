@@ -38,8 +38,10 @@ import {
   redactKeeperConfig,
   redactUrlSecrets,
   resolveVaultKeeperConfigs,
+  resolveVaultKeeperConfigsWithIndexer,
   runKeeperCli,
   runKeeperDaemon,
+  withTimeout,
   type ExternalNavCalculator,
   type KeeperWalletConfig,
   type ValuationAttestor,
@@ -1272,5 +1274,216 @@ describe("O3 Part 2: cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain
     assert.ok(capturedOpsUrl !== undefined);
     // Ops server must have been closed (connection refused)
     await assert.rejects(() => fetch(`${capturedOpsUrl}/health/live`));
+  });
+
+  it("10. Stage 1B.3 & 1B.4: manifest vaultMintRef, resolveVaultKeeperConfigsWithIndexer, withTimeout, config_reloaded warn log, and /health/ready 503 on tick_stalled", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-1b-"));
+    try {
+      const cfgDatum = makeSampleConfigDatum(H_VID);
+      const cfgCbor = encodePlutusDataHex(encodeConfigDatum(cfgDatum));
+      const vaultMintTx = "ee".repeat(32);
+      const overrideMintTx = "ff".repeat(32);
+
+      // 1. manifest.vaults[i].vaultMintRef merges into globalRefs.vaultMint, overridable by entry.globalRefs.vaultMint
+      const manifestWithVaultMint = join(tmpDir, "vault-mint-manifest.json");
+      writeFileSync(
+        manifestWithVaultMint,
+        JSON.stringify({
+          networkId: 0,
+          globalRefScripts: {
+            stateGuard: { txHash: "aa".repeat(32), outputIndex: 0 },
+          },
+          vaults: [
+            {
+              vaultId: H_VID,
+              configCbor: cfgCbor,
+              vaultMintRef: { txHash: vaultMintTx, outputIndex: 3, scriptHash: H_VID },
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      const resolvedFromManifest = resolveVaultKeeperConfigs(
+        [{ vaultId: H_VID, manifestPath: manifestWithVaultMint }],
+        { expectedNetworkId: 0 },
+      );
+      assert.equal(resolvedFromManifest[0]!.globalRefs?.vaultMint?.transactionId, vaultMintTx);
+      assert.equal(resolvedFromManifest[0]!.globalRefs?.vaultMint?.outputIndex, 3);
+      assert.equal(resolvedFromManifest[0]!.globalRefs?.stateGuard?.transactionId, "aa".repeat(32));
+
+      const resolvedWithOverride = resolveVaultKeeperConfigs(
+        [
+          {
+            vaultId: H_VID,
+            manifestPath: manifestWithVaultMint,
+            globalRefs: { vaultMint: `${overrideMintTx}#7` },
+          },
+        ],
+        { expectedNetworkId: 0 },
+      );
+      assert.equal(resolvedWithOverride[0]!.globalRefs?.vaultMint?.transactionId, overrideMintTx);
+      assert.equal(resolvedWithOverride[0]!.globalRefs?.vaultMint?.outputIndex, 7);
+
+      // 2. resolveVaultKeeperConfigsWithIndexer auto-fetches missing configCbor from INDEXER_URL
+      const manifestNoConfig = join(tmpDir, "no-config-manifest.json");
+      writeFileSync(
+        manifestNoConfig,
+        JSON.stringify({
+          networkId: 0,
+          vaults: [{ vaultId: H_VID, vaultMintRef: { txHash: vaultMintTx, outputIndex: 1 } }],
+        }),
+        "utf8",
+      );
+      // Synchronous resolver still throws when configCbor is absent
+      assert.throws(() =>
+        resolveVaultKeeperConfigs([{ vaultId: H_VID, manifestPath: manifestNoConfig }]),
+      );
+
+      let readCalls = 0;
+      const indexerClient = new CvsClient({
+        baseUrl: "http://127.0.0.1:9999",
+        fetchFn: async () => {
+          readCalls += 1;
+          return new Response(
+            JSON.stringify({
+              vaultId: H_VID,
+              basis: {
+                slot: 50_000_000,
+                blockHash: "bb".repeat(32),
+                stateRef: `${"cc".repeat(32)}#0`,
+                sequence: "1",
+                configVersion: 1,
+                strategyNonce: "0",
+              },
+              asOfPosixMs: Number(NOW_MS),
+              snapshot: {
+                config: { configCbor: cfgCbor },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      });
+      const fetchedVaults = await resolveVaultKeeperConfigsWithIndexer(
+        [{ vaultId: H_VID, manifestPath: manifestNoConfig }],
+        indexerClient,
+        { expectedNetworkId: 0 },
+      );
+      assert.equal(readCalls, 1);
+      assert.equal(fetchedVaults[0]!.config.vaultId, H_VID);
+      assert.equal(fetchedVaults[0]!.globalRefs?.vaultMint?.transactionId, vaultMintTx);
+
+      // Mismatched vaultId in indexer-returned configCbor must fail closed
+      const wrongVidCbor = encodePlutusDataHex(encodeConfigDatum(makeSampleConfigDatum("bb".repeat(28))));
+      const mismatchClient = new CvsClient({
+        baseUrl: "http://127.0.0.1:9999",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              vaultId: H_VID,
+              basis: {
+                slot: 50_000_000,
+                blockHash: "bb".repeat(32),
+                stateRef: `${"cc".repeat(32)}#0`,
+                sequence: "1",
+                configVersion: 1,
+                strategyNonce: "0",
+              },
+              asOfPosixMs: Number(NOW_MS),
+              context: {
+                configUtxo: { utxoRef: `${"cd".repeat(32)}#0`, datumCbor: wrongVidCbor },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      });
+      await assert.rejects(
+        () => resolveVaultKeeperConfigsWithIndexer([{ vaultId: H_VID }], mismatchClient),
+        /vaultId mismatch/i,
+      );
+
+      // 3. withTimeout resolves promptly and rejects stalled promises with clear label
+      assert.equal(await withTimeout(Promise.resolve(42), 500, "fastOp"), 42);
+      await assert.rejects(
+        () => withTimeout(new Promise(() => {}), 25, "Ogmios evaluateTransaction"),
+        /Ogmios evaluateTransaction timed out after 25ms/,
+      );
+
+      // 4. config_reloaded telemetry event is logged at warn level (40)
+      const logLines: string[] = [];
+      const logStream = new Writable({
+        write(chunk, _enc, cb) {
+          logLines.push(chunk.toString("utf8"));
+          cb();
+        },
+      });
+      const warnLogger = createKeeperLogger({ level: "warn", destination: logStream });
+      const metrics = createKeeperMetrics();
+      const hook = metrics.createTelemetryHook(warnLogger);
+      hook({
+        type: "config_reloaded",
+        vaultId: H_VID,
+        previousConfigVersion: 1n,
+        newConfigVersion: 2n,
+        triggerWorker: "settler",
+        timestampMs: NOW_MS,
+      });
+      const parsedWarn = JSON.parse(logLines.join("").trim()) as Record<string, unknown>;
+      assert.equal(parsedWarn["level"], 40, "config_reloaded must be logged at warn level");
+      assert.equal(parsedWarn["msg"], "config_reloaded");
+      assert.equal(parsedWarn["previousConfigVersion"], "1");
+      assert.equal(parsedWarn["newConfigVersion"], "2");
+
+      // 5. KeeperOpsServer /health/ready returns 503 (reason: "tick_stalled") when ticks stall
+      let fakeNow = 1_000_000;
+      let isRunning = true;
+      let lastTickAt: number | null = 1_000_000;
+      const startedAt = 1_000_000;
+      const ops = createKeeperOpsServer({
+        metrics,
+        initialReady: true,
+        liveness: {
+          isRunning: () => isRunning,
+          getLastTickCompletedAtMs: () => lastTickAt,
+          getStartedAtMs: () => startedAt,
+          maxTickStalenessMs: 120_000,
+          nowMs: () => fakeNow,
+        },
+      });
+
+      // Fresh tick -> 200 ok
+      const rFresh = await ops.app.request("/health/ready");
+      assert.equal(rFresh.status, 200);
+      assert.deepEqual(await rFresh.json(), { status: "ok", service: "cvs-keeper" });
+
+      // Stalled beyond 120s -> 503 tick_stalled
+      fakeNow += 125_000;
+      const rStalled = await ops.app.request("/health/ready");
+      assert.equal(rStalled.status, 503);
+      assert.deepEqual(await rStalled.json(), {
+        status: "not_ready",
+        service: "cvs-keeper",
+        reason: "tick_stalled",
+      });
+
+      // New tick completes -> immediately returns 200 ok again
+      lastTickAt = fakeNow;
+      const rRecovered = await ops.app.request("/health/ready");
+      assert.equal(rRecovered.status, 200);
+
+      // Never completed first tick & started > 120s ago -> 503 tick_stalled
+      lastTickAt = null;
+      const rNeverTicked = await ops.app.request("/health/ready");
+      assert.equal(rNeverTicked.status, 503);
+      assert.equal(((await rNeverTicked.json()) as { reason: string }).reason, "tick_stalled");
+
+      // Stopped runner does not trip tick_stalled
+      isRunning = false;
+      const rStopped = await ops.app.request("/health/ready");
+      assert.equal(rStopped.status, 200);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

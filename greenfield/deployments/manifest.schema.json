@@ -118,7 +118,8 @@
         "registryOutRef": { "$ref": "#/$defs/outRef" },
         "templateVersion": { "type": "integer", "minimum": 0 },
         "moduleSet": { "$ref": "#/$defs/moduleSet" },
-        "metadataUri": { "type": "string" }
+        "metadataUri": { "type": "string" },
+        "deployCheckpoint": { "$ref": "#/$defs/deployCheckpoint" }
       }
     },
     "vaults": {
@@ -154,6 +155,15 @@
       "properties": {
         "transactionId": { "$ref": "#/$defs/hash32" },
         "outputIndex": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "deployCheckpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "blockHash"],
+      "properties": {
+        "slot": { "type": "integer", "minimum": 0 },
+        "blockHash": { "$ref": "#/$defs/hash32" }
       }
     },
     "globalRefScriptRecord": {
@@ -262,6 +272,9 @@
         "initTxHash": { "$ref": "#/$defs/hash32" },
         "vaultAddressHex": { "$ref": "#/$defs/hexBytes" },
         "configOutRef": { "$ref": "#/$defs/outRef" },
+        "configCbor": { "$ref": "#/$defs/hexBytes" },
+        "vaultMintRef": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "deployCheckpoint": { "$ref": "#/$defs/deployCheckpoint" },
         "stateOutRef": { "$ref": "#/$defs/outRef" },
         "metadataOutRef": { "$ref": "#/$defs/outRef" },
         "sharePolicy": { "$ref": "#/$defs/hash28" },

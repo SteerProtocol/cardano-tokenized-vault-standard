@@ -14,6 +14,8 @@ export type CvsNetworkName = "preview" | "preprod" | "mainnet" | "custom";
 export type IndexerLogLevel = "fatal" | "error" | "warn" | "info" | "debug" | "trace" | "silent";
 
 const HASH28_RE = /^[0-9a-fA-F]{56}$/;
+const HASH32_RE = /^[0-9a-fA-F]{64}$/;
+const OUTREF_RE = /^[0-9a-fA-F]{64}#(0|[1-9][0-9]*)$/;
 const PUBKEY32_RE = /^[0-9a-fA-F]{64}$/;
 const INITIAL_POINT_RE = /^(0|[1-9][0-9]*):([0-9a-fA-F]{64})$/;
 const INT_RE = /^-?[0-9]+$/;
@@ -289,6 +291,8 @@ export const IndexerCliConfigSchema = z
         .optional(),
     ),
     MAX_READY_LAG_SLOTS: intEnvSchema(0, 10_000_000, 300),
+    MAX_READY_TIP_AGE_MS: optionalIntEnvSchema(1_000, 86_400_000),
+    MANIFEST_PATH: z.preprocess((v) => emptyToUndefined(v), z.string().min(1).optional()),
     ROLLBACK_WINDOW_DEPTH: intEnvSchema(1, 100_000, 2160),
     INTERNAL_NAV_BEARER_TOKENS: optionalCsvStringsSchema(),
     INTERNAL_NAV_HMAC_SECRET: z.preprocess((v) => emptyToUndefined(v), z.string().min(1).optional()),
@@ -320,7 +324,12 @@ export const IndexerCliConfigSchema = z
     ogmiosInFlight: raw.OGMIOS_IN_FLIGHT,
     ogmiosReconnectMaxMs: raw.OGMIOS_RECONNECT_MAX_MS,
     ogmiosConnectTimeoutMs: raw.OGMIOS_CONNECT_TIMEOUT_MS,
-    ogmiosStaleTimeoutMs: raw.OGMIOS_STALE_TIMEOUT_MS,
+    ogmiosStaleTimeoutMs:
+      raw.OGMIOS_STALE_TIMEOUT_MS !== undefined
+        ? raw.OGMIOS_STALE_TIMEOUT_MS
+        : raw.OGMIOS_URL !== undefined
+          ? 180_000
+          : undefined,
     network: raw.CVS_NETWORK as CvsNetworkName,
     host: raw.HOST,
     port: raw.PORT,
@@ -332,6 +341,8 @@ export const IndexerCliConfigSchema = z
     trackAllFactories: raw.TRACK_ALL_FACTORIES,
     corsOrigin: raw.CORS_ORIGIN,
     maxReadyLagSlots: raw.MAX_READY_LAG_SLOTS,
+    maxReadyTipAgeMs: raw.MAX_READY_TIP_AGE_MS,
+    manifestPath: raw.MANIFEST_PATH,
     rollbackWindowDepth: raw.ROLLBACK_WINDOW_DEPTH,
     internalNavBearerTokens: raw.INTERNAL_NAV_BEARER_TOKENS as readonly string[] | undefined,
     internalNavHmacSecret: raw.INTERNAL_NAV_HMAC_SECRET,
@@ -360,7 +371,7 @@ export type ParseIndexerCliResult =
 export const INDEXER_CLI_HELP_TEXT = `cvs-indexer — Cardano Vault Standard (CVS-WIRE-3) Indexer & OpenAPI v1 Server
 
 Usage:
-  cvs-indexer [--env-file <path>] [--help | -h]
+  cvs-indexer [--env-file <path>] [--manifest <path>] [--help | -h]
 
 Environment variables:
   DATABASE_URL                    postgres://..., sqlite://..., file path, or :memory: (default: ./cvs-indexer.sqlite)
@@ -372,7 +383,7 @@ Environment variables:
   OGMIOS_IN_FLIGHT                ChainSync pipelined nextBlock depth 1..500 (default: 100)
   OGMIOS_RECONNECT_MAX_MS         Max reconnect backoff in ms (default: 30000)
   OGMIOS_CONNECT_TIMEOUT_MS       ChainSync connect + resume timeout in ms (default: 15000)
-  OGMIOS_STALE_TIMEOUT_MS         Optional ChainSync stale-connection watchdog timeout in ms
+  OGMIOS_STALE_TIMEOUT_MS         ChainSync stale-connection watchdog timeout in ms (default: 180000 when OGMIOS_URL is set)
   CVS_NETWORK                     preview | preprod | mainnet | custom (default: preview)
   HOST                            HTTP listen host (default: 0.0.0.0)
   PORT                            HTTP listen port 0..65535 (default: 8080)
@@ -384,6 +395,8 @@ Environment variables:
   TRACK_ALL_FACTORIES             Track all valid CVS factories on chain (default: false)
   CORS_ORIGIN                     Optional Access-Control-Allow-Origin header
   MAX_READY_LAG_SLOTS             Readiness max slot lag (default: 300)
+  MAX_READY_TIP_AGE_MS            Optional readiness max wall-clock age of latest applied block in ms
+  MANIFEST_PATH                   Optional path to deployment manifest JSON for context.referenceScripts
   ROLLBACK_WINDOW_DEPTH           Rollback undo window k (default: 2160)
   INTERNAL_NAV_BEARER_TOKENS      Comma-separated bearer tokens for POST /v1/internal/nav-snapshots
   INTERNAL_NAV_HMAC_SECRET        Default HMAC-SHA256 secret for internal NAV ingestion
@@ -460,8 +473,98 @@ export function buildInternalAuthFromConfig(
   };
 }
 
+export interface ManifestReferenceScripts {
+  readonly referenceScripts: Readonly<Record<string, string | null>>;
+  readonly vaultReferenceScripts: Readonly<
+    Record<Hash28, Readonly<Record<string, string | null>>>
+  >;
+}
+
+function extractManifestOutRef(entry: unknown): string | null {
+  if (typeof entry === "string") {
+    return OUTREF_RE.test(entry) ? entry.toLowerCase() : null;
+  }
+  if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+    return null;
+  }
+  const obj = entry as Record<string, unknown>;
+  const rawHash =
+    typeof obj["txHash"] === "string"
+      ? obj["txHash"]
+      : typeof obj["transactionId"] === "string"
+        ? obj["transactionId"]
+        : null;
+  const idx = obj["outputIndex"];
+  if (
+    rawHash !== null &&
+    HASH32_RE.test(rawHash) &&
+    typeof idx === "number" &&
+    Number.isSafeInteger(idx) &&
+    idx >= 0
+  ) {
+    return `${rawHash.toLowerCase()}#${idx}`;
+  }
+  return null;
+}
+
 /**
- * Parse CLI arguments (`--env-file`, `--help`, `-h`) and validate environment variables
+ * Load global `referenceScripts` (`manifest.globalRefScripts`) and optional per-vault
+ * `vaultMintRef` / `cip113IssuanceRef` out-refs from a CVS deployment `manifest.json`.
+ */
+export function loadReferenceScriptsFromManifest(manifestPath: string): ManifestReferenceScripts {
+  const raw = readFileSync(manifestPath, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `Failed to parse manifest JSON at "${manifestPath}": ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Invalid manifest JSON at "${manifestPath}": expected top-level object`);
+  }
+  const root = parsed as Record<string, unknown>;
+  const referenceScripts: Record<string, string | null> = {};
+  const rawGlobal = root["globalRefScripts"];
+  if (rawGlobal !== undefined && rawGlobal !== null && typeof rawGlobal === "object" && !Array.isArray(rawGlobal)) {
+    for (const [key, value] of Object.entries(rawGlobal as Record<string, unknown>)) {
+      const ref = extractManifestOutRef(value);
+      if (ref !== null) {
+        referenceScripts[key] = ref;
+      }
+    }
+  }
+
+  const vaultReferenceScripts: Record<Hash28, Readonly<Record<string, string | null>>> = {};
+  const rawVaults = root["vaults"];
+  if (Array.isArray(rawVaults)) {
+    for (const item of rawVaults) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+      const vObj = item as Record<string, unknown>;
+      const rawVid = vObj["vaultId"];
+      if (typeof rawVid !== "string" || !HASH28_RE.test(rawVid)) continue;
+      const vid = rawVid.toLowerCase() as Hash28;
+      const perVault: Record<string, string | null> = {};
+      const vaultMintRef = extractManifestOutRef(vObj["vaultMintRef"]);
+      if (vaultMintRef !== null) {
+        perVault["vaultMint"] = vaultMintRef;
+      }
+      const cip113IssuanceRef = extractManifestOutRef(vObj["cip113IssuanceRef"]);
+      if (cip113IssuanceRef !== null) {
+        perVault["cip113Issuance"] = cip113IssuanceRef;
+      }
+      if (Object.keys(perVault).length > 0) {
+        vaultReferenceScripts[vid] = perVault;
+      }
+    }
+  }
+
+  return { referenceScripts, vaultReferenceScripts };
+}
+
+/**
+ * Parse CLI arguments (`--env-file`, `--manifest`, `--help`, `-h`) and validate environment variables
  * via Zod into an immutable `IndexerCliConfig`. Never mutates `process.env`.
  */
 export function parseIndexerCliConfig(input: ParseIndexerCliInput = {}): ParseIndexerCliResult {
@@ -472,6 +575,7 @@ export function parseIndexerCliConfig(input: ParseIndexerCliInput = {}): ParseIn
     args: [...argv],
     options: {
       "env-file": { type: "string" },
+      manifest: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -489,6 +593,9 @@ export function parseIndexerCliConfig(input: ParseIndexerCliInput = {}): ParseIn
     if (v !== undefined) {
       mergedEnv[k] = v;
     }
+  }
+  if (parsedArgs.values.manifest !== undefined) {
+    mergedEnv["MANIFEST_PATH"] = parsedArgs.values.manifest;
   }
 
   const parsed = IndexerCliConfigSchema.safeParse(mergedEnv);

@@ -357,6 +357,10 @@ export interface components {
             dbHealthy?: boolean;
             lagSlots?: number;
             maxReadyLagSlots?: number;
+            /** @description Present when Ogmios ChainSync is configured; `false` when upstream ChainSync is disconnected. */
+            upstreamConnected?: boolean;
+            /** @description Wall-clock age in milliseconds since the latest indexed block was observed or applied. */
+            tipAgeMs?: number;
         };
         ChainTip: {
             slot: number;
@@ -729,6 +733,10 @@ export interface components {
             utxoRef: components["schemas"]["OutRefString"];
             address?: string;
             lovelace?: components["schemas"]["DecimalString"];
+            /** @description Optional map of non-ADA native assets (`<policy56>.<assetNameHex>`) physically locked on this UTxO. */
+            assets?: {
+                [key: string]: components["schemas"]["DecimalString"];
+            };
             datumCbor?: components["schemas"]["HexString"] | null;
         };
         /**
@@ -855,6 +863,12 @@ export interface components {
             createdSlot?: number;
             deliveredSlot?: number | null;
             deliveredTxId?: components["schemas"]["Hash32"] | null;
+            /** @description Physical asset map (`"lovelace"` or `<policy56>.<assetNameHex>`) locked on the `claim_script` UTxO. */
+            utxoValue?: {
+                [key: string]: components["schemas"]["DecimalString"];
+            };
+            /** @description Raw on-chain CBOR hex bytes of the `ClaimDatum` inline datum. */
+            rawDatumCbor?: components["schemas"]["HexString"];
         };
         /** @description `GET /v1/discover?share={policy}.{assetName}` response (`DiscoverVaultDto`, CVS-ECOSYSTEM §6.3). */
         DiscoverVaultResponse: {

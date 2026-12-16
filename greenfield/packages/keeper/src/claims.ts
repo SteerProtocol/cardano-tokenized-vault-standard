@@ -43,6 +43,7 @@ import {
   collectAllowedSigners,
   dedupHashes,
   formatError,
+  isTransientProviderError,
   materializeCip113AssetRefs,
   outRefKey,
   parseAddress,
@@ -287,8 +288,9 @@ export class ClaimDeliveryWorker {
       evaluated = await this.adapter.buildAndEvaluate(plan);
     } catch (err) {
       if (signal?.aborted) return;
-      // H15: Recursive binary-split bisection isolates poisoned claim UTxOs while delivering healthy ones
-      if (batch.length > 1) {
+      // H15: Recursive binary-split bisection isolates poisoned claim UTxOs while delivering healthy ones.
+      // 1B.2: Never bisect on transient provider/rate-limit/transport/funding errors.
+      if (batch.length > 1 && !isTransientProviderError(err)) {
         const mid = Math.floor(batch.length / 2);
         await this.processClaimBatch(batch.slice(0, mid), claimScriptHash, vaults, results, signal);
         await this.processClaimBatch(batch.slice(mid), claimScriptHash, vaults, results, signal);

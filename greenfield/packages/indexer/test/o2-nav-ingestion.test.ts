@@ -1220,8 +1220,8 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
           strategyNonce: "8",
           positions: [
             {
-              // Mapped by slotIndex=0 -> open position_slots ordered by slot_id ASC -> slotA!
-              slotIndex: 0,
+              // Mapped by slotIndex=1 -> authoritative StateDatum.managed.positionSlots[1] -> slotA!
+              slotIndex: 1,
               protocolId: "liqwid-v2",
               positionType: "supply",
               assetValue: "2150000000",
@@ -1353,6 +1353,156 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
         .get(snapBeforeId) as { invalidated_slot: number | null };
       assert.equal(snapRowAfterRb.invalidated_slot, null);
       assert.ok(ingestor.getActiveNavDepUtxos().has(racedExtUtxo));
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("Stage 1A: Pass 8 skips cloning existing O2 NAV envelopes (preserving deps & invalidation) and context.stateUtxo exposes physical assets + address", async () => {
+    const { db, ingestor, slot0, t0Ms } = await makeManagedAndDirectFixture();
+    try {
+      const router = createIndexerRouter(ingestor, {
+        internalAuth: { bearerTokens: ["stage1a-bearer"] },
+      });
+      const authHeaders = { authorization: "Bearer stage1a-bearer" };
+      const fetchHandler = createFetchHandler(router);
+      const client = new CvsClient({ baseUrl: "http://indexer.local", fetchFn: fetchHandler });
+
+      // 1. Update ManagedVault state with a secondary Tier-1 receipt token physically locked on STATE UTxO
+      const receiptAsset = `${"77".repeat(28)}.71414441`;
+      const stateSlot = slot0 + 5;
+      const stateWithReceipt: StateDatum = {
+        magic: CVS_MAGIC_HEX,
+        wireVersion: CVS_WIRE_VERSION,
+        vaultId: VAULT_MANAGED,
+        configVersion: 1n,
+        sequence: 2n,
+        idleAssets: 1_000_000_000n,
+        economicSupply: 3_000_000_000n,
+        storageLovelace: 3_000_000n,
+        health: { kind: "Healthy" },
+        pause: null,
+        fees: null,
+        managed: {
+          strategyNonce: 7n,
+          deployedValue: 2_000_000_000n,
+          liabilities: 0n,
+          navAnchorNum: 3_000_000_001n,
+          navAnchorDen: 3_000_000_001n,
+          positionSlots: [],
+        },
+        epoch: null,
+      };
+      await ingestor.applyBlock({
+        slot: stateSlot,
+        blockHash: "b1".repeat(32),
+        height: 2,
+        transactions: [
+          {
+            txId: "e1".repeat(32),
+            inputs: [`${"a0".repeat(32)}#1`],
+            outputs: [
+              {
+                address: scriptAddr(MODULES.stateGuard),
+                value: {
+                  lovelace: 1_003_000_000n,
+                  assets: {
+                    [`${VAULT_MANAGED}.${TOKEN_STATE_HEX}`]: 1n,
+                    [receiptAsset]: 42_000_000n,
+                  },
+                },
+                inlineDatumCbor: bytesToHex(encodePlutusData(encodeStateDatum(stateWithReceipt))),
+              },
+            ],
+          },
+        ],
+      });
+
+      const readCtx = await client.readVault(VAULT_MANAGED, { include: ["context"] });
+      assert.ok(readCtx.context?.stateUtxo.address, "context.stateUtxo.address must be populated");
+      assert.equal(
+        readCtx.context?.stateUtxo.assets?.[receiptAsset],
+        "42000000",
+        "context.stateUtxo.assets must preserve physical Tier-1 receipt tokens on ManagedVault STATE UTxO",
+      );
+
+      // 2. Publish O2 Mode 2 NAV snapshot with external dependency UTxO
+      const depUtxo = `${"d4".repeat(32)}#0`;
+      const payload = buildMode2Request(
+        stateSlot,
+        t0Ms,
+        {
+          basisKey: "7",
+          strategyNonce: "7",
+          dependsOnUtxos: [depUtxo],
+          positions: [{ slotIndex: 0, protocolId: "liqwid-v2", positionType: "supply", assetValue: "2000000000", debtValue: "0" }],
+        },
+        { basis: { kind: "StrategyNonceExternal", strategyNonce: 7n } },
+      );
+      const postRes = await router.handleRequest({
+        method: "POST",
+        url: "/v1/internal/nav-snapshots",
+        headers: authHeaders,
+        body: payload,
+      });
+      assert.equal(postRes.status, 201);
+
+      // 3. On-chain tx invokes valuationValidator with the SAME ValuationEnvelope CBOR (Pass 8!)
+      const useSlot = stateSlot + 10;
+      await ingestor.applyBlock({
+        slot: useSlot,
+        blockHash: "b2".repeat(32),
+        height: 3,
+        transactions: [
+          {
+            txId: "e2".repeat(32),
+            inputs: [`${"f9".repeat(32)}#0`],
+            outputs: [],
+            redeemers: [{ tag: "withdraw", scriptHash: VAL_VALIDATOR, dataCbor: payload.envelopeCbor }],
+          },
+        ],
+      });
+
+      // Verify Pass 8 did NOT clone a duplicate row lacking nav_snapshot_deps!
+      const snapCount = db.sqlite
+        .prepare("SELECT COUNT(*) AS cnt FROM nav_snapshots WHERE vault_id = ?")
+        .get(VAULT_MANAGED) as { cnt: number };
+      assert.equal(snapCount.cnt, 1, "Pass 8 must skip cloning an existing O2 ValuationEnvelope");
+
+      // 4. Spend external dependency UTxO -> Pass 9 MUST invalidate the O2 snapshot cleanly!
+      const invSlot = useSlot + 10;
+      await ingestor.applyBlock({
+        slot: invSlot,
+        blockHash: "b3".repeat(32),
+        height: 4,
+        transactions: [
+          {
+            txId: "e3".repeat(32),
+            inputs: [depUtxo],
+            outputs: [],
+          },
+        ],
+      });
+      const navAfterSpend = await client.getNav(VAULT_MANAGED);
+      assert.equal(navAfterSpend.staleness.isStale, true, "Pass 9 invalidation must not be shadowed by Pass 8");
+      assert.equal(navAfterSpend.staleness.invalidatedAtSlot, invSlot);
+
+      // 5. Replaying the already-invalidated envelope on-chain in Pass 8 must NOT resurrect it as fresh!
+      await ingestor.applyBlock({
+        slot: invSlot + 10,
+        blockHash: "b4".repeat(32),
+        height: 5,
+        transactions: [
+          {
+            txId: "e4".repeat(32),
+            inputs: [`${"f8".repeat(32)}#0`],
+            outputs: [],
+            redeemers: [{ tag: "withdraw", scriptHash: VAL_VALIDATOR, dataCbor: payload.envelopeCbor }],
+          },
+        ],
+      });
+      const navAfterReplay = await client.getNav(VAULT_MANAGED);
+      assert.equal(navAfterReplay.staleness.isStale, true, "On-chain replay of invalidated envelope must not resurrect it");
     } finally {
       await db.close();
     }

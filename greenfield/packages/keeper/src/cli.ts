@@ -20,7 +20,7 @@ import {
   parseKeeperCliArgs,
   parseKeeperCliConfig,
   redactKeeperConfig,
-  resolveVaultKeeperConfigs,
+  resolveVaultKeeperConfigsWithIndexer,
   type KeeperCliConfig,
   type VaultNavPublisherBinding,
 } from "./daemon/config.ts";
@@ -165,14 +165,15 @@ export async function runKeeperDaemon(opts: RunKeeperDaemonOptions): Promise<Run
   let vaults: readonly VaultKeeperConfig[];
   let client: CvsClient;
   try {
+    client = opts.client ?? new CvsClient({ baseUrl: config.indexerUrl });
     vaults =
       opts.vaults ??
-      resolveVaultKeeperConfigs(config.vaults, {
+      (await resolveVaultKeeperConfigsWithIndexer(config.vaults, client, {
         expectedNetworkId: config.networkId,
         ...(opts.navPublisherBindings !== undefined
           ? { navPublisherBindings: opts.navPublisherBindings }
           : {}),
-      });
+      }));
     if (
       opts.vaults === undefined &&
       config.enableNavPublisher === true &&
@@ -182,7 +183,6 @@ export async function runKeeperDaemon(opts: RunKeeperDaemonOptions): Promise<Run
         "ENABLE_NAV_PUBLISHER=true requires at least one vault with navPublisher enabled and bound",
       );
     }
-    client = opts.client ?? new CvsClient({ baseUrl: config.indexerUrl });
   } catch (err) {
     await runLiveCleanups();
     await flushKeeperLogger(logger);
@@ -222,6 +222,7 @@ export async function runKeeperDaemon(opts: RunKeeperDaemonOptions): Promise<Run
       maxBackoffMs: config.maxBackoffMs,
       maxConsecutiveFailures: config.maxConsecutiveFailures,
       cooldownMs: config.cooldownMs,
+      pendingStateTtlMs: config.pendingStateTtlMs,
       claimsOnly: config.claimsOnly,
       enableSettler: config.enableSettler,
       enableClaims: config.enableClaims,
@@ -357,7 +358,17 @@ export async function runKeeperDaemon(opts: RunKeeperDaemonOptions): Promise<Run
 
   try {
     if (config.metricsPort !== undefined) {
-      opsServer = createKeeperOpsServer({ metrics, initialReady: false });
+      const maxTickStalenessMs = Math.max(120_000, config.pollIntervalMs * 6);
+      opsServer = createKeeperOpsServer({
+        metrics,
+        initialReady: false,
+        liveness: {
+          isRunning: () => runner.isRunning,
+          getLastTickCompletedAtMs: () => runner.lastTickCompletedAtMs,
+          getStartedAtMs: () => runner.startedAtMs,
+          maxTickStalenessMs,
+        },
+      });
       const bound = await opsServer.start(config.host, config.metricsPort);
       opsUrl = bound.url;
       opsPort = bound.port;

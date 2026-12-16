@@ -152,6 +152,9 @@ const MODE_BIT_BY_NAME: ReadonlyMap<string, number> = new Map<string, number>([
 
 export interface ReadEngineOptions {
   readonly serverVersion?: string;
+  readonly upstreamConnectedProvider?: () => boolean;
+  readonly maxReadyTipAgeMs?: number;
+  readonly nowMs?: () => number;
 }
 
 export interface HttpEngineResult<T = unknown> {
@@ -451,6 +454,61 @@ function computePhysicalStateLovelace(vault: VaultRow, stateRow: VaultStateRow):
   return (storage + (isPureAda ? BigInt(stateRow.idle_assets) : 0n)).toString();
 }
 
+function parseJsonStringRecord(
+  raw: string | null | undefined,
+): Record<string, string> | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>;
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return undefined;
+}
+
+function buildStateUtxoRefDto(vault: VaultRow, stateRow: VaultStateRow): UtxoRefDto {
+  const assets = parseJsonStringRecord(stateRow.state_assets_json);
+  return {
+    utxoRef: formatOutRef(stateRow.utxo_tx_id, stateRow.utxo_index),
+    ...(stateRow.state_address_hex ? { address: stateRow.state_address_hex } : {}),
+    lovelace: computePhysicalStateLovelace(vault, stateRow),
+    ...(assets !== undefined ? { assets } : {}),
+    datumCbor: stateRow.state_cbor,
+  };
+}
+
+function resolveStatePositionSlotOrder(stateRow: VaultStateRow): string[] | null {
+  if (stateRow.managed_json) {
+    try {
+      const parsed = JSON.parse(stateRow.managed_json) as {
+        positionSlots?: readonly { slotId?: unknown }[];
+      };
+      if (Array.isArray(parsed.positionSlots) && parsed.positionSlots.length > 0) {
+        const ids = parsed.positionSlots
+          .map((ps) => (typeof ps?.slotId === "string" ? ps.slotId.toLowerCase() : null))
+          .filter((s): s is string => s !== null && s.length > 0);
+        if (ids.length > 0) return ids;
+      }
+    } catch {
+      // fall back to state_cbor
+    }
+  }
+  if (stateRow.state_cbor) {
+    try {
+      const decoded = decodeStateDatum(decodePlutusData(hexToBytes(stateRow.state_cbor)));
+      if (decoded.managed !== null && decoded.managed.positionSlots.length > 0) {
+        return decoded.managed.positionSlots.map((ps) => ps.slotId.toLowerCase());
+      }
+    } catch {
+      // ignore synthetic/non-CBOR state_cbor in unit fixtures
+    }
+  }
+  return null;
+}
+
 function mapCustodyRowToDto(row: Cip113CustodyUtxoRow): Cip113CustodyUtxoDto {
   return {
     utxoRef: row.utxo_ref,
@@ -695,10 +753,27 @@ function compareExpectedBasis(
 export class CvsReadEngine {
   readonly ingestor: CvsBlockIngestor;
   readonly serverVersion: string;
+  private readonly upstreamConnectedProvider?: () => boolean;
+  private readonly maxReadyTipAgeMs?: number;
+  private readonly nowMs: () => number;
 
   constructor(ingestor: CvsBlockIngestor, opts: ReadEngineOptions = {}) {
     this.ingestor = ingestor;
     this.serverVersion = opts.serverVersion ?? "0.1.0";
+    this.upstreamConnectedProvider = opts.upstreamConnectedProvider;
+    this.maxReadyTipAgeMs = opts.maxReadyTipAgeMs;
+    this.nowMs = opts.nowMs ?? (() => Date.now());
+  }
+
+  private resolveUpstreamConnected(): boolean | undefined {
+    if (this.upstreamConnectedProvider !== undefined) {
+      try {
+        return Boolean(this.upstreamConnectedProvider());
+      } catch {
+        return false;
+      }
+    }
+    return this.ingestor.isUpstreamConnected();
   }
 
   private async getIndexedTipCursor(): Promise<TipCursor & { readonly height: number }> {
@@ -983,6 +1058,11 @@ export class CvsReadEngine {
       "SELECT * FROM position_slots WHERE vault_id = ? AND status = 'open' ORDER BY slot_id ASC",
       [vault.vault_id],
     );
+    const stateSlotOrder = resolveStatePositionSlotOrder(stateRow);
+    const slotIndexTargets =
+      stateSlotOrder !== null && stateSlotOrder.length > 0
+        ? stateSlotOrder
+        : posRows.map((r) => r.slot_id.toLowerCase());
 
     let provenance: NavProvenance;
     let asOfSlot: number;
@@ -1027,9 +1107,9 @@ export class CvsReadEngine {
             typeof p.slotIndex === "number" &&
             Number.isSafeInteger(p.slotIndex) &&
             p.slotIndex >= 0 &&
-            p.slotIndex < posRows.length
+            p.slotIndex < slotIndexTargets.length
           ) {
-            markedBySlot.set(posRows[p.slotIndex]!.slot_id.toLowerCase(), resolvedMarked);
+            markedBySlot.set(slotIndexTargets[p.slotIndex]!, resolvedMarked);
           }
         }
       }
@@ -1197,6 +1277,7 @@ export class CvsReadEngine {
   }
 
   private mapClaimRowToDto(row: ClaimRow, escrow: Cip113CustodyUtxoRow | null): ClaimDto {
+    const utxoValue = parseJsonStringRecord(row.utxo_value_json);
     return {
       claimRef: row.claim_ref,
       vaultId: row.vault_id,
@@ -1212,6 +1293,8 @@ export class CvsReadEngine {
       createdSlot: row.created_slot,
       deliveredSlot: row.delivered_slot,
       deliveredTxId: row.delivered_tx_id,
+      ...(utxoValue !== undefined ? { utxoValue } : {}),
+      ...(row.raw_datum_cbor ? { rawDatumCbor: row.raw_datum_cbor } : {}),
     };
   }
 
@@ -1254,6 +1337,12 @@ export class CvsReadEngine {
   // --------------------------------------------------------------------------
 
   async healthReady(): Promise<HttpEngineResult<HealthReadyResponse>> {
+    const upstreamConnected = this.resolveUpstreamConnected();
+    const lastAppliedMs = this.ingestor.getLastBlockAppliedAtMs();
+    const tipAgeMs =
+      lastAppliedMs !== null ? Math.max(0, this.nowMs() - lastAppliedMs) : undefined;
+    const maxReadyTipAgeMs = this.maxReadyTipAgeMs ?? this.ingestor.maxReadyTipAgeMs;
+
     let dbHealthy = false;
     try {
       dbHealthy = await this.ingestor.db.isHealthy();
@@ -1268,6 +1357,8 @@ export class CvsReadEngine {
           dbHealthy: false,
           lagSlots: 0,
           maxReadyLagSlots: this.ingestor.maxReadyLagSlots,
+          ...(upstreamConnected !== undefined ? { upstreamConnected } : {}),
+          ...(tipAgeMs !== undefined ? { tipAgeMs } : {}),
         },
       };
     }
@@ -1276,7 +1367,12 @@ export class CvsReadEngine {
       const chainTip = await this.ingestor.getChainTip();
       const indexed = await this.getIndexedTipCursor();
       const lagSlots = Math.max(0, chainTip.slot - indexed.slot);
-      const ready = lagSlots <= this.ingestor.maxReadyLagSlots;
+      const upstreamOk = upstreamConnected === undefined || upstreamConnected === true;
+      const tipAgeOk =
+        maxReadyTipAgeMs === undefined ||
+        tipAgeMs === undefined ||
+        tipAgeMs <= maxReadyTipAgeMs;
+      const ready = lagSlots <= this.ingestor.maxReadyLagSlots && upstreamOk && tipAgeOk;
 
       return {
         status: ready ? 200 : 503,
@@ -1285,6 +1381,8 @@ export class CvsReadEngine {
           dbHealthy: true,
           lagSlots,
           maxReadyLagSlots: this.ingestor.maxReadyLagSlots,
+          ...(upstreamConnected !== undefined ? { upstreamConnected } : {}),
+          ...(tipAgeMs !== undefined ? { tipAgeMs } : {}),
         },
       };
     } catch {
@@ -1295,6 +1393,8 @@ export class CvsReadEngine {
           dbHealthy: false,
           lagSlots: 0,
           maxReadyLagSlots: this.ingestor.maxReadyLagSlots,
+          ...(upstreamConnected !== undefined ? { upstreamConnected } : {}),
+          ...(tipAgeMs !== undefined ? { tipAgeMs } : {}),
         },
       };
     }
@@ -1920,18 +2020,14 @@ export class CvsReadEngine {
               lovelace: bundle.configRow.storage_lovelace,
               datumCbor: bundle.configRow.config_cbor,
             },
-            stateUtxo: {
-              utxoRef: formatOutRef(bundle.stateRow.utxo_tx_id, bundle.stateRow.utxo_index),
-              lovelace: computePhysicalStateLovelace(bundle.vault, bundle.stateRow),
-              datumCbor: bundle.stateRow.state_cbor,
-            },
+            stateUtxo: buildStateUtxoRefDto(bundle.vault, bundle.stateRow),
             metadataUtxo:
               bundle.metadataRow && bundle.metadataRow.status === "active"
                 ? { utxoRef: bundle.metadataRow.ref_utxo_ref }
                 : null,
             registryUtxo,
             cip113CustodyUtxos: custodyRows.map(mapCustodyRowToDto),
-            referenceScripts: this.ingestor.referenceScripts,
+            referenceScripts: this.ingestor.getReferenceScriptsForVault(vaultId),
             valuationEnvelopeCbor: envelopeCbor,
           };
         }
@@ -2607,11 +2703,7 @@ export class CvsReadEngine {
           stateUtxo:
             vault.status === "closed"
               ? null
-              : {
-                  utxoRef: formatOutRef(bundle.stateRow.utxo_tx_id, bundle.stateRow.utxo_index),
-                  lovelace: computePhysicalStateLovelace(bundle.vault, bundle.stateRow),
-                  datumCbor: bundle.stateRow.state_cbor,
-                },
+              : buildStateUtxoRefDto(bundle.vault, bundle.stateRow),
           metadata: mapMetadataRowToDto(bundle.metadataRow),
           basis: bundle.basis,
         },

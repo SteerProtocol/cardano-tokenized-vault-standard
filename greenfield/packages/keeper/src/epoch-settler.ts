@@ -42,7 +42,13 @@ const DEFAULT_MIN_OUTPUT_ADA = 1_000_000n;
 const DEFAULT_SETTLER_REWARD_MIN_ADA = 1_000_000n;
 
 export type EpochSettleResult =
-  | { readonly kind: "submitted"; readonly txHash: string; readonly itemCount: number; readonly settlerFeeLovelace: bigint }
+  | {
+      readonly kind: "submitted";
+      readonly txHash: string;
+      readonly spentStateRef: string;
+      readonly itemCount: number;
+      readonly settlerFeeLovelace: bigint;
+    }
   | { readonly kind: "skipped"; readonly reason: string; readonly candidateCount: number };
 
 function normalizeKind(raw: string): RequestKind | null {
@@ -497,5 +503,11 @@ export async function settleEpochReadyBatch(params: {
   const signed = await adapter.signTx(evaluated);
   await verifySignedWitnessBinding(approval, signed);
   const txHash = await adapter.submitTx(signed);
-  return { kind: "submitted", txHash, itemCount: selected.length, settlerFeeLovelace: agg.settlerFee };
+  return {
+    kind: "submitted",
+    txHash,
+    spentStateRef: outRefKey(stateUtxo.ref),
+    itemCount: selected.length,
+    settlerFeeLovelace: agg.settlerFee,
+  };
 }

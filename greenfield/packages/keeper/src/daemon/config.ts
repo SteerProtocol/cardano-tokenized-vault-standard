@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { parseArgs, parseEnv } from "node:util";
 import { z } from "zod";
 import { decodePlutusData, hexToBytes, type Hash28, type HexString } from "@cvs/core";
+import type { CvsClient } from "@cvs/client";
 import { decodeConfigDatum } from "@cvs/schemas";
 import {
   CARDANO_SLOT_CONFIGS,
@@ -19,7 +20,7 @@ import type {
   VaultKeeperConfig,
   VaultNavPublisherConfig,
 } from "../types.ts";
-import { parseOutRef } from "../utils.ts";
+import { DEFAULT_PENDING_SPEND_TTL_MS, parseOutRef } from "../utils.ts";
 
 export const KEEPER_NETWORKS = ["preview", "preprod", "mainnet", "custom"] as const;
 export type KeeperNetwork = (typeof KEEPER_NETWORKS)[number];
@@ -305,6 +306,7 @@ export const KeeperCliConfigSchema = z
     maxBackoffMs: z.number().int().min(1).default(60_000),
     maxConsecutiveFailures: z.number().int().min(1).default(5),
     cooldownMs: z.number().int().min(0).default(30_000),
+    pendingStateTtlMs: z.number().int().min(0).default(DEFAULT_PENDING_SPEND_TTL_MS),
     claimsOnly: z.boolean().default(false),
     enableSettler: z.boolean().default(true),
     enableClaims: z.boolean().default(true),
@@ -410,6 +412,11 @@ export function parseKeeperCliConfig(
       "MAX_CONSECUTIVE_FAILURES",
     ),
     cooldownMs: parseIntEnv(parseOptionalEnv(env, "COOLDOWN_MS"), 30_000, "COOLDOWN_MS"),
+    pendingStateTtlMs: parseIntEnv(
+      parseOptionalEnv(env, "PENDING_STATE_TTL_MS"),
+      DEFAULT_PENDING_SPEND_TTL_MS,
+      "PENDING_STATE_TTL_MS",
+    ),
     claimsOnly: parseBoolEnv(parseOptionalEnv(env, "CLAIMS_ONLY"), false, "CLAIMS_ONLY"),
     enableSettler: parseBoolEnv(parseOptionalEnv(env, "ENABLE_SETTLER"), true, "ENABLE_SETTLER"),
     enableClaims: parseBoolEnv(parseOptionalEnv(env, "ENABLE_CLAIMS"), true, "ENABLE_CLAIMS"),
@@ -538,6 +545,7 @@ const ManifestGlobalRefsRecordSchema = z
     cip113Base: ManifestGlobalRefScriptSchema.optional(),
     cip113ProtocolParams: ManifestGlobalRefScriptSchema.optional(),
     cip113RegistryNode: ManifestGlobalRefScriptSchema.optional(),
+    vaultMint: ManifestGlobalRefScriptSchema.optional(),
   })
   .strict();
 
@@ -554,6 +562,7 @@ const KeeperManifestSchema = z.object({
           .transform((s) => s.toLowerCase())
           .refine((s) => HEX_EVEN_RE.test(s), "Expected non-empty even-length hex CBOR")
           .optional(),
+        vaultMintRef: ManifestGlobalRefScriptSchema.optional(),
       }),
     )
     .optional(),
@@ -569,127 +578,214 @@ export interface ResolveVaultKeeperConfigsOptions {
   readonly navPublisherBindings?: Readonly<Record<string, VaultNavPublisherBinding>>;
 }
 
+export interface ResolveVaultKeeperConfigsWithIndexerOptions
+  extends ResolveVaultKeeperConfigsOptions {
+  readonly signal?: AbortSignal;
+}
+
+function buildBindingsMap(
+  navPublisherBindings?: Readonly<Record<string, VaultNavPublisherBinding>>,
+): Map<string, VaultNavPublisherBinding> {
+  const bindingsByVaultId = new Map<string, VaultNavPublisherBinding>();
+  if (navPublisherBindings !== undefined) {
+    for (const [k, v] of Object.entries(navPublisherBindings)) {
+      bindingsByVaultId.set(k.toLowerCase(), v);
+    }
+  }
+  return bindingsByVaultId;
+}
+
+function resolveEntryFromManifest(
+  entry: KeeperVaultConfigEntry,
+  expectedNetworkId?: CardanoNetworkId,
+): { readonly configCbor?: HexString; readonly globalRefs?: GlobalReferenceScripts } {
+  let configCbor: HexString | undefined = entry.configCbor;
+  const entryGlobalRefs = parseGlobalRefsMap(entry.globalRefs);
+  let manifestGlobalRefs: GlobalReferenceScripts | undefined;
+
+  if (entry.manifestPath !== undefined) {
+    const rawManifest = readFileSync(resolve(entry.manifestPath), "utf8");
+    const manifest = KeeperManifestSchema.parse(
+      parseJsonSafely(rawManifest, `manifestPath (${entry.manifestPath})`),
+    );
+    if (
+      expectedNetworkId !== undefined &&
+      manifest.networkId !== undefined &&
+      manifest.networkId !== expectedNetworkId
+    ) {
+      throw new Error(
+        `Manifest ${entry.manifestPath} networkId (${manifest.networkId}) does not match expected networkId (${expectedNetworkId})`,
+      );
+    }
+    const refs: Record<string, ReturnType<typeof parseOutRef>> = {};
+    if (manifest.globalRefScripts !== undefined) {
+      for (const [k, rec] of Object.entries(manifest.globalRefScripts)) {
+        if (rec !== undefined) {
+          refs[k] = { transactionId: rec.txHash, outputIndex: rec.outputIndex };
+        }
+      }
+    }
+    if (manifest.vaults !== undefined) {
+      const match = manifest.vaults.find(
+        (v) => v.vaultId.toLowerCase() === entry.vaultId.toLowerCase(),
+      );
+      if (configCbor === undefined && match?.configCbor !== undefined) {
+        configCbor = match.configCbor;
+      }
+      if (match?.vaultMintRef !== undefined) {
+        refs["vaultMint"] = {
+          transactionId: match.vaultMintRef.txHash,
+          outputIndex: match.vaultMintRef.outputIndex,
+        };
+      }
+    }
+    if (Object.keys(refs).length > 0) {
+      manifestGlobalRefs = refs as GlobalReferenceScripts;
+    }
+  }
+
+  const globalRefs =
+    manifestGlobalRefs !== undefined || entryGlobalRefs !== undefined
+      ? { ...(manifestGlobalRefs ?? {}), ...(entryGlobalRefs ?? {}) }
+      : undefined;
+
+  return {
+    ...(configCbor !== undefined ? { configCbor } : {}),
+    ...(globalRefs !== undefined ? { globalRefs } : {}),
+  };
+}
+
+function finalizeVaultKeeperConfig(
+  entry: KeeperVaultConfigEntry,
+  configCbor: HexString,
+  globalRefs: GlobalReferenceScripts | undefined,
+  bindingsByVaultId: ReadonlyMap<string, VaultNavPublisherBinding>,
+): VaultKeeperConfig {
+  const config = decodeConfigDatum(decodePlutusData(hexToBytes(configCbor)));
+  if (config.vaultId.toLowerCase() !== entry.vaultId.toLowerCase()) {
+    throw new Error(
+      `Vault ${entry.vaultId} configCbor vaultId mismatch: decoded ${config.vaultId}`,
+    );
+  }
+
+  let navPublisher: VaultNavPublisherConfig | undefined;
+  if (entry.navPublisher !== undefined && entry.navPublisher.enabled !== false) {
+    const binding = bindingsByVaultId.get(entry.vaultId.toLowerCase());
+    if (binding === undefined) {
+      throw new Error(
+        `Vault ${entry.vaultId} has navPublisher enabled, but no navPublisherBindings entry (calculator + attestor) was provided`,
+      );
+    }
+    const auth = entry.navPublisher.auth;
+    if (auth === undefined || (auth.bearerToken === undefined && auth.hmacSecret === undefined)) {
+      throw new Error(
+        `Vault ${entry.vaultId} has navPublisher enabled, but navPublisher.auth (bearerToken or hmacSecret) is missing`,
+      );
+    }
+    navPublisher = {
+      calculator: binding.calculator,
+      attestor: binding.attestor,
+      auth: {
+        ...(auth.bearerToken !== undefined ? { bearerToken: auth.bearerToken } : {}),
+        ...(auth.hmacSecret !== undefined ? { hmacSecret: auth.hmacSecret } : {}),
+        ...(auth.keyId !== undefined ? { keyId: auth.keyId } : {}),
+        ...(auth.canonicalPath !== undefined ? { canonicalPath: auth.canonicalPath } : {}),
+      },
+      ...(entry.navPublisher.enabled !== undefined ? { enabled: entry.navPublisher.enabled } : {}),
+      ...(entry.navPublisher.refreshThresholdRatio !== undefined
+        ? { refreshThresholdRatio: entry.navPublisher.refreshThresholdRatio }
+        : {}),
+      ...(entry.navPublisher.ttlMs !== undefined ? { ttlMs: entry.navPublisher.ttlMs } : {}),
+      ...(entry.navPublisher.provenance !== undefined
+        ? { provenance: entry.navPublisher.provenance }
+        : {}),
+    };
+  }
+
+  return {
+    vaultId: entry.vaultId as Hash28,
+    config,
+    ...(globalRefs !== undefined ? { globalRefs } : {}),
+    ...(entry.valuationRefScript !== undefined
+      ? { valuationRefScript: parseOutRef(entry.valuationRefScript) }
+      : {}),
+    ...(entry.valuationOracleRefs !== undefined
+      ? { valuationOracleRefs: entry.valuationOracleRefs.map(parseOutRef) }
+      : {}),
+    ...(entry.minSettlerProfitLovelace !== undefined
+      ? { minSettlerProfitLovelace: entry.minSettlerProfitLovelace }
+      : {}),
+    ...(entry.settlerRewardMinLovelace !== undefined
+      ? { settlerRewardMinLovelace: entry.settlerRewardMinLovelace }
+      : {}),
+    ...(entry.minOutputLovelace !== undefined
+      ? { minOutputLovelace: entry.minOutputLovelace }
+      : {}),
+    ...(entry.maxBatchSize !== undefined ? { maxBatchSize: entry.maxBatchSize } : {}),
+    ...(entry.validityWindowMs !== undefined ? { validityWindowMs: entry.validityWindowMs } : {}),
+    ...(navPublisher !== undefined ? { navPublisher } : {}),
+    ...(entry.feeCollector !== undefined ? { feeCollector: entry.feeCollector } : {}),
+    ...(entry.epochKeeper !== undefined ? { epochKeeper: entry.epochKeeper } : {}),
+  };
+}
+
 export function resolveVaultKeeperConfigs(
   entries: readonly KeeperVaultConfigEntry[],
   opts?: ResolveVaultKeeperConfigsOptions,
 ): VaultKeeperConfig[] {
-  const bindingsByVaultId = new Map<string, VaultNavPublisherBinding>();
-  if (opts?.navPublisherBindings !== undefined) {
-    for (const [k, v] of Object.entries(opts.navPublisherBindings)) {
-      bindingsByVaultId.set(k.toLowerCase(), v);
-    }
-  }
+  const bindingsByVaultId = buildBindingsMap(opts?.navPublisherBindings);
 
   return entries.map((entry): VaultKeeperConfig => {
-    let configCbor: HexString | undefined = entry.configCbor;
-    let globalRefs = parseGlobalRefsMap(entry.globalRefs);
-
-    if (entry.manifestPath !== undefined) {
-      const rawManifest = readFileSync(resolve(entry.manifestPath), "utf8");
-      const manifest = KeeperManifestSchema.parse(
-        parseJsonSafely(rawManifest, `manifestPath (${entry.manifestPath})`),
-      );
-      if (
-        opts?.expectedNetworkId !== undefined &&
-        manifest.networkId !== undefined &&
-        manifest.networkId !== opts.expectedNetworkId
-      ) {
-        throw new Error(
-          `Manifest ${entry.manifestPath} networkId (${manifest.networkId}) does not match expected networkId (${opts.expectedNetworkId})`,
-        );
-      }
-      if (configCbor === undefined && manifest.vaults !== undefined) {
-        const match = manifest.vaults.find(
-          (v) => v.vaultId.toLowerCase() === entry.vaultId.toLowerCase(),
-        );
-        if (match?.configCbor !== undefined) {
-          configCbor = match.configCbor;
-        }
-      }
-      if (manifest.globalRefScripts !== undefined) {
-        const refs: Record<string, ReturnType<typeof parseOutRef>> = {};
-        for (const [k, rec] of Object.entries(manifest.globalRefScripts)) {
-          if (rec !== undefined) {
-            refs[k] = { transactionId: rec.txHash, outputIndex: rec.outputIndex };
-          }
-        }
-        if (Object.keys(refs).length > 0) {
-          globalRefs = { ...(refs as GlobalReferenceScripts), ...(globalRefs ?? {}) };
-        }
-      }
-    }
-
+    const { configCbor, globalRefs } = resolveEntryFromManifest(entry, opts?.expectedNetworkId);
     if (configCbor === undefined) {
       throw new Error(
         `Vault ${entry.vaultId} requires either configCbor or a manifestPath containing configCbor`,
       );
     }
-
-    const config = decodeConfigDatum(decodePlutusData(hexToBytes(configCbor)));
-    if (config.vaultId.toLowerCase() !== entry.vaultId.toLowerCase()) {
-      throw new Error(
-        `Vault ${entry.vaultId} configCbor vaultId mismatch: decoded ${config.vaultId}`,
-      );
-    }
-
-    let navPublisher: VaultNavPublisherConfig | undefined;
-    if (entry.navPublisher !== undefined && entry.navPublisher.enabled !== false) {
-      const binding = bindingsByVaultId.get(entry.vaultId.toLowerCase());
-      if (binding === undefined) {
-        throw new Error(
-          `Vault ${entry.vaultId} has navPublisher enabled, but no navPublisherBindings entry (calculator + attestor) was provided`,
-        );
-      }
-      const auth = entry.navPublisher.auth;
-      if (auth === undefined || (auth.bearerToken === undefined && auth.hmacSecret === undefined)) {
-        throw new Error(
-          `Vault ${entry.vaultId} has navPublisher enabled, but navPublisher.auth (bearerToken or hmacSecret) is missing`,
-        );
-      }
-      navPublisher = {
-        calculator: binding.calculator,
-        attestor: binding.attestor,
-        auth: {
-          ...(auth.bearerToken !== undefined ? { bearerToken: auth.bearerToken } : {}),
-          ...(auth.hmacSecret !== undefined ? { hmacSecret: auth.hmacSecret } : {}),
-          ...(auth.keyId !== undefined ? { keyId: auth.keyId } : {}),
-          ...(auth.canonicalPath !== undefined ? { canonicalPath: auth.canonicalPath } : {}),
-        },
-        ...(entry.navPublisher.enabled !== undefined ? { enabled: entry.navPublisher.enabled } : {}),
-        ...(entry.navPublisher.refreshThresholdRatio !== undefined
-          ? { refreshThresholdRatio: entry.navPublisher.refreshThresholdRatio }
-          : {}),
-        ...(entry.navPublisher.ttlMs !== undefined ? { ttlMs: entry.navPublisher.ttlMs } : {}),
-        ...(entry.navPublisher.provenance !== undefined
-          ? { provenance: entry.navPublisher.provenance }
-          : {}),
-      };
-    }
-
-    return {
-      vaultId: entry.vaultId as Hash28,
-      config,
-      ...(globalRefs !== undefined ? { globalRefs } : {}),
-      ...(entry.valuationRefScript !== undefined
-        ? { valuationRefScript: parseOutRef(entry.valuationRefScript) }
-        : {}),
-      ...(entry.valuationOracleRefs !== undefined
-        ? { valuationOracleRefs: entry.valuationOracleRefs.map(parseOutRef) }
-        : {}),
-      ...(entry.minSettlerProfitLovelace !== undefined
-        ? { minSettlerProfitLovelace: entry.minSettlerProfitLovelace }
-        : {}),
-      ...(entry.settlerRewardMinLovelace !== undefined
-        ? { settlerRewardMinLovelace: entry.settlerRewardMinLovelace }
-        : {}),
-      ...(entry.minOutputLovelace !== undefined
-        ? { minOutputLovelace: entry.minOutputLovelace }
-        : {}),
-      ...(entry.maxBatchSize !== undefined ? { maxBatchSize: entry.maxBatchSize } : {}),
-      ...(entry.validityWindowMs !== undefined ? { validityWindowMs: entry.validityWindowMs } : {}),
-      ...(navPublisher !== undefined ? { navPublisher } : {}),
-      ...(entry.feeCollector !== undefined ? { feeCollector: entry.feeCollector } : {}),
-      ...(entry.epochKeeper !== undefined ? { epochKeeper: entry.epochKeeper } : {}),
-    };
+    return finalizeVaultKeeperConfig(entry, configCbor, globalRefs, bindingsByVaultId);
   });
+}
+
+/**
+ * Async variant of `resolveVaultKeeperConfigs` that auto-fetches missing `configCbor` from `INDEXER_URL`
+ * via `client.readVault(vaultId, { include: ["snapshot", "context"] })` when neither `entry.configCbor`
+ * nor `manifest.vaults[i].configCbor` is provided.
+ */
+export async function resolveVaultKeeperConfigsWithIndexer(
+  entries: readonly KeeperVaultConfigEntry[],
+  client: CvsClient,
+  opts?: ResolveVaultKeeperConfigsWithIndexerOptions,
+): Promise<VaultKeeperConfig[]> {
+  const bindingsByVaultId = buildBindingsMap(opts?.navPublisherBindings);
+  const out: VaultKeeperConfig[] = [];
+
+  for (const entry of entries) {
+    const { configCbor: diskConfigCbor, globalRefs } = resolveEntryFromManifest(
+      entry,
+      opts?.expectedNetworkId,
+    );
+    let configCbor = diskConfigCbor;
+    if (configCbor === undefined) {
+      const readRes = await client.readVault(
+        entry.vaultId as Hash28,
+        { include: ["snapshot", "context"] },
+        { ...(opts?.signal !== undefined ? { signal: opts.signal } : {}) },
+      );
+      const fetched =
+        readRes.snapshot?.config?.configCbor ?? readRes.context?.configUtxo?.datumCbor ?? undefined;
+      if (typeof fetched !== "string" || fetched.trim().length === 0) {
+        throw new Error(
+          `Vault ${entry.vaultId} configCbor not provided and indexer returned no configCbor`,
+        );
+      }
+      const normalized = fetched.trim().toLowerCase();
+      if (!HEX_EVEN_RE.test(normalized)) {
+        throw new Error(`Vault ${entry.vaultId} indexer returned malformed configCbor hex`);
+      }
+      configCbor = normalized;
+    }
+    out.push(finalizeVaultKeeperConfig(entry, configCbor, globalRefs, bindingsByVaultId));
+  }
+
+  return out;
 }

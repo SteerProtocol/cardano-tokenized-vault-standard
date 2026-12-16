@@ -83,6 +83,7 @@ import {
   extractMatchingPortfolioNav,
   floorPosixMsToSlotStart,
   formatError,
+  isBadInputsUtxoError,
   isKeeperOwnedAddress,
   mergeGlobalRefs,
   normalizeAuthList,
@@ -364,6 +365,7 @@ export class SettleBatchWorker {
           return {
             kind: "submitted",
             txHash: epRes.txHash,
+            spentStateRef: epRes.spentStateRef,
             itemCount: epRes.itemCount,
           };
         }
@@ -1247,9 +1249,13 @@ export class SettleBatchWorker {
         return {
           kind: "submitted",
           txHash,
+          spentStateRef: outRefKey(stateUtxo.ref),
           itemCount: selected.length,
         };
       } catch (err) {
+        if (isBadInputsUtxoError(err)) {
+          return this.skip(vault.vaultId, "contention_retry", openRequests.length, now);
+        }
         return this.fail(vault.vaultId, formatError(err), now);
       }
     }

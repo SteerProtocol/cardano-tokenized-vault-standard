@@ -366,7 +366,29 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     assert.equal(capturedThis, undefined, "fetchFn must be invoked as a free function");
     assert.equal(capturedHeaders?.get("accept"), "application/vnd.cvs+json");
     assert.equal(capturedHeaders?.get("x-api-key"), "secret-123");
+    assert.ok(capturedSignal !== undefined && capturedSignal !== null);
+    assert.equal(capturedSignal.aborted, false);
+
+    // Explicit timeoutMs: 0 forwards defaultSignal directly without wrapping
+    const noTimeoutClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: strictFreeFetch as typeof fetch,
+      signal: defaultController.signal,
+      timeoutMs: 0,
+    });
+    await noTimeoutClient.healthLive();
     assert.equal(capturedSignal, defaultController.signal);
+
+    // Short timeoutMs aborts a hung request cleanly with TimeoutError
+    const slowClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      timeoutMs: 25,
+      fetchFn: ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new DOMException("Timeout", "TimeoutError")));
+        })) as typeof fetch,
+    });
+    await assert.rejects(() => slowClient.healthLive());
 
     // Per-call AbortSignal aborts cleanly even if client default signal is not aborted
     const callController = new AbortController();

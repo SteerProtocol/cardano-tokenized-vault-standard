@@ -10,6 +10,7 @@ import { createAdaptorServer } from "@hono/node-server";
 import { Hono } from "hono";
 import {
   buildInternalAuthFromConfig,
+  loadReferenceScriptsFromManifest,
   parseIndexerCliConfig,
   resolveNetworkParams,
   type IndexerCliConfig,
@@ -255,6 +256,10 @@ export async function runIndexerDaemon(
     });
 
     const net = resolveNetworkParams(config.network);
+    const manifestRefs =
+      config.manifestPath !== undefined
+        ? loadReferenceScriptsFromManifest(config.manifestPath)
+        : undefined;
     const ingestor = new CvsBlockIngestor({
       db: store,
       networkId: net.networkId,
@@ -265,7 +270,14 @@ export async function runIndexerDaemon(
       trackAllFactories: config.trackAllFactories,
       trackAllVaults: config.trackAllVaults,
       maxReadyLagSlots: config.maxReadyLagSlots,
+      maxReadyTipAgeMs: config.maxReadyTipAgeMs,
       rollbackWindowDepth: config.rollbackWindowDepth,
+      ...(manifestRefs !== undefined
+        ? {
+            referenceScripts: manifestRefs.referenceScripts,
+            vaultReferenceScripts: manifestRefs.vaultReferenceScripts,
+          }
+        : {}),
     });
     await ingestor.init();
 
@@ -328,6 +340,8 @@ export async function runIndexerDaemon(
           userOnConnected?.(intersection, tip);
         },
       });
+      const activeSup = supervisor;
+      ingestor.setUpstreamConnectedProvider(() => activeSup.isConnected());
       supervisor.start();
     }
 

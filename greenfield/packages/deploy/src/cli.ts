@@ -63,6 +63,8 @@ interface HolderCliOptions extends CommonCliOptions {
 
 interface InitFactoryCliOptions extends HolderCliOptions {
   readonly metadataUri?: string;
+  readonly enableEpoch?: boolean;
+  readonly enableManaged?: boolean;
 }
 
 interface DeployVaultCliOptions extends HolderCliOptions {
@@ -71,6 +73,8 @@ interface DeployVaultCliOptions extends HolderCliOptions {
   readonly underlying?: Asset;
   readonly shareLabel?: string;
   readonly vaultKind: "sync" | "async" | "hybrid";
+  readonly enableEpoch?: boolean;
+  readonly publishVaultMintRef?: boolean;
   readonly cip113ProtocolJson?: string;
   readonly cip113SharePolicy?: string;
   readonly cip113TransferValidator?: string;
@@ -516,12 +520,16 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       .description("Phase 3: bootstrap curated Factory Registry (factory_mint + registry_guard)")
       .option("--holder <address>", "Reference script holder address (bech32 or hex)")
       .option("--metadata-uri <uri>", "Optional factory registry metadata URI")
+      .option("--enable-epoch", "Enable Tier-2 pro-rata Epoch settlement module in factory template", false)
+      .option("--enable-managed", "Enable Level-2 ManagedVault module in factory template", false)
       .allowExcessArguments(false)
       .action(async (_opts, cmd: Command) => {
         const opts = cmd.optsWithGlobals<InitFactoryCliOptions>();
         exitCode = await runLiveDeploymentCommand(opts, async (deployer, ctx) => {
           const res = await deployer.bootstrapFactory({
             ...(opts.metadataUri !== undefined ? { metadataUri: opts.metadataUri } : {}),
+            ...(opts.enableEpoch ? { enableEpoch: true } : {}),
+            ...(opts.enableManaged ? { enableManaged: true } : {}),
           });
           if (ctx.asJson) {
             stdout(JSON.stringify(res, bigIntReplacer, 2));
@@ -552,6 +560,12 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         "Vault execution kind: sync | async | hybrid",
         parseVaultKindArg,
         "hybrid",
+      )
+      .option("--enable-epoch", "Enable Tier-2 pro-rata Epoch settlement mode on vault", false)
+      .option(
+        "--publish-vault-mint-ref",
+        "Publish parameterized vault_mint(seed) as a reference script and record vaultMintRef in manifest",
+        false,
       )
       .option("--cip113-protocol-json <path>", "Path to CIP-113 protocol reference JSON")
       .option("--cip113-share-policy <hash28>", "28-byte hex CIP-113 share policy ID")
@@ -602,6 +616,8 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
             underlying,
             ...(opts.shareLabel !== undefined ? { shareLabel: opts.shareLabel } : {}),
             factoryRegistered: Boolean(opts.factory),
+            ...(opts.enableEpoch ? { enableEpoch: true } : {}),
+            ...(opts.publishVaultMintRef ? { publishVaultMintRef: true } : {}),
             ...(cip113Shares ? { cip113Shares, registerIssuanceLogic: true } : {}),
           });
 

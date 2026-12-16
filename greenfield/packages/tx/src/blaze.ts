@@ -1292,6 +1292,7 @@ export class BlazeTxAdapter implements TxAdapter {
       }
     }
 
+    const explicitPlanInputKeys = new Set(plan.inputs.map((u) => outRefKey(u.ref)));
     const resolvedInputs: Utxo[] = [];
     for (const ref of decoded.body.inputs) {
       const k = outRefKey(ref);
@@ -1299,11 +1300,22 @@ export class BlazeTxAdapter implements TxAdapter {
       if (!u) {
         throw new Error(`BlazeTxAdapter: failed to resolve transaction input ${k} after complete()`);
       }
+      // Fail-closed reference-script spend protection: never allow a wallet coin-selector to
+      // silently consume a published reference-script UTxO unless explicitly listed in plan.inputs.
+      if (
+        !explicitPlanInputKeys.has(k) &&
+        (this.knownReferenceUtxos.has(k) || u.referenceScriptHash !== null)
+      ) {
+        throw new Error(
+          `BlazeTxAdapter: wallet/coin-selector attempted to spend reference-script UTxO ${k} — refusing to destroy published reference script`,
+        );
+      }
       resolvedInputs.push(u);
     }
     // Canonical Conway `#6.258` / Cardano ledger `Ord TxIn` order matching `indexedSpendRedeemers`
     resolvedInputs.sort((a, b) => compareOutRef(a.ref, b.ref));
 
+    const explicitPlanCollateralKeys = new Set(plan.collateralInputs.map((u) => outRefKey(u.ref)));
     const resolvedCollateralInputs: Utxo[] = [];
     for (const ref of decoded.body.collateralInputs) {
       const k = outRefKey(ref);
@@ -1311,6 +1323,14 @@ export class BlazeTxAdapter implements TxAdapter {
       if (!u) {
         throw new Error(
           `BlazeTxAdapter: failed to resolve collateral input ${k} after complete()`,
+        );
+      }
+      if (
+        !explicitPlanCollateralKeys.has(k) &&
+        (this.knownReferenceUtxos.has(k) || u.referenceScriptHash !== null)
+      ) {
+        throw new Error(
+          `BlazeTxAdapter: wallet/coin-selector attempted to spend reference-script UTxO ${k} — refusing to destroy published reference script`,
         );
       }
       resolvedCollateralInputs.push(u);

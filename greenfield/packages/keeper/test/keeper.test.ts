@@ -35,6 +35,7 @@ import {
   decodeGuardRedeemer,
   decodeOutputReference,
   decodeRequestEscrowDatum,
+  encodeConfigDatum,
   encodeRequestEscrowDatum,
   encodeStateDatum,
   encodeValuationEnvelope,
@@ -61,9 +62,12 @@ import {
   ClaimDeliveryWorker,
   ExpiryRecoveryWorker,
   KeeperRunner,
+  PendingSpendTracker,
   SettleBatchWorker,
   bech32Decode,
   computeSnappedValidityWindow,
+  isBadInputsUtxoError,
+  isTransientProviderError,
   resolveAnchoredSlotMs,
   parseAddress,
   type KeeperTelemetryEvent,
@@ -4736,5 +4740,617 @@ describe("@cvs/keeper", () => {
       { basisSlot: currentSlot - 10, minLowerFloor: currentSlotMs + 5_000n },
     );
     assert.equal(wFutureFloor, null, "minLowerFloor > currentSlotMs must fail closed");
+  });
+
+  it("Stage 1B.1: PendingSpendTracker skips unconfirmed STATE UTxOs across rapid ticks and auto-clears when stateRef advances", async () => {
+    // 1. Direct unit checks on PendingSpendTracker
+    const tracker = new PendingSpendTracker(90_000);
+    const refA = `${"a1".repeat(32)}#0`;
+    const refB = `${"b2".repeat(32)}#1`;
+    tracker.markSpent(refA.toUpperCase(), 1_000);
+    tracker.markSpent(refB, 1_000, 10_000);
+    assert.equal(tracker.isPending(refA, 5_000), true);
+    assert.equal(tracker.isPending(refB, 5_000), true);
+    assert.equal(tracker.isPending(refB, 11_000), false, "expired entry must auto-evict");
+    assert.equal(tracker.size, 1);
+    tracker.clearMissing(new Set([refB]));
+    assert.equal(tracker.isPending(refA, 5_000), false, "clearMissing must evict confirmed spent UTxOs");
+    tracker.markSpent(refA, 1_000);
+    tracker.clear(refA);
+    assert.equal(tracker.size, 0);
+
+    // 2. KeeperRunner with pendingStateTtlMs skips re-spending the same STATE UTxO across rapid ticks
+    const keeperKp = await createMockEd25519Keypair();
+    const keeperAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
+      stakeCredential: null,
+    };
+    const wallet: KeeperWalletConfig = {
+      signerAddress: keeperAddr,
+      settlerRewardAddress: keeperAddr,
+      userCredentials: [keeperAddr.paymentCredential],
+      auth: { kind: "Key", vkh: keeperKp.vkh },
+      networkId: 0,
+      slotConfig: SLOT_CFG,
+    };
+    const cfg = makeCip68AdaConfig(H_VID_2);
+    const st = makeStateDatum(cfg);
+    let currentStateRef = `${"50".repeat(32)}#0`;
+    let currentNow = NOW_MS;
+
+    const depReq: RequestDto = {
+      requestRef: `${"71".repeat(32)}#0`,
+      vaultId: H_VID_2,
+      status: "open",
+      bodyValid: true,
+      valueValid: true,
+      configVersion: 1,
+      parentRequestRef: null,
+      recovery: {
+        vaultId: H_VID_2,
+        controller: `vk:${VKH_USER}`,
+        refundAddress: encodeCardanoAddressHex(0, USER_VK_ADDR),
+        deadlinePosixMs: Number(NOW_MS + 600_000n),
+      },
+      body: {
+        configVersion: 1,
+        kind: "deposit",
+        offered: "10000000",
+        minimumOutput: "1",
+        receiver: encodeCardanoAddressHex(0, USER_VK_ADDR),
+        deliveryMode: "direct_delivery",
+        carryLovelace: "2000000",
+        settlerFee: "1500000",
+        allowPartialFill: false,
+        epochId: null,
+      },
+      utxoValue: { lovelace: "13500000" },
+      cip113EscrowUtxo: null,
+    };
+
+    const client = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/requests")) {
+          return new Response(
+            JSON.stringify({ items: [depReq], nextCursor: null, tip: { slot: 109_230_400, blockHash: "aa".repeat(32) } }),
+            { status: 200 },
+          );
+        }
+        if (url.pathname.endsWith("/claims")) {
+          return new Response(
+            JSON.stringify({ items: [], nextCursor: null, tip: { slot: 109_230_400, blockHash: "aa".repeat(32) } }),
+            { status: 200 },
+          );
+        }
+        const readRes = makeReadResponse(cfg, st, { basis: { stateRef: currentStateRef } });
+        return new Response(
+          JSON.stringify({
+            ...readRes,
+            context: {
+              ...readRes.context!,
+              stateUtxo: { ...readRes.context!.stateUtxo, utxoRef: currentStateRef },
+            },
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const adapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
+    const events: KeeperTelemetryEvent[] = [];
+    const runner = new KeeperRunner({
+      client,
+      adapter,
+      wallet,
+      vaults: [{ vaultId: H_VID_2, config: cfg }],
+      pendingStateTtlMs: 90_000,
+      enableClaims: false,
+      enableRecovery: false,
+      nowMs: () => currentNow,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    // Tick 1: submits against 50..#0
+    const t1 = await runner.runOnce();
+    assert.equal(t1.settled[0]?.kind, "submitted");
+    assert.equal(t1.settled[0]?.spentStateRef, currentStateRef);
+    assert.equal(adapter.submitted.length, 1);
+
+    // Tick 2 (+5s): stateRef still 50..#0 -> skips cleanly without error or submission
+    currentNow += 5_000n;
+    const t2 = await runner.runOnce();
+    assert.equal(t2.settled[0]?.kind, "skipped");
+    assert.equal(t2.settled[0]?.reason, "state_utxo_pending_confirmation");
+    assert.equal(adapter.submitted.length, 1);
+    assert.equal(runner.getConsecutiveFailures(H_VID_2, "settler"), 0);
+    assert.ok(events.some((e) => e.type === "batch_skipped" && e.reason === "state_utxo_pending_confirmation"));
+
+    // Tick 3 (+10s): confirmation block advances stateRef to 60..#0 -> clears immediately & submits!
+    currentNow += 5_000n;
+    currentStateRef = `${"60".repeat(32)}#0`;
+    const t3 = await runner.runOnce();
+    assert.equal(t3.settled[0]?.kind, "submitted");
+    assert.equal(t3.settled[0]?.spentStateRef, currentStateRef);
+    assert.equal(adapter.submitted.length, 2);
+  });
+
+  it("Stage 1B.2: isTransientProviderError aborts bisection in 1 call (instead of 63) on HTTP 429 and ECONNRESET", async () => {
+    assert.equal(isTransientProviderError(new Error("HTTP 429 Too Many Requests")), true);
+    assert.equal(isTransientProviderError(new Error("503 Service Unavailable")), true);
+    assert.equal(isTransientProviderError(new Error("connect ECONNREFUSED 127.0.0.1:1337")), true);
+    assert.equal(isTransientProviderError(new Error("socket hang up")), true);
+    assert.equal(isTransientProviderError(new Error("WebSocket closed unexpectedly")), true);
+    assert.equal(isTransientProviderError(new Error("Ogmios evaluateTransaction timed out after 30000ms")), true);
+    assert.equal(isTransientProviderError(new Error("Insufficient funds: not enough ADA for collateral")), true);
+    assert.equal(isTransientProviderError(new Error("Plutus script evaluation failed: validator returned False")), false);
+
+    const keeperKp = await createMockEd25519Keypair();
+    const keeperAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
+      stakeCredential: null,
+    };
+    const wallet: KeeperWalletConfig = {
+      signerAddress: keeperAddr,
+      settlerRewardAddress: keeperAddr,
+      userCredentials: [keeperAddr.paymentCredential],
+      auth: { kind: "Key", vkh: keeperKp.vkh },
+      networkId: 0,
+      slotConfig: SLOT_CFG,
+    };
+    const cfg = makeCip68AdaConfig(H_VID_2);
+    const shareAsset = shareAssetOf(H_VID_2, cfg.terms.shareProfile);
+    assert.equal(shareAsset.kind, "NativeAsset");
+
+    // 32 claims in one batch -> normal bisection would make 63 buildAndEvaluate calls; HTTP 429 MUST make only 1!
+    const thirtyTwoClaims: ClaimDto[] = Array.from({ length: 32 }, (_, i) => ({
+      claimRef: `${"c1".repeat(32)}#${i}`,
+      vaultId: H_VID_2,
+      requestRef: `${"c0".repeat(32)}#${i}`,
+      stateRef: `${"50".repeat(32)}#0`,
+      status: "unclaimed",
+      assetPolicy: shareAsset.policy,
+      assetName: shareAsset.name,
+      economicQuantity: "1000000",
+      receiver: encodeCardanoAddressHex(0, USER_VK_ADDR),
+      carriedLovelace: "2000000",
+      cip113EscrowUtxo: null,
+    }));
+
+    const claimsClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            items: thirtyTwoClaims,
+            nextCursor: null,
+            tip: { slot: 109_230_400, blockHash: "aa".repeat(32) },
+          }),
+          { status: 200 },
+        ),
+    });
+
+    let claimEvalCalls = 0;
+    const mockForParams = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
+    const rateLimitedAdapter: TxAdapter = {
+      name: "rate-limited-mock",
+      getProtocolParameters: () => mockForParams.getProtocolParameters(),
+      async getUtxosAt() {
+        return [];
+      },
+      async buildAndEvaluate(_plan: TxPlan): Promise<EvaluatedTx> {
+        claimEvalCalls += 1;
+        throw new Error("HTTP 429 Too Many Requests: rate limit exceeded");
+      },
+      async signTx() {
+        throw new Error("unexpected signTx");
+      },
+      async submitTx() {
+        throw new Error("unexpected submitTx");
+      },
+    };
+
+    const claimWorker = new ClaimDeliveryWorker({
+      client: claimsClient,
+      adapter: rateLimitedAdapter,
+      wallet,
+      nowMs: () => NOW_MS,
+    });
+    const claimResults = await claimWorker.run([{ vaultId: H_VID_2, config: cfg }]);
+    assert.equal(claimEvalCalls, 1, "HTTP 429 must abort ClaimDeliveryWorker bisection in 1 call (not 63)");
+    assert.equal(claimResults.length, 1);
+    assert.equal(claimResults[0]?.kind, "error");
+
+    // 8 orphan CIP-113 escrows -> ECONNRESET must abort ExpiryRecoveryWorker bisection in 1 call (not 15)!
+    const cip113Cfg = makeCip113Config({ vaultId: H_VID });
+    const escrowAddr = requestEscrowAddress(H_PLB, cip113Cfg.modules.requestGuard);
+    const eightEscrows: Utxo[] = Array.from({ length: 8 }, (_, i) => ({
+      ref: { transactionId: "d1".repeat(32), outputIndex: i },
+      address: escrowAddr,
+      value: mkValue(2_000_000n, { [USDM_KEY.toLowerCase()]: 5_000_000n }),
+      datum: encodeRequestEscrowDatum({
+        magic: CVS_MAGIC_HEX,
+        wireVersion: CVS_WIRE_VERSION,
+        pairOutputIndex: 0,
+        recovery: {
+          vaultId: H_VID,
+          controller: { kind: "Key", vkh: VKH_USER },
+          refundAddress: PLB_USER_ADDR,
+          deadlinePosixMs: NOW_MS - 60_000n,
+        },
+      }),
+      referenceScriptHash: null,
+    }));
+
+    let escrowEvalCalls = 0;
+    const resetAdapter: TxAdapter = {
+      name: "reset-mock",
+      getProtocolParameters: () => mockForParams.getProtocolParameters(),
+      async getUtxosAt() {
+        return [];
+      },
+      async buildAndEvaluate(): Promise<EvaluatedTx> {
+        escrowEvalCalls += 1;
+        throw new Error("ECONNRESET: socket hang up");
+      },
+      async signTx() {
+        throw new Error("unexpected signTx");
+      },
+      async submitTx() {
+        throw new Error("unexpected submitTx");
+      },
+    };
+    const recWorker = new ExpiryRecoveryWorker({
+      client: claimsClient,
+      adapter: resetAdapter,
+      wallet,
+    });
+    const escRes = await recWorker.recoverOrphanedEscrows(
+      { vaultId: H_VID, config: cip113Cfg, nowMs: () => NOW_MS },
+      { candidateEscrowUtxos: eightEscrows, nowMs: NOW_MS },
+    );
+    assert.equal(escrowEvalCalls, 1, "ECONNRESET must abort ExpiryRecoveryWorker bisection in 1 call (not 15)");
+    assert.equal(escRes.length, 1);
+    assert.equal(escRes[0]?.kind, "error");
+  });
+
+  it("Stage 1B.4: KeeperRunner auto-reloads updated configCbor on config_version_mismatch and settles on next tick", async () => {
+    const keeperKp = await createMockEd25519Keypair();
+    const keeperAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
+      stakeCredential: null,
+    };
+    const wallet: KeeperWalletConfig = {
+      signerAddress: keeperAddr,
+      settlerRewardAddress: keeperAddr,
+      userCredentials: [keeperAddr.paymentCredential],
+      auth: { kind: "Key", vkh: keeperKp.vkh },
+      networkId: 0,
+      slotConfig: SLOT_CFG,
+    };
+
+    const cfgV1 = makeCip68AdaConfig(H_VID_2);
+    const cfgV2: ConfigDatum = { ...cfgV1, configVersion: 2n };
+    const cfgV2Cbor = encodePlutusDataHex(encodeConfigDatum(cfgV2));
+    const stV2 = makeStateDatum(cfgV2);
+
+    const depReqV2: RequestDto = {
+      requestRef: `${"82".repeat(32)}#0`,
+      vaultId: H_VID_2,
+      status: "open",
+      bodyValid: true,
+      valueValid: true,
+      configVersion: 2,
+      parentRequestRef: null,
+      recovery: {
+        vaultId: H_VID_2,
+        controller: `vk:${VKH_USER}`,
+        refundAddress: encodeCardanoAddressHex(0, USER_VK_ADDR),
+        deadlinePosixMs: Number(NOW_MS + 600_000n),
+      },
+      body: {
+        configVersion: 2,
+        kind: "deposit",
+        offered: "10000000",
+        minimumOutput: "1",
+        receiver: encodeCardanoAddressHex(0, USER_VK_ADDR),
+        deliveryMode: "direct_delivery",
+        carryLovelace: "2000000",
+        settlerFee: "1500000",
+        allowPartialFill: false,
+        epochId: null,
+      },
+      utxoValue: { lovelace: "13500000" },
+      cip113EscrowUtxo: null,
+    };
+
+    const readV2Base = makeReadResponse(cfgV2, stV2);
+    const readV2: VaultReadResponse = {
+      ...readV2Base,
+      snapshot: {
+        ...readV2Base.snapshot!,
+        config: {
+          ...readV2Base.snapshot!.config,
+          configCbor: cfgV2Cbor,
+        },
+      },
+      context: {
+        ...readV2Base.context!,
+        configUtxo: {
+          ...readV2Base.context!.configUtxo,
+          datumCbor: cfgV2Cbor,
+        },
+      },
+    };
+
+    const client = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/requests")) {
+          return new Response(
+            JSON.stringify({ items: [depReqV2], nextCursor: null, tip: { slot: 109_230_400, blockHash: "aa".repeat(32) } }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify(readV2), { status: 200 });
+      },
+    });
+
+    const adapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
+    const events: KeeperTelemetryEvent[] = [];
+    const runner = new KeeperRunner({
+      client,
+      adapter,
+      wallet,
+      vaults: [{ vaultId: H_VID_2, config: cfgV1 }],
+      enableClaims: false,
+      enableRecovery: false,
+      nowMs: () => NOW_MS,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    // Tick 1: hits config_version_mismatch (v1 vs v2) and live-reloads v2 configCbor automatically
+    const t1 = await runner.runOnce();
+    assert.equal(t1.settled[0]?.kind, "skipped");
+    assert.equal(t1.settled[0]?.reason, "config_version_mismatch");
+    assert.equal(runner.getVaultConfig(H_VID_2)?.config.configVersion, 2n);
+    assert.ok(
+      events.some(
+        (e) =>
+          e.type === "config_reloaded" &&
+          e.vaultId === H_VID_2 &&
+          e.previousConfigVersion === 1n &&
+          e.newConfigVersion === 2n &&
+          e.triggerWorker === "settler",
+      ),
+    );
+
+    // Tick 2: settles cleanly using reloaded v2 ConfigDatum without restart!
+    const t2 = await runner.runOnce();
+    assert.equal(t2.settled[0]?.kind, "submitted");
+    assert.equal(t2.settled[0]?.itemCount, 1);
+    assert.equal(adapter.submitted.length, 1);
+  });
+
+  it("Stage 1B.5: isolates per-(vaultId, worker) circuit breakers, classifies BadInputsUTxO as contention_retry, and cools down poisoned expired requests", async () => {
+    assert.equal(isBadInputsUtxoError(new Error("BadInputsUTxO: input already spent")), true);
+    assert.equal(isBadInputsUtxoError(new Error("Script failed: insufficient signatures")), false);
+
+    const keeperKp = await createMockEd25519Keypair();
+    const keeperAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
+      stakeCredential: null,
+    };
+    const wallet: KeeperWalletConfig = {
+      signerAddress: keeperAddr,
+      settlerRewardAddress: keeperAddr,
+      userCredentials: [keeperAddr.paymentCredential],
+      auth: { kind: "Key", vkh: keeperKp.vkh },
+      networkId: 0,
+      slotConfig: SLOT_CFG,
+    };
+    const cfg = makeCip68AdaConfig(H_VID_2);
+    const st = makeStateDatum(cfg);
+    const currentNow = NOW_MS;
+
+    const depReq: RequestDto = {
+      requestRef: `${"90".repeat(32)}#0`,
+      vaultId: H_VID_2,
+      status: "open",
+      bodyValid: true,
+      valueValid: true,
+      configVersion: 1,
+      parentRequestRef: null,
+      recovery: {
+        vaultId: H_VID_2,
+        controller: `vk:${VKH_USER}`,
+        refundAddress: encodeCardanoAddressHex(0, USER_VK_ADDR),
+        deadlinePosixMs: Number(NOW_MS + 600_000n),
+      },
+      body: {
+        configVersion: 1,
+        kind: "deposit",
+        offered: "10000000",
+        minimumOutput: "1",
+        receiver: encodeCardanoAddressHex(0, USER_VK_ADDR),
+        deliveryMode: "direct_delivery",
+        carryLovelace: "2000000",
+        settlerFee: "1500000",
+        allowPartialFill: false,
+        epochId: null,
+      },
+      utxoValue: { lovelace: "13500000" },
+      cip113EscrowUtxo: null,
+    };
+
+    const expiredPoisonRef = `${"10".repeat(32)}#0`;
+    const expiredHealthyRef = `${"20".repeat(32)}#0`;
+    const makeExpiredDto = (ref: string): RequestDto => ({
+      requestRef: ref,
+      vaultId: H_VID_2,
+      status: "open",
+      bodyValid: false,
+      valueValid: false,
+      configVersion: 1,
+      parentRequestRef: null,
+      recovery: {
+        vaultId: H_VID_2,
+        controller: `vk:${VKH_USER}`,
+        refundAddress: encodeCardanoAddressHex(0, USER_VK_ADDR),
+        deadlinePosixMs: Number(NOW_MS - 60_000n),
+      },
+      body: null,
+      utxoValue: { lovelace: "2500000" },
+      cip113EscrowUtxo: null,
+    });
+
+    // Part A: Per-(vaultId, worker) isolation — recovery failing NEVER halts settler!
+    const baseAdapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
+    let recoveryEvalCount = 0;
+    const selectiveFailAdapter: TxAdapter = {
+      name: "selective-fail-mock",
+      getProtocolParameters: () => baseAdapter.getProtocolParameters(),
+      getUtxosAt: (addr) => baseAdapter.getUtxosAt(addr),
+      signTx: (ev) => baseAdapter.signTx(ev),
+      submitTx: (s) => baseAdapter.submitTx(s),
+      async buildAndEvaluate(plan: TxPlan): Promise<EvaluatedTx> {
+        if (plan.intent === "Async.ExpiryRefund") {
+          recoveryEvalCount += 1;
+          throw new Error("Simulated poisoned recovery UTxO failure");
+        }
+        return baseAdapter.buildAndEvaluate(plan);
+      },
+    };
+    const isoClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/requests")) {
+          return new Response(
+            JSON.stringify({
+              items: [depReq, makeExpiredDto(expiredPoisonRef)],
+              nextCursor: null,
+              tip: { slot: 109_230_400, blockHash: "aa".repeat(32) },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify(makeReadResponse(cfg, st)), { status: 200 });
+      },
+    });
+
+    const runner = new KeeperRunner({
+      client: isoClient,
+      adapter: selectiveFailAdapter,
+      wallet,
+      vaults: [{ vaultId: H_VID_2, config: cfg }],
+      maxConsecutiveFailures: 2,
+      cooldownMs: 30_000,
+      failedOutRefCooldownMs: 0,
+      enableClaims: false,
+      enableSettler: true,
+      enableRecovery: true,
+      nowMs: () => currentNow,
+    });
+
+    await runner.runOnce(); // recovery fails 1/2, settler succeeds
+    await runner.runOnce(); // recovery fails 2/2 -> recovery breaker OPENS!
+    assert.equal(runner.isCircuitOpen(currentNow, H_VID_2, "recovery"), true);
+    assert.equal(runner.isCircuitOpen(currentNow, H_VID_2, "settler"), false);
+    assert.equal(runner.isCircuitOpen(currentNow, H_VID_2), false, "vault breaker must remain open only if ALL workers are open");
+
+    const evalsBeforeTick3 = recoveryEvalCount;
+    const t3 = await runner.runOnce();
+    assert.equal(recoveryEvalCount, evalsBeforeTick3, "open recovery breaker must suppress recovery calls");
+    assert.equal(t3.settled[0]?.kind, "submitted", "settler must keep running uninterrupted while recovery breaker is open!");
+    assert.equal(baseAdapter.submitted.length, 3);
+
+    // Part B: BadInputsUTxO contention classification — never trips settler circuit breaker!
+    const contentionAdapter: TxAdapter = {
+      name: "contention-mock",
+      getProtocolParameters: () => baseAdapter.getProtocolParameters(),
+      getUtxosAt: (addr) => baseAdapter.getUtxosAt(addr),
+      buildAndEvaluate: (plan) => baseAdapter.buildAndEvaluate(plan),
+      signTx: (ev) => baseAdapter.signTx(ev),
+      async submitTx(): Promise<string> {
+        throw new Error("Ogmios submitTransaction rejected: BadInputsUTxO");
+      },
+    };
+    const contentionEvents: KeeperTelemetryEvent[] = [];
+    const contentionRunner = new KeeperRunner({
+      client: isoClient,
+      adapter: contentionAdapter,
+      wallet,
+      vaults: [{ vaultId: H_VID_2, config: cfg }],
+      maxConsecutiveFailures: 2,
+      enableClaims: false,
+      enableRecovery: false,
+      nowMs: () => currentNow,
+      onEvent: (ev) => contentionEvents.push(ev),
+    });
+    for (let i = 0; i < 4; i++) {
+      const tick = await contentionRunner.runOnce();
+      assert.equal(tick.settled[0]?.kind, "skipped");
+      assert.equal(tick.settled[0]?.reason, "contention_retry");
+    }
+    assert.equal(contentionRunner.getConsecutiveFailures(H_VID_2, "settler"), 0);
+    assert.equal(contentionRunner.isCircuitOpen(currentNow, H_VID_2, "settler"), false);
+    assert.equal(contentionEvents.filter((e) => e.type === "worker_error").length, 0);
+
+    // Part C: ExpiryRecoveryWorker per-OutRef cooldown prevents poisoned request from starving healthy one
+    const poisonClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            items: [makeExpiredDto(expiredPoisonRef), makeExpiredDto(expiredHealthyRef)],
+            nextCursor: null,
+            tip: { slot: 109_230_400, blockHash: "aa".repeat(32) },
+          }),
+          { status: 200 },
+        ),
+    });
+    const recBaseAdapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
+    const attemptedRefs: string[] = [];
+    const poisonAdapter: TxAdapter = {
+      name: "poison-mock",
+      getProtocolParameters: () => recBaseAdapter.getProtocolParameters(),
+      getUtxosAt: (addr) => recBaseAdapter.getUtxosAt(addr),
+      signTx: (ev) => recBaseAdapter.signTx(ev),
+      submitTx: (s) => recBaseAdapter.submitTx(s),
+      async buildAndEvaluate(plan: TxPlan): Promise<EvaluatedTx> {
+        const reqRef = `${plan.inputs[0]!.ref.transactionId}#${plan.inputs[0]!.ref.outputIndex}`;
+        attemptedRefs.push(reqRef);
+        if (reqRef === expiredPoisonRef) {
+          throw new Error("Poisoned expired request script failure");
+        }
+        return recBaseAdapter.buildAndEvaluate(plan);
+      },
+    };
+    const recWorker = new ExpiryRecoveryWorker({
+      client: poisonClient,
+      adapter: poisonAdapter,
+      wallet,
+      maxRecoveriesPerTick: 1,
+      failedOutRefCooldownMs: 60_000,
+    });
+    let recNow = NOW_MS;
+    const r1 = await recWorker.runVault({ vaultId: H_VID_2, config: cfg, nowMs: () => recNow });
+    assert.equal(r1[0]?.kind, "error");
+    assert.deepEqual(attemptedRefs, [expiredPoisonRef]);
+
+    // 5s later: poisoned request is on 60s cooldown -> healthy request is immediately recovered!
+    recNow += 5_000n;
+    const r2 = await recWorker.runVault({ vaultId: H_VID_2, config: cfg, nowMs: () => recNow });
+    assert.equal(r2[0]?.kind, "submitted");
+    assert.deepEqual(attemptedRefs, [expiredPoisonRef, expiredHealthyRef]);
+
+    // 60s after failure: cooldown elapsed -> poisoned request is eligible for retry again
+    recNow += 60_000n;
+    const r3 = await recWorker.runVault({ vaultId: H_VID_2, config: cfg, nowMs: () => recNow });
+    assert.equal(r3[0]?.kind, "error");
+    assert.deepEqual(attemptedRefs, [expiredPoisonRef, expiredHealthyRef, expiredPoisonRef]);
   });
 });

@@ -113,6 +113,7 @@ export const vaultConfigsTable = pgTable(
   (t) => [
     primaryKey({ columns: [t.vault_id, t.config_version] }),
     index("idx_vault_configs_current").on(t.vault_id, t.is_current),
+    index("idx_vault_configs_utxo").on(t.utxo_tx_id, t.utxo_index),
   ],
 );
 
@@ -136,12 +137,15 @@ export const vaultStatesTable = pgTable(
     managed_json: text("managed_json"),
     epoch_json: text("epoch_json"),
     state_cbor: text("state_cbor").notNull(),
+    state_address_hex: text("state_address_hex"),
+    state_assets_json: text("state_assets_json"),
     is_current: integer("is_current").notNull().default(1),
     slot: bigint("slot", { mode: "number" }).notNull(),
   },
   (t) => [
     primaryKey({ columns: [t.vault_id, t.sequence] }),
     index("idx_vault_states_current").on(t.vault_id, t.is_current),
+    index("idx_vault_states_utxo").on(t.utxo_tx_id, t.utxo_index),
   ],
 );
 
@@ -202,6 +206,8 @@ export const claimsTable = pgTable(
     created_slot: bigint("created_slot", { mode: "number" }).notNull(),
     delivered_slot: bigint("delivered_slot", { mode: "number" }),
     delivered_tx_id: text("delivered_tx_id"),
+    utxo_value_json: text("utxo_value_json"),
+    raw_datum_cbor: text("raw_datum_cbor"),
   },
   (t) => [
     check("claims_status_check", sql`${t.status} IN ('unclaimed', 'delivered')`),
@@ -323,6 +329,8 @@ export const navSnapshotsTable = pgTable(
     ),
     index("idx_nav_snapshots_vault_nonce").on(t.vault_id, t.strategy_nonce, t.id),
     index("idx_nav_snapshots_slot").on(t.as_of_slot),
+    index("idx_nav_snapshots_vault_slot").on(t.vault_id, t.as_of_slot, t.id),
+    index("idx_nav_snapshots_vault_inv_slot").on(t.vault_id, t.invalidated_slot, t.as_of_slot),
   ],
 );
 
@@ -510,6 +518,65 @@ export async function ensurePostgresSchema(runner: TransactionalSqlRunner): Prom
           [migration.hash, migration.folderMillis],
         );
       }
+    }
+
+    // Idempotent additive upgrades for Stage 1 columns & hot-path indexes on both fresh and existing DBs
+    const existingCols = await runner.queryAll<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name
+       FROM information_schema.columns
+       WHERE table_schema = current_schema()
+         AND table_name IN ('vault_configs', 'vault_states', 'claims', 'nav_snapshots')`,
+    );
+    const colsByTable = new Map<string, Set<string>>();
+    for (const row of existingCols) {
+      let set = colsByTable.get(row.table_name);
+      if (!set) {
+        set = new Set<string>();
+        colsByTable.set(row.table_name, set);
+      }
+      set.add(row.column_name);
+    }
+    if (colsByTable.has("vault_configs")) {
+      await runner.execute(
+        `CREATE INDEX IF NOT EXISTS "idx_vault_configs_utxo" ON "vault_configs" USING btree ("utxo_tx_id","utxo_index")`,
+      );
+    }
+    const stateCols = colsByTable.get("vault_states");
+    if (stateCols !== undefined) {
+      if (!stateCols.has("state_address_hex")) {
+        await runner.execute(
+          `ALTER TABLE "vault_states" ADD COLUMN IF NOT EXISTS "state_address_hex" text`,
+        );
+      }
+      if (!stateCols.has("state_assets_json")) {
+        await runner.execute(
+          `ALTER TABLE "vault_states" ADD COLUMN IF NOT EXISTS "state_assets_json" text`,
+        );
+      }
+      await runner.execute(
+        `CREATE INDEX IF NOT EXISTS "idx_vault_states_utxo" ON "vault_states" USING btree ("utxo_tx_id","utxo_index")`,
+      );
+    }
+    const claimCols = colsByTable.get("claims");
+    if (claimCols !== undefined) {
+      if (!claimCols.has("utxo_value_json")) {
+        await runner.execute(
+          `ALTER TABLE "claims" ADD COLUMN IF NOT EXISTS "utxo_value_json" text`,
+        );
+      }
+      if (!claimCols.has("raw_datum_cbor")) {
+        await runner.execute(
+          `ALTER TABLE "claims" ADD COLUMN IF NOT EXISTS "raw_datum_cbor" text`,
+        );
+      }
+    }
+    if (colsByTable.has("nav_snapshots")) {
+      await runner.execute(
+        `CREATE INDEX IF NOT EXISTS "idx_nav_snapshots_vault_slot" ON "nav_snapshots" USING btree ("vault_id","as_of_slot","id")`,
+      );
+      await runner.execute(
+        `CREATE INDEX IF NOT EXISTS "idx_nav_snapshots_vault_inv_slot" ON "nav_snapshots" USING btree ("vault_id","invalidated_slot","as_of_slot")`,
+      );
     }
   };
 

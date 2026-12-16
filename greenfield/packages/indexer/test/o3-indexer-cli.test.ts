@@ -1366,4 +1366,88 @@ describe("O3 Remediation Regression Tests ([HIGH-1..5], [MEDIUM-1..4], [LOW-1..2
       await ogmiosServer.close();
     }
   });
+
+  it("Stage 1A: MANIFEST_PATH populates ingestor.referenceScripts and /v1/health/ready returns 503 when Ogmios disconnects", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-stage1a-manifest-"));
+    try {
+      const manifestPath = join(tmpDir, "test.manifest.json");
+      const sampleVaultId = "aa".repeat(28);
+      writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          schemaVersion: "1.0",
+          network: "preview",
+          networkId: 0,
+          globalRefScripts: {
+            stateGuard: { txHash: "11".repeat(32), outputIndex: 0 },
+            syncLogic: { txHash: "22".repeat(32), outputIndex: 1 },
+          },
+          vaults: [
+            {
+              vaultId: sampleVaultId,
+              vaultMintRef: { txHash: "33".repeat(32), outputIndex: 0 },
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      const ogmiosServer = new OgmiosWsTestServer({ initialSlot: 200, slotStep: 20 });
+      const wsUrl = await ogmiosServer.start();
+      ogmiosServer.pushBlock([], { slot: 200 });
+
+      const parsed = parseIndexerCliConfig({
+        env: {
+          DATABASE_URL: ":memory:",
+          HOST: "127.0.0.1",
+          PORT: "0",
+          OGMIOS_URL: wsUrl,
+          MANIFEST_PATH: manifestPath,
+          CVS_NETWORK: "preview",
+          LOG_LEVEL: "silent",
+        },
+      });
+      assert.equal(parsed.help, false);
+      if (parsed.help) return;
+      assert.equal(parsed.config.ogmiosStaleTimeoutMs, 180_000, "OGMIOS_URL defaults stale timeout to 180s");
+
+      const daemon = await runIndexerDaemon({
+        config: parsed.config,
+        supervisorOptions: { initialBackoffMs: 2_000, maxBackoffMs: 4_000 },
+      });
+      try {
+        await daemon.supervisor?.waitUntilConnected(5_000);
+        await waitForCondition(async () => (await daemon.store.getLatestCursor())?.slot === 200);
+
+        // Verify MANIFEST_PATH populated referenceScripts + per-vault vaultMintRef
+        assert.equal(daemon.ingestor.referenceScripts["stateGuard"], `${"11".repeat(32)}#0`);
+        assert.equal(daemon.ingestor.referenceScripts["syncLogic"], `${"22".repeat(32)}#1`);
+        assert.equal(
+          daemon.ingestor.vaultReferenceScripts[sampleVaultId]?.["vaultMint"],
+          `${"33".repeat(32)}#0`,
+        );
+
+        // Ready while Ogmios is connected
+        const readyOk = await fetch(`http://127.0.0.1:${daemon.port}/v1/health/ready`);
+        assert.equal(readyOk.status, 200);
+        const readyOkBody = (await readyOk.json()) as { status: string; upstreamConnected?: boolean };
+        assert.equal(readyOkBody.status, "ok");
+        assert.equal(readyOkBody.upstreamConnected, true);
+
+        // Close Ogmios -> /v1/health/ready MUST return 503 with upstreamConnected=false!
+        await ogmiosServer.close();
+        await waitForCondition(() => daemon.supervisor?.isConnected() === false);
+        const readyDown = await fetch(`http://127.0.0.1:${daemon.port}/v1/health/ready`);
+        assert.equal(readyDown.status, 503);
+        const readyDownBody = (await readyDown.json()) as { status: string; upstreamConnected?: boolean };
+        assert.equal(readyDownBody.status, "not_ready");
+        assert.equal(readyDownBody.upstreamConnected, false);
+      } finally {
+        await daemon.shutdown();
+        await ogmiosServer.close();
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

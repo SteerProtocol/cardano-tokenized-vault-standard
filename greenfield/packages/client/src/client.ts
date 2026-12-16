@@ -572,6 +572,8 @@ export interface CvsClientOptions {
   readonly headers?: HeadersInit;
   /** Optional default AbortSignal applied to every request made by this client. */
   readonly signal?: AbortSignal;
+  /** Default per-request HTTP timeout in ms (default: 30_000; set 0 to disable). */
+  readonly timeoutMs?: number;
   /** Default retry budget when `retryOnBasisMismatch: true` is opted into (0..20, default 3). */
   readonly maxBasisRetries?: number;
 }
@@ -642,6 +644,7 @@ export class CvsClient {
   private readonly fetchFn: typeof fetch;
   private readonly defaultHeaders: Headers;
   private readonly defaultSignal?: AbortSignal;
+  private readonly timeoutMs: number;
   private readonly maxBasisRetries: number;
 
   constructor(opts: CvsClientOptions) {
@@ -653,18 +656,35 @@ export class CvsClient {
     this.fetchFn = rawFetch === globalThis.fetch ? rawFetch.bind(globalThis) : rawFetch;
     this.defaultHeaders = new Headers(opts.headers);
     this.defaultSignal = opts.signal;
+    if (opts.timeoutMs !== undefined) {
+      if (!Number.isSafeInteger(opts.timeoutMs) || opts.timeoutMs < 0) {
+        throw new Error(`CvsClient timeoutMs must be a non-negative safe integer, got ${String(opts.timeoutMs)}`);
+      }
+      this.timeoutMs = opts.timeoutMs;
+    } else {
+      this.timeoutMs = 30_000;
+    }
     this.maxBasisRetries =
       opts.maxBasisRetries !== undefined ? validateMaxRetries(opts.maxBasisRetries) : 3;
   }
 
   private resolveSignal(callSignal?: AbortSignal): AbortSignal | undefined {
-    if (this.defaultSignal === undefined) return callSignal;
-    if (callSignal === undefined) return this.defaultSignal;
-    const anyFn = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
-    if (typeof anyFn === "function") {
-      return anyFn([this.defaultSignal, callSignal]);
+    const signals: AbortSignal[] = [];
+    if (this.defaultSignal !== undefined) signals.push(this.defaultSignal);
+    if (callSignal !== undefined) signals.push(callSignal);
+    if (this.timeoutMs > 0) {
+      const timeoutFn = (AbortSignal as { timeout?: (ms: number) => AbortSignal }).timeout;
+      if (typeof timeoutFn === "function") {
+        signals.push(timeoutFn(this.timeoutMs));
+      }
     }
-    return this.defaultSignal.aborted ? this.defaultSignal : callSignal;
+    if (signals.length === 0) return undefined;
+    if (signals.length === 1) return signals[0];
+    const anyFn = (AbortSignal as { any?: (sigs: AbortSignal[]) => AbortSignal }).any;
+    if (typeof anyFn === "function") {
+      return anyFn(signals);
+    }
+    return signals.find((s) => s.aborted) ?? signals[signals.length - 1];
   }
 
   private async requestJson<T>(

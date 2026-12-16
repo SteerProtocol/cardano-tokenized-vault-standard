@@ -33,7 +33,8 @@ import {
   assertKeeperWalletEconomics, assertValidKeeperWalletConfig, buildStateUtxoFromRead,
   collectAllowedSigners, collectRoleAuthWithdrawScripts, computeSnappedValidityWindow,
   decodeOrReconstructStateDatum, dedupHashes, enrichManagedStateUtxo, floorPosixMsToSlotStart,
-  formatError, mergeGlobalRefs, normalizeAuthList, parseManagedValuationFromRead, parseOutRef,
+  formatError, isBadInputsUtxoError, mergeGlobalRefs, normalizeAuthList, outRefKey,
+  parseManagedValuationFromRead, parseOutRef,
   parsePosixMs, refreshPinnedExpectedBasis, resolveRoleWitness, safeNowMs, witnessMatchesRoleAuth,
 } from "./utils.ts";
 
@@ -664,8 +665,19 @@ export class EpochKeeperWorker {
           ...(planned.exitLiquidity !== undefined ? { exitLiquidity: planned.exitLiquidity } : {}),
         };
         this.emit({ type: "epoch_transitioned", vaultId: vault.vaultId, action: planned.action, epochId: planned.epochId, txHash, ...extras, timestampMs: now });
-        return { kind: "submitted", txHash, itemCount: 1, action: planned.action, epochId: planned.epochId, ...extras };
+        return {
+          kind: "submitted",
+          txHash,
+          spentStateRef: outRefKey(stateUtxo.ref),
+          itemCount: 1,
+          action: planned.action,
+          epochId: planned.epochId,
+          ...extras,
+        };
       } catch (err) {
+        if (isBadInputsUtxoError(err)) {
+          return this.skip(vault.vaultId, "contention_retry", now);
+        }
         return this.fail(vault.vaultId, formatError(err), now);
       }
     }

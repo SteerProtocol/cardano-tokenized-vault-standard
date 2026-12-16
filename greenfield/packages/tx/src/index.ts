@@ -8,4 +8,5 @@ export * from "./builders/managed.ts";
 export * from "./builders/epoch.ts";
 export * from "./builders/epoch-batch.ts";
 export * from "./presets.ts";
+export * from "./read-bridge.ts";
 export * from "./verifier.ts";

@@ -8,7 +8,7 @@
 import {
   CVS_MAGIC_HEX, CVS_WIRE_VERSION, MAX_VALUATION_CLAIMS, decodePlutusData, encodePlutusDataHex,
   hexToBytes, validPosixMs, validSQty, validUQty,
-  type Hash28, type Hash32, type HexString, type NavBasis, type ValuationEnvelope,
+  type Hash28, type Hash32, type HexString, type NavBasis, type PositionSlot, type ValuationEnvelope,
 } from "@cvs/core";
 import type {
   CvsClient, NavBasisKind, PublishNavSnapshotPosition, PublishNavSnapshotRequest, VaultNavReportDto,
@@ -219,6 +219,7 @@ function normalizeDependsOnUtxos(
 
 function serializePositions(
   positions: readonly ExternalNavPositionInput[] | undefined,
+  stateSlots?: readonly PositionSlot[],
 ): readonly PublishNavSnapshotPosition[] | undefined {
   if (positions === undefined) return undefined;
   if (positions.length > MAX_NAV_POSITIONS) {
@@ -233,6 +234,18 @@ function serializePositions(
       throw new Error(`Duplicate positions slotIndex: ${String(p.slotIndex)}`);
     }
     seenSlots.add(p.slotIndex);
+    let slotId: Hash32 | undefined;
+    if (p.slotId !== undefined) {
+      if (typeof p.slotId !== "string" || !HASH32_RE.test(p.slotId)) {
+        throw new Error(`positions[${i}].slotId must be a 64-char hex string`);
+      }
+      slotId = p.slotId.toLowerCase();
+    } else if (stateSlots !== undefined) {
+      const matched = stateSlots[p.slotIndex];
+      if (matched !== undefined && HASH32_RE.test(matched.slotId)) {
+        slotId = matched.slotId.toLowerCase();
+      }
+    }
     if (typeof p.protocolId !== "string" || p.protocolId.trim().length === 0) {
       throw new Error(`positions[${i}].protocolId must be a non-empty string`);
     }
@@ -244,6 +257,7 @@ function serializePositions(
       throw new Error(`positions[${i}].debtValue out of UQty range`);
     }
     return {
+      ...(slotId !== undefined ? { slotId } : {}),
       slotIndex: p.slotIndex,
       protocolId: p.protocolId,
       positionType: p.positionType,
@@ -453,7 +467,7 @@ export class PullOracleNavPublisher {
       }
 
       // Validate payload fields strictly BEFORE invoking the committee attestor
-      const positions = serializePositions(calc.positions);
+      const positions = serializePositions(calc.positions, state.managed.positionSlots);
       const dependsOnUtxos = normalizeDependsOnUtxos(calc.dependsOnUtxos);
       const expectedProvenance = mode === "EPOCH_ID" ? "epoch_attested" : "pull_oracle";
       const provenance = calc.provenance ?? pubCfg.provenance ?? expectedProvenance;

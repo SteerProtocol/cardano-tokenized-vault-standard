@@ -49,6 +49,7 @@ import {
   dedupHashes,
   floorPosixMsToSlotStart,
   formatError,
+  isTransientProviderError,
   materializeCip113AssetRefs,
   outRefKey,
   parseAddress,
@@ -62,6 +63,7 @@ import {
 
 const DEFAULT_MAX_RECOVERIES_PER_TICK = 16;
 const DEFAULT_MAX_ESCROWS_PER_TX = 16;
+const DEFAULT_FAILED_OUTREF_COOLDOWN_MS = 60_000;
 
 export interface ExpiryRecoveryWorkerOptions {
   readonly client: CvsClient;
@@ -69,6 +71,8 @@ export interface ExpiryRecoveryWorkerOptions {
   readonly wallet: KeeperWalletConfig;
   readonly maxRecoveriesPerTick?: number;
   readonly maxEscrowsPerTx?: number;
+  /** Cooldown in ms before retrying a failed expired request or orphan escrow OutRef (default: `60_000`). */
+  readonly failedOutRefCooldownMs?: number;
   readonly onEvent?: KeeperTelemetryHook;
 }
 
@@ -205,6 +209,8 @@ export class ExpiryRecoveryWorker {
   private readonly wallet: KeeperWalletConfig;
   private readonly maxRecoveriesPerTick: number;
   private readonly maxEscrowsPerTx: number;
+  private readonly failedOutRefCooldownMs: number;
+  private readonly failedOutRefUntilMs = new Map<string, bigint>();
   private readonly onEvent?: KeeperTelemetryHook;
 
   constructor(opts: ExpiryRecoveryWorkerOptions) {
@@ -214,15 +220,47 @@ export class ExpiryRecoveryWorker {
     this.wallet = opts.wallet;
     const maxRec = opts.maxRecoveriesPerTick ?? DEFAULT_MAX_RECOVERIES_PER_TICK;
     const maxEsc = opts.maxEscrowsPerTx ?? DEFAULT_MAX_ESCROWS_PER_TX;
+    const failCooldown = opts.failedOutRefCooldownMs ?? DEFAULT_FAILED_OUTREF_COOLDOWN_MS;
     if (!Number.isSafeInteger(maxRec) || maxRec < 1) {
       throw new Error(`Invalid maxRecoveriesPerTick: ${String(maxRec)}`);
     }
     if (!Number.isSafeInteger(maxEsc) || maxEsc < 1) {
       throw new Error(`Invalid maxEscrowsPerTx: ${String(maxEsc)}`);
     }
+    if (!Number.isSafeInteger(failCooldown) || failCooldown < 0) {
+      throw new Error(`Invalid failedOutRefCooldownMs: ${String(failCooldown)}`);
+    }
     this.maxRecoveriesPerTick = maxRec;
     this.maxEscrowsPerTx = maxEsc;
+    this.failedOutRefCooldownMs = failCooldown;
     this.onEvent = opts.onEvent;
+  }
+
+  private pruneFailedCooldowns(now: bigint): void {
+    for (const [k, until] of this.failedOutRefUntilMs) {
+      if (now >= until) {
+        this.failedOutRefUntilMs.delete(k);
+      }
+    }
+  }
+
+  private isOutRefCoolingDown(key: string, now: bigint): boolean {
+    const until = this.failedOutRefUntilMs.get(key.toLowerCase());
+    if (until === undefined) return false;
+    if (now >= until) {
+      this.failedOutRefUntilMs.delete(key.toLowerCase());
+      return false;
+    }
+    return true;
+  }
+
+  private recordOutRefFailure(key: string, now: bigint): void {
+    if (this.failedOutRefCooldownMs <= 0) return;
+    this.failedOutRefUntilMs.set(key.toLowerCase(), now + BigInt(this.failedOutRefCooldownMs));
+  }
+
+  clearFailedOutRefCooldowns(): void {
+    this.failedOutRefUntilMs.clear();
   }
 
   private emit(ev: Parameters<KeeperTelemetryHook>[0]): void {
@@ -285,8 +323,10 @@ export class ExpiryRecoveryWorker {
       evaluated = await this.adapter.buildAndEvaluate(plan);
     } catch (err) {
       if (signal?.aborted) return;
-      // H15: Recursive binary-split bisection isolates poisoned escrows while recovering healthy ones
-      if (chunk.length > 1) {
+      // H15: Recursive binary-split bisection isolates poisoned escrows while recovering healthy ones.
+      // 1B.2: Never bisect on transient provider/rate-limit/transport/funding errors.
+      const transient = isTransientProviderError(err);
+      if (chunk.length > 1 && !transient) {
         const mid = Math.floor(chunk.length / 2);
         await this.processOrphanEscrowChunk(
           chunk.slice(0, mid),
@@ -307,6 +347,9 @@ export class ExpiryRecoveryWorker {
           signal,
         );
         return;
+      }
+      if (chunk.length === 1 && !transient) {
+        this.recordOutRefFailure(escrowRefs[0]!, now);
       }
       const msg = formatError(err);
       this.emit({
@@ -336,6 +379,10 @@ export class ExpiryRecoveryWorker {
       await verifySignedWitnessBinding(approval, signed);
       const txHash = await this.adapter.submitTx(signed);
 
+      for (const ref of escrowRefs) {
+        this.failedOutRefUntilMs.delete(ref.toLowerCase());
+      }
+
       this.emit({
         type: "escrow_recovered",
         vaultId: vault.vaultId,
@@ -351,6 +398,9 @@ export class ExpiryRecoveryWorker {
         itemCount: chunk.length,
       });
     } catch (err) {
+      if (chunk.length === 1 && !isTransientProviderError(err)) {
+        this.recordOutRefFailure(escrowRefs[0]!, now);
+      }
       const msg = formatError(err);
       this.emit({
         type: "worker_error",
@@ -379,6 +429,7 @@ export class ExpiryRecoveryWorker {
       return [];
     }
     const now = opts.nowMs ?? safeNowMs(vault.nowMs);
+    this.pruneFailedCooldowns(now);
     const currentSlotMs = floorPosixMsToSlotStart(now, this.wallet.slotConfig);
     const requestGuardHash = vault.config.modules.requestGuard;
     const protocols = collectVaultCip113Protocols(vault);
@@ -418,6 +469,7 @@ export class ExpiryRecoveryWorker {
     for (const utxo of rawCandidates) {
       const key = outRefKey(utxo.ref);
       if (seenRefs.has(key)) continue;
+      if (this.isOutRefCoolingDown(key, now)) continue;
       if (utxo.address.paymentCredential.type !== "Script") continue;
       const sc = utxo.address.stakeCredential;
       if (
@@ -502,6 +554,7 @@ export class ExpiryRecoveryWorker {
     opts: RecoveryRunOptions = {},
   ): Promise<readonly KeeperActionResult[]> {
     const now = safeNowMs(vault.nowMs);
+    this.pruneFailedCooldowns(now);
     const currentSlotMs = floorPosixMsToSlotStart(now, this.wallet.slotConfig);
     const requestGuardHash = vault.config.modules.requestGuard;
 
@@ -558,6 +611,7 @@ export class ExpiryRecoveryWorker {
 
       const reqKey = outRefKey(reqRef);
       if (seenReqRefs.has(reqKey)) continue;
+      if (this.isOutRefCoolingDown(reqKey, now)) continue;
 
       const recovery: RecoveryHeader = {
         vaultId: vault.vaultId,
@@ -680,6 +734,7 @@ export class ExpiryRecoveryWorker {
         const signed = await this.adapter.signTx(evaluated);
         await verifySignedWitnessBinding(approval, signed);
         const txHash = await this.adapter.submitTx(signed);
+        this.failedOutRefUntilMs.delete(outRefKey(entry.requestUtxo.ref));
 
         this.emit({
           type: "expiry_recovered",
@@ -698,6 +753,9 @@ export class ExpiryRecoveryWorker {
         });
       } catch (err) {
         if (opts.signal?.aborted) break;
+        if (!isTransientProviderError(err)) {
+          this.recordOutRefFailure(outRefKey(entry.requestUtxo.ref), now);
+        }
         const msg = formatError(err);
         this.emit({
           type: "worker_error",
