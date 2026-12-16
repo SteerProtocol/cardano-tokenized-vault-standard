@@ -610,9 +610,19 @@ export function outRefKey(ref: OutputReference): string {
   return `${ref.transactionId.toLowerCase()}#${ref.outputIndex}`;
 }
 
+export function addressCacheKey(addr: Address): string {
+  return `${addr.paymentCredential.type}:${addr.paymentCredential.hash.toLowerCase()}:${
+    addr.stakeCredential
+      ? `${addr.stakeCredential.credential.type}:${addr.stakeCredential.credential.hash.toLowerCase()}`
+      : "none"
+  }`;
+}
+
 export async function resolveUtxosByOutRef(
   adapter: TxAdapter,
   queries: readonly { readonly ref: OutputReference; readonly address?: Address }[],
+  addressCache?: Map<string, readonly Utxo[] | null>,
+  onError?: (addrKey: string, err: unknown) => void,
 ): Promise<Map<string, Utxo>> {
   const found = new Map<string, Utxo>();
   if (queries.length === 0) return found;
@@ -640,20 +650,26 @@ export async function resolveUtxosByOutRef(
   for (const q of queries) {
     needed.add(outRefKey(q.ref));
     if (q.address) {
-      const key = `${q.address.paymentCredential.type}:${q.address.paymentCredential.hash.toLowerCase()}:${
-        q.address.stakeCredential
-          ? `${q.address.stakeCredential.credential.type}:${q.address.stakeCredential.credential.hash.toLowerCase()}`
-          : "none"
-      }`;
+      const key = addressCacheKey(q.address);
       if (!seenAddr.has(key)) seenAddr.set(key, q.address);
     }
   }
-  for (const addr of seenAddr.values()) {
-    const utxos = await adapter.getUtxosAt(addr);
-    for (const u of utxos) {
-      const k = outRefKey(u.ref);
-      if (needed.has(k)) {
-        found.set(k, u);
+  for (const [key, addr] of seenAddr.entries()) {
+    try {
+      const utxos = await adapter.getUtxosAt(addr);
+      addressCache?.set(key, utxos);
+      for (const u of utxos) {
+        const k = outRefKey(u.ref);
+        if (needed.has(k)) {
+          found.set(k, u);
+        }
+      }
+    } catch (err) {
+      addressCache?.set(key, null);
+      if (onError) {
+        onError(key, err);
+      } else {
+        throw err;
       }
     }
   }
@@ -726,7 +742,11 @@ export async function verifyManifestOnChain(
     }
   }
 
-  const resolved = await resolveUtxosByOutRef(adapter, queries);
+  const fallbackCache = new Map<string, readonly Utxo[] | null>();
+  const resolved = await resolveUtxosByOutRef(adapter, queries, fallbackCache, (addrKey, err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    issues.push(`RPC error querying UTxOs at ${addrKey}: ${msg}`);
+  });
 
   const checkedRefScripts: GlobalRefScriptKey[] = [];
   const missingRefScripts: GlobalRefScriptKey[] = [];
@@ -764,22 +784,60 @@ export async function verifyManifestOnChain(
     }
   }
 
+  const getLiveUtxosAt = async (
+    addr: Address,
+    label: string,
+  ): Promise<readonly Utxo[] | null> => {
+    const cacheKey = addressCacheKey(addr);
+    if (fallbackCache.has(cacheKey)) return fallbackCache.get(cacheKey) ?? null;
+    try {
+      const utxos = await adapter.getUtxosAt(addr);
+      fallbackCache.set(cacheKey, utxos);
+      return utxos;
+    } catch (err) {
+      fallbackCache.set(cacheKey, null);
+      const msg = err instanceof Error ? err.message : String(err);
+      issues.push(`RPC error querying live ${label} at ${cacheKey}: ${msg}`);
+      return null;
+    }
+  };
+
+  const hasBeaconWithDatum = (u: Utxo | undefined, beaconKeyLower: string): boolean =>
+    u !== undefined &&
+    u.datum !== null &&
+    Object.entries(u.value.assets).some(([k, q]) => k.toLowerCase() === beaconKeyLower && q === 1n);
+
+  const hasBeacon = (u: Utxo | undefined, beaconKeyLower: string): boolean =>
+    u !== undefined &&
+    Object.entries(u.value.assets).some(([k, q]) => k.toLowerCase() === beaconKeyLower && q === 1n);
+
   let factoryLive: boolean | null = null;
   if (manifest.factory) {
     const regUtxo = resolved.get(outRefKey(manifest.factory.registryOutRef));
     const regBeaconKey = assetKey(manifest.factory.factoryPolicy, TOKEN_REGISTRY_HEX).toLowerCase();
-    const hasBeacon =
-      regUtxo !== undefined &&
-      Object.entries(regUtxo.value.assets).some(
-        ([k, q]) => k.toLowerCase() === regBeaconKey && q === 1n,
-      );
-    factoryLive = hasBeacon;
-    if (!hasBeacon) {
+    let liveReg = hasBeacon(regUtxo, regBeaconKey);
+    if (!liveReg) {
+      // After template/admin/deployer updates, the genesis registryOutRef is spent and replaced by
+      // a newer UTxO carrying the unique REGISTRY beacon at Script(registryGuardHash).
+      const regAddr: Address = {
+        paymentCredential: { type: "Script", hash: manifest.factory.registryGuardHash },
+        stakeCredential: null,
+      };
+      const liveAtReg = await getLiveUtxosAt(regAddr, "factory registry");
+      if (liveAtReg !== null) {
+        liveReg = liveAtReg.some((u) => hasBeaconWithDatum(u, regBeaconKey));
+      }
+    }
+    factoryLive = liveReg;
+    if (!liveReg) {
       issues.push(
         `Factory registry UTxO ${outRefKey(manifest.factory.registryOutRef)} missing or lacks REGISTRY beacon`,
       );
     }
   }
+
+  const configGuardHashLower = configGuardHash?.toLowerCase();
+  const stateGuardHashLower = manifest.globalRefScripts.stateGuard?.scriptHash.toLowerCase();
 
   const vaultChecks: VaultOnChainCheck[] = [];
   for (const v of manifest.vaults) {
@@ -788,11 +846,19 @@ export async function verifyManifestOnChain(
     if (v.configOutRef) {
       const cfgUtxo = resolved.get(outRefKey(v.configOutRef));
       const cfgKey = assetKey(v.vaultId, TOKEN_CONFIG_HEX).toLowerCase();
-      configLive =
-        cfgUtxo !== undefined &&
-        Object.entries(cfgUtxo.value.assets).some(
-          ([k, q]) => k.toLowerCase() === cfgKey && q === 1n,
-        );
+      configLive = hasBeacon(cfgUtxo, cfgKey);
+      if (!configLive && configGuardHashLower) {
+        // After governance UpdateConfig transitions, the genesis configOutRef is spent and replaced
+        // by a newer UTxO carrying the unique CONFIG beacon at Script(configGuardHashLower).
+        const cfgAddr: Address = {
+          paymentCredential: { type: "Script", hash: configGuardHashLower },
+          stakeCredential: null,
+        };
+        const liveAtCfg = await getLiveUtxosAt(cfgAddr, `vault ${v.vaultId} config`);
+        if (liveAtCfg !== null) {
+          configLive = liveAtCfg.some((u) => hasBeaconWithDatum(u, cfgKey));
+        }
+      }
       if (!configLive) {
         issues.push(`Vault ${v.vaultId} config UTxO ${outRefKey(v.configOutRef)} missing or lacks CONFIG beacon`);
       }
@@ -800,11 +866,38 @@ export async function verifyManifestOnChain(
     if (v.stateOutRef) {
       const stUtxo = resolved.get(outRefKey(v.stateOutRef));
       const stKey = assetKey(v.vaultId, TOKEN_STATE_HEX).toLowerCase();
-      stateLive =
-        stUtxo !== undefined &&
-        Object.entries(stUtxo.value.assets).some(
-          ([k, q]) => k.toLowerCase() === stKey && q === 1n,
-        );
+      stateLive = hasBeacon(stUtxo, stKey);
+      if (!stateLive) {
+        // After live vault operations (deposits/redeems/settlements), the genesis stateOutRef is
+        // legitimately spent and replaced by a newer UTxO carrying the unique STATE beacon at vaultAddressHex.
+        let decodedVault: ReturnType<typeof decodeCardanoAddressHex> | null = null;
+        try {
+          decodedVault = decodeCardanoAddressHex(v.vaultAddressHex);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          issues.push(`Vault ${v.vaultId} has invalid vaultAddressHex: ${msg}`);
+        }
+        if (decodedVault !== null) {
+          if (decodedVault.networkId !== manifest.networkId) {
+            issues.push(
+              `Vault ${v.vaultId} vaultAddressHex networkId (${decodedVault.networkId}) does not match manifest networkId (${manifest.networkId})`,
+            );
+          } else if (
+            stateGuardHashLower !== undefined &&
+            (decodedVault.address.paymentCredential.type !== "Script" ||
+              decodedVault.address.paymentCredential.hash.toLowerCase() !== stateGuardHashLower)
+          ) {
+            issues.push(
+              `Vault ${v.vaultId} vaultAddressHex payment credential does not match stateGuard (${stateGuardHashLower})`,
+            );
+          } else {
+            const liveAtVault = await getLiveUtxosAt(decodedVault.address, `vault ${v.vaultId} state`);
+            if (liveAtVault !== null) {
+              stateLive = liveAtVault.some((u) => hasBeaconWithDatum(u, stKey));
+            }
+          }
+        }
+      }
       if (!stateLive) {
         issues.push(`Vault ${v.vaultId} state UTxO ${outRefKey(v.stateOutRef)} missing or lacks STATE beacon`);
       }

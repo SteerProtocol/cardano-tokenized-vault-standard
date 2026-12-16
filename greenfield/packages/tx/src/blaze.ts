@@ -6,6 +6,7 @@
 
 import {
   blake2b224Hex,
+  compareOutRef,
   concatBytes,
   decodePlutusData,
   encodePlutusDataHex,
@@ -143,6 +144,9 @@ export interface BlazeProviderLike {
 
 export interface BlazeInstanceLike {
   readonly provider: BlazeProviderLike;
+  readonly wallet?: {
+    getCollateral?(): Promise<readonly unknown[]>;
+  };
   newTransaction(): BlazeTxBuilderLike;
   signTransaction(tx: BlazeTransactionLike): Promise<BlazeTransactionLike>;
   submitTransaction(tx: BlazeTransactionLike): Promise<HexString>;
@@ -926,7 +930,15 @@ export class BlazeTxAdapter implements TxAdapter {
       }
     }
 
-    // 4. Explicit Collateral Inputs (fail closed if builder lacks provideCollateral)
+    // 4. Explicit Collateral Inputs (fail closed if builder lacks provideCollateral),
+    // or guarded Plutus-only wallet.getCollateral() fallback preferring pure-ADA >= 10 ADA UTxOs.
+    const preseededCollateralUtxos: Utxo[] = [];
+    const planExecutesScripts =
+      plan.spendRedeemers.length > 0 ||
+      plan.mints.some((m) => Object.values(m.tokens).some((q) => q !== 0n)) ||
+      plan.withdrawals.some((w) => w.credential.type === "Script") ||
+      plan.certificates.some((c) => "redeemer" in c && c.redeemer !== undefined && c.redeemer !== null);
+
     if (plan.collateralInputs.length > 0) {
       if (!tx.provideCollateral) {
         throw new Error(
@@ -936,6 +948,60 @@ export class BlazeTxAdapter implements TxAdapter {
       tx.provideCollateral(
         plan.collateralInputs.map((u) => this.core.makeTxUnspentOutput(u, this.networkId)),
       );
+    } else if (planExecutesScripts && tx.provideCollateral && this.blaze.wallet?.getCollateral) {
+      let rawCollateral: readonly unknown[] | null | undefined;
+      try {
+        rawCollateral = await this.blaze.wallet.getCollateral();
+      } catch {
+        rawCollateral = undefined;
+      }
+      if (Array.isArray(rawCollateral) && rawCollateral.length > 0) {
+        if (this.core.fromBlazeUnspentOutput) {
+          const decodedCandidates: { readonly raw: unknown; readonly utxo: Utxo }[] = [];
+          for (const rawItem of rawCollateral) {
+            try {
+              const utxo = this.core.fromBlazeUnspentOutput(rawItem);
+              if (
+                utxo.address.paymentCredential.type === "VerificationKey" &&
+                Object.keys(utxo.value.assets).length === 0 &&
+                utxo.referenceScriptHash === null &&
+                utxo.value.lovelace >= 2_000_000n
+              ) {
+                decodedCandidates.push({ raw: rawItem, utxo });
+              }
+            } catch {
+              // ignore unparseable wallet collateral item
+            }
+          }
+          if (decodedCandidates.length > 0) {
+            const large = decodedCandidates
+              .filter((c) => c.utxo.value.lovelace >= 10_000_000n)
+              .sort((a, b) =>
+                a.utxo.value.lovelace < b.utxo.value.lovelace
+                  ? -1
+                  : a.utxo.value.lovelace > b.utxo.value.lovelace
+                    ? 1
+                    : 0,
+              );
+            const fallback = decodedCandidates
+              .filter((c) => c.utxo.value.lovelace < 10_000_000n)
+              .sort((a, b) =>
+                b.utxo.value.lovelace < a.utxo.value.lovelace
+                  ? -1
+                  : b.utxo.value.lovelace > a.utxo.value.lovelace
+                    ? 1
+                    : 0,
+              );
+            const chosen = (large.length > 0 ? large : fallback).slice(0, 3);
+            tx.provideCollateral(chosen.map((c) => c.raw));
+            for (const c of chosen) {
+              preseededCollateralUtxos.push(c.utxo);
+            }
+          }
+        } else {
+          tx.provideCollateral(rawCollateral.slice(0, 3));
+        }
+      }
     }
 
     // 5. Outputs (addOutput/deployScript for reference-script outputs; payAssets/lockAssets otherwise)
@@ -997,13 +1063,20 @@ export class BlazeTxAdapter implements TxAdapter {
         }
         continue;
       }
-      const addrHex = encodeCardanoAddressHex(this.networkId, out.address);
-      const blazeAddr = this.core.addressFromHex(addrHex);
-      const blazeVal = this.core.makeValue(out.value);
-      if (out.datum !== null) {
-        tx.lockAssets(blazeAddr, blazeVal, this.toBlazeDatum(out.datum));
+      const needsAddOutput =
+        (out.datum !== null && out.address.paymentCredential.type === "VerificationKey") ||
+        (out.datum === null && out.address.paymentCredential.type === "Script");
+      if (needsAddOutput && tx.addOutput && this.core.makeTxOutput) {
+        tx.addOutput(this.core.makeTxOutput(out, this.networkId));
       } else {
-        tx.payAssets(blazeAddr, blazeVal);
+        const addrHex = encodeCardanoAddressHex(this.networkId, out.address);
+        const blazeAddr = this.core.addressFromHex(addrHex);
+        const blazeVal = this.core.makeValue(out.value);
+        if (out.datum !== null) {
+          tx.lockAssets(blazeAddr, blazeVal, this.toBlazeDatum(out.datum));
+        } else {
+          tx.payAssets(blazeAddr, blazeVal);
+        }
       }
     }
 
@@ -1145,6 +1218,7 @@ export class BlazeTxAdapter implements TxAdapter {
     for (const [k, u] of this.knownUtxos.entries()) utxoByKey.set(k.toLowerCase(), u);
     for (const u of plan.inputs) utxoByKey.set(outRefKey(u.ref), u);
     for (const u of plan.collateralInputs) utxoByKey.set(outRefKey(u.ref), u);
+    for (const u of preseededCollateralUtxos) utxoByKey.set(outRefKey(u.ref), u);
 
     const neededRefs = [...decoded.body.inputs, ...decoded.body.collateralInputs];
     const missingMap = new Map<string, OutputReference>();
@@ -1185,6 +1259,8 @@ export class BlazeTxAdapter implements TxAdapter {
       }
       resolvedInputs.push(u);
     }
+    // Canonical Conway `#6.258` / Cardano ledger `Ord TxIn` order matching `indexedSpendRedeemers`
+    resolvedInputs.sort((a, b) => compareOutRef(a.ref, b.ref));
 
     const resolvedCollateralInputs: Utxo[] = [];
     for (const ref of decoded.body.collateralInputs) {

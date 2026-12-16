@@ -142,6 +142,7 @@ export class EpochKeeperWorker {
     globalRefs: ReturnType<typeof mergeGlobalRefs>,
     operatorAuth: RoleAuthWitness | null,
     currentSlotMs: bigint,
+    basisSlot: number,
     now: bigint,
     signal?: AbortSignal,
   ): Promise<PlanOutcome> {
@@ -157,7 +158,15 @@ export class EpochKeeperWorker {
     if (sealIntervalMs > 0n && prevSeal !== undefined && now - prevSeal < sealIntervalMs) {
       return { ok: false, reason: "seal_interval_not_elapsed" };
     }
-    const snapped = computeSnappedValidityWindow(config, state, vault, currentSlotMs, this.wallet.slotConfig);
+    const snapped = computeSnappedValidityWindow(
+      config,
+      state,
+      vault,
+      currentSlotMs,
+      this.wallet.slotConfig,
+      undefined,
+      { basisSlot },
+    );
     if (!snapped) return { ok: false, reason: "empty_snapped_validity_window" };
     const { effectiveFlags: effPause } = evalPause(state.pause, snapped.validFromMs);
     if ((effPause & PAUSE_ASYNC_REQUEST) !== 0) return { ok: false, reason: "async_paused" };
@@ -282,7 +291,15 @@ export class EpochKeeperWorker {
     const { config } = vault;
     const terms = config.terms;
     const epCfg = vault.epochKeeper!;
-    const snappedBase = computeSnappedValidityWindow(config, state, vault, currentSlotMs, this.wallet.slotConfig);
+    const snappedBase = computeSnappedValidityWindow(
+      config,
+      state,
+      vault,
+      currentSlotMs,
+      this.wallet.slotConfig,
+      undefined,
+      { basisSlot: readRes.basis.slot },
+    );
     const common = {
       config, configRef, stateUtxo, state, slotConfig: this.wallet.slotConfig,
       ...(vault.cip113 !== undefined ? { cip113: vault.cip113 } : {}),
@@ -442,6 +459,7 @@ export class EpochKeeperWorker {
     globalRefs: ReturnType<typeof mergeGlobalRefs>,
     completeAuth: RoleAuthWitness | null,
     currentSlotMs: bigint,
+    basisSlot: number,
   ): PlanOutcome {
     const { config } = vault;
     const terms = config.terms;
@@ -451,7 +469,26 @@ export class EpochKeeperWorker {
 
     if (!isFullyDrained && !isPostTtl && !isPostDrainTimeout) return { ok: false, reason: "epoch_ready_draining" };
     if (!isFullyDrained && !isPostTtl && completeAuth === null) return { ok: false, reason: "epoch_complete_timeout_not_authorized" };
-    const snapped = computeSnappedValidityWindow(config, state, vault, currentSlotMs, this.wallet.slotConfig);
+    let minTimeoutFloor: bigint | undefined;
+    if (!isFullyDrained) {
+      if (isPostTtl && ep.sealedAt !== null) {
+        minTimeoutFloor = ep.sealedAt + terms.maxRequestTtlMs;
+      } else if (isPostDrainTimeout && ep.readyAt !== null) {
+        minTimeoutFloor = ep.readyAt + terms.epochDrainTimeoutMs;
+      }
+    }
+    const snapped = computeSnappedValidityWindow(
+      config,
+      state,
+      vault,
+      currentSlotMs,
+      this.wallet.slotConfig,
+      undefined,
+      {
+        basisSlot,
+        ...(minTimeoutFloor !== undefined ? { minLowerFloor: minTimeoutFloor } : {}),
+      },
+    );
     if ((isPostTtl || isPostDrainTimeout) && !snapped) return { ok: false, reason: "empty_snapped_validity_window" };
     const effectiveAuth = !isFullyDrained && !isPostTtl ? completeAuth ?? undefined : undefined;
     const plan = buildCompleteEpochTx({
@@ -574,9 +611,9 @@ export class EpochKeeperWorker {
 
         const plannedRes =
           ep.phase === "EpochOpen"
-            ? await this.planOpenPhase(vault, state, ep, stateUtxo, configRef, globalRefs, operatorAuth, currentSlotMs, now, opts.signal)
+            ? await this.planOpenPhase(vault, state, ep, stateUtxo, configRef, globalRefs, operatorAuth, currentSlotMs, readRes.basis.slot, now, opts.signal)
             : ep.phase === "EpochReady"
-              ? this.planReadyPhase(vault, state, ep, stateUtxo, configRef, globalRefs, abortOrCompleteAuth, currentSlotMs)
+              ? this.planReadyPhase(vault, state, ep, stateUtxo, configRef, globalRefs, abortOrCompleteAuth, currentSlotMs, readRes.basis.slot)
               : await this.planSealedOrRealizingPhase(readRes, vault, state, ep, stateUtxo, configRef, globalRefs, operatorAuth, managerAuth, abortOrCompleteAuth, currentSlotMs, now);
 
         if (!plannedRes.ok) return this.skip(vault.vaultId, plannedRes.reason, now, ep.phase);

@@ -16,6 +16,7 @@ import {
   pdMap,
   type Address,
   type Credential,
+  type OutputReference,
 } from "@cvs/core";
 import { encodeBatchLogicRedeemer } from "@cvs/schemas";
 import {
@@ -2339,6 +2340,127 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     assert.throws(
       () => assertCanonicalPlutusDataCbor(hexToBytes("d866821bffffffffffffffff80")),
       /MAX_SAFE_INTEGER/,
+    );
+  });
+
+  it("Preview E2E Remediation: accepts unsorted Conway #6.258 inputs with canonical Spend redeemer, rejects wire-order redeemer & duplicate inputs", () => {
+    const userVkh = "11".repeat(28);
+    const scriptHash = "aa".repeat(28);
+    const userAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: userVkh },
+      stakeCredential: null,
+    };
+    const scriptAddr: Address = {
+      paymentCredential: { type: "Script", hash: scriptHash },
+      stakeCredential: null,
+    };
+    const refLow: OutputReference = { transactionId: "11".repeat(32), outputIndex: 0 };
+    const refHigh: OutputReference = { transactionId: "99".repeat(32), outputIndex: 0 };
+    const userUtxo: Utxo = {
+      ref: refLow,
+      address: userAddr,
+      value: mkValue(20_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const scriptUtxo: Utxo = {
+      ref: refHigh,
+      address: scriptAddr,
+      value: mkValue(5_000_000n),
+      datum: pdConstr(0, []),
+      referenceScriptHash: null,
+    };
+    const colUtxo: Utxo = {
+      ref: { transactionId: "55".repeat(32), outputIndex: 0 },
+      address: userAddr,
+      value: mkValue(10_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    // Build canonical body with both inputs, then splice CBOR inputs set to UNSORTED [refHigh, refLow]
+    const buildUnsortedTx = (spendRedeemerIndex: number, duplicate = false) => {
+      const baseEnc = encodeConwayTransaction({
+        body: {
+          networkId: 0,
+          includeNetworkId: true,
+          inputs: [refLow, refHigh],
+          outputs: [{ address: userAddr, value: mkValue(24_500_000n) }],
+          feeLovelace: 500_000n,
+          collateralInputs: [colUtxo.ref],
+          collateralReturn: { address: userAddr, value: mkValue(9_250_000n) },
+          totalCollateral: 750_000n,
+        },
+        witnessSet: {
+          redeemers: [
+            { tag: "spend", index: spendRedeemerIndex, data: pdConstr(0, []), exUnits: { mem: 100n, steps: 200n } },
+          ],
+        },
+        isValid: true,
+      });
+      const lowCbor = `825820${refLow.transactionId}00`;
+      const highCbor = `825820${refHigh.transactionId}00`;
+      const sortedPair = `${lowCbor}${highCbor}`;
+      const replacementPair = duplicate ? `${highCbor}${highCbor}` : `${highCbor}${lowCbor}`;
+      assert.ok(baseEnc.txBodyHex.includes(sortedPair), "expected sorted inputs in base body");
+      const mutatedBodyHex = baseEnc.txBodyHex.replace(sortedPair, replacementPair);
+      const mutatedTxHex = baseEnc.txHex.replace(baseEnc.txBodyHex, mutatedBodyHex);
+      const mutatedBodyHash = blake2b256Hex(hexToBytes(mutatedBodyHex));
+      const evaluated: EvaluatedTx = {
+        plan: {
+          intent: "unsorted-input-test",
+          inputs: [userUtxo, scriptUtxo],
+          referenceInputs: [],
+          collateralInputs: [colUtxo],
+          outputs: [{ address: userAddr, value: mkValue(24_500_000n), datum: null, referenceScriptHash: null }],
+          mints: [],
+          withdrawals: [],
+          spendRedeemers: [{ inputRef: scriptUtxo.ref, redeemer: pdConstr(0, []) }],
+          requiredSigners: [],
+          certificates: [],
+          validityRange: { validFrom: null, validTo: null },
+          auxiliaryData: null,
+          feeLovelace: 500_000n,
+          collateralReturn: null,
+          totalCollateral: null,
+          votingProcedures: [],
+          proposalProcedures: [],
+          donationLovelace: 0n,
+        },
+        sortedInputs: [userUtxo, scriptUtxo],
+        resolvedCollateralInputs: [colUtxo],
+        indexedSpendRedeemers: [{ index: spendRedeemerIndex, redeemer: pdConstr(0, []) }],
+        txHex: mutatedTxHex,
+        txBodyHex: mutatedBodyHex,
+        txBodyHash: mutatedBodyHash,
+        exUnits: { [`spend:${spendRedeemerIndex}`]: { mem: 100n, steps: 200n } },
+        feeLovelace: 500_000n,
+      };
+      return evaluated;
+    };
+
+    const verifyCtx = {
+      userCredentials: [userAddr.paymentCredential],
+      expectedMint: {},
+      allowedSigners: [],
+      networkId: 0 as const,
+    };
+
+    // 1. Unsorted CBOR [refHigh(script), refLow(user)] + Spend redeemer at canonical index 1 (refHigh) -> PASSES
+    const approval = verifyWalletEffects(buildUnsortedTx(1), verifyCtx);
+    assert.equal(approval.txBodyHash.length, 64);
+    assert.equal(approval.feeLovelace, 500_000n);
+
+    // 2. Unsorted CBOR [refHigh(script), refLow(user)] + Spend redeemer at raw wire index 0 -> FAILS
+    assert.throws(
+      () => verifyWalletEffects(buildUnsortedTx(0), verifyCtx),
+      /Spend redeemer attached to non-Plutus input\[0\]/,
+    );
+
+    // 3. Duplicate input in tx.body.inputs -> FAILS
+    assert.throws(
+      () => verifyWalletEffects(buildUnsortedTx(0, true), verifyCtx),
+      /[Dd]uplicate/,
     );
   });
 });

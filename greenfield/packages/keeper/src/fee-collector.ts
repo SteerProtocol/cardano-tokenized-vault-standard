@@ -33,7 +33,7 @@ import {
   collectVaultCip113Protocols, computeSnappedValidityWindow, decodeOrReconstructStateDatum,
   dedupHashes, enrichManagedCompanionCustody, enrichManagedStateUtxo, floorPosixMsToSlotStart,
   formatError, isKeeperOwnedAddress, mergeGlobalRefs, outRefKey, parseManagedValuationFromRead, parseOutRef,
-  refreshPinnedExpectedBasis, resolveRoleWitness, safeNowMs, utxoHasPolicy,
+  refreshPinnedExpectedBasis, resolveAnchoredSlotMs, resolveRoleWitness, safeNowMs, utxoHasPolicy,
 } from "./utils.ts";
 
 export type { FeeCollectionMode, VaultFeeCollectorConfig };
@@ -289,12 +289,16 @@ export class FeeCollectorWorker {
       if (maxClaim < minAmount || maxClaim < 1n) return { ok: false, reason: "below_min_fee_collect_amount" };
       const comp = await this.resolveCompanionCustody(readRes, config, maxClaim);
       if (!comp.ok) return comp;
+      const anchoredZeroOracleMs = resolveAnchoredSlotMs(currentSlotMs, this.wallet.slotConfig, {
+        basisSlot: readRes.basis.slot,
+        ...(state.fees !== null ? { minLowerFloor: state.fees.lastFeeTimestamp } : {}),
+      });
       const plan = buildCollectFeesTx({
         config, configRef, stateUtxo, state, mode: "ClaimUnderlying", amount: maxClaim,
         ...(feeOutputLovelace !== undefined ? { feeOutputLovelace } : {}),
         ...(comp.inputs !== undefined ? { companionCustodyInputs: comp.inputs } : {}),
         ...(vault.cip113 !== undefined ? { cip113: vault.cip113 } : {}),
-        txLower: currentSlotMs, slotConfig: this.wallet.slotConfig,
+        txLower: anchoredZeroOracleMs, slotConfig: this.wallet.slotConfig,
         ...(globalRefs !== undefined ? { globalRefs } : {}),
       });
       const address = resolveFeeOutputAddress(terms.fees.feeRecipient, false, terms.underlyingCip113, terms.shareProfile, config.vaultId);
@@ -322,7 +326,15 @@ export class FeeCollectorWorker {
       if ((config.governance.admin !== null || config.governance.manager !== null) && roleAuth === null) {
         return { ok: false, reason: "fee_collector_not_authorized" };
       }
-      const snapped = computeSnappedValidityWindow(config, state, vault, currentSlotMs, this.wallet.slotConfig);
+      const snapped = computeSnappedValidityWindow(
+        config,
+        state,
+        vault,
+        currentSlotMs,
+        this.wallet.slotConfig,
+        undefined,
+        { basisSlot: readRes.basis.slot },
+      );
       if (!snapped) return { ok: false, reason: "empty_snapped_validity_window" };
       if (state.fees.lastFeeTimestamp > snapped.validFromMs) {
         return { ok: false, reason: "last_fee_timestamp_in_future" };

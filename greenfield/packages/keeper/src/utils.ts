@@ -557,6 +557,7 @@ export function mergeGlobalRefs(
     cip113Base: pick("cip113Base"),
     cip113ProtocolParams: pick("cip113ProtocolParams"),
     cip113RegistryNode: pick("cip113RegistryNode"),
+    vaultMint: pick("vaultMint"),
   };
 }
 
@@ -1034,15 +1035,58 @@ export function resolveRoleWitness(
 }
 
 const DEFAULT_KEEPER_VALIDITY_WINDOW_MS = 120_000n;
+const MAX_TIP_ANCHOR_LAG_MS = 120_000n;
+const MIN_FUTURE_HEADROOM_MS = 30_000n;
 
-/** Compute a slot-snapped validity range respecting `maxTxValidityMs` and optional upper cap. */
+export interface AnchoredValidityOptions {
+  /** Indexed chain tip slot (`readRes.basis.slot`) for backward mempool anchoring when tip lags wall clock. */
+  readonly basisSlot?: number;
+  /** Optional minimum `valid_from` POSIX ms floor (e.g. `navClaim.validity.validFrom` or timeout threshold). */
+  readonly minLowerFloor?: bigint;
+}
+
+/**
+ * Resolve a safe `valid_from` POSIX ms anchored to the indexed ledger tip slot when live blocks lag
+ * wall-clock time (within `MAX_TIP_ANCHOR_LAG_MS`), avoiding `OutsideValidityIntervalUTxO` rejections
+ * without throwing when `basisSlot < slotConfig.zeroSlot` (Mainnet/Preprod) or altering synthetic unit tests.
+ */
+export function resolveAnchoredSlotMs(
+  currentSlotMs: bigint,
+  slotConfig: SlotConfig,
+  opts?: AnchoredValidityOptions,
+): bigint {
+  const basisSlot = opts?.basisSlot;
+  if (
+    typeof basisSlot !== "number" ||
+    !Number.isSafeInteger(basisSlot) ||
+    BigInt(basisSlot) < slotConfig.zeroSlot
+  ) {
+    return currentSlotMs;
+  }
+  const tipSlotMs = slotToPosixMs(BigInt(basisSlot), slotConfig);
+  const lagMs = currentSlotMs - tipSlotMs;
+  if (lagMs <= 0n || lagMs > MAX_TIP_ANCHOR_LAG_MS) {
+    return currentSlotMs;
+  }
+  let anchored = tipSlotMs;
+  if (opts?.minLowerFloor !== undefined && opts.minLowerFloor > anchored) {
+    anchored = opts.minLowerFloor;
+  }
+  return anchored > currentSlotMs ? currentSlotMs : anchored;
+}
+
+/**
+ * Compute a slot-snapped validity range respecting `maxTxValidityMs`, optional upper cap,
+ * and optional ledger-tip backward anchoring while guaranteeing positive future TTL headroom.
+ */
 export function computeSnappedValidityWindow(
   config: ConfigDatum,
-  _state: StateDatum,
+  state: StateDatum,
   vault: VaultKeeperConfig,
   currentSlotMs: bigint,
   slotConfig: SlotConfig,
   maxUpperCap?: bigint,
+  opts?: AnchoredValidityOptions,
 ): ReturnType<typeof snapValidityRangeToSlots> | null {
   const { terms } = config;
   let windowMs =
@@ -1050,18 +1094,45 @@ export function computeSnappedValidityWindow(
     (terms.maxTxValidityMs > 0n && terms.maxTxValidityMs < DEFAULT_KEEPER_VALIDITY_WINDOW_MS
       ? terms.maxTxValidityMs
       : DEFAULT_KEEPER_VALIDITY_WINDOW_MS);
-  if (
-    terms.fees.managementBps > 0n &&
-    terms.maxTxValidityMs > 0n &&
-    windowMs > terms.maxTxValidityMs
-  ) {
+  const hasWidthCap =
+    terms.fees.managementBps > 0n && terms.maxTxValidityMs > 0n;
+  if (hasWidthCap && windowMs > terms.maxTxValidityMs) {
     windowMs = terms.maxTxValidityMs;
   }
-  let rawUpper = currentSlotMs + windowMs;
-  if (maxUpperCap !== undefined && maxUpperCap < rawUpper) rawUpper = maxUpperCap;
-  if (currentSlotMs >= rawUpper) return null;
+
+  let minLower = opts?.minLowerFloor;
+  if (state.fees !== null && (minLower === undefined || state.fees.lastFeeTimestamp > minLower)) {
+    minLower = state.fees.lastFeeTimestamp;
+  }
+
+  let rawLower = resolveAnchoredSlotMs(currentSlotMs, slotConfig, {
+    ...(opts?.basisSlot !== undefined ? { basisSlot: opts.basisSlot } : {}),
+    ...(minLower !== undefined ? { minLowerFloor: minLower } : {}),
+  });
+
+  let rawUpper: bigint;
+  if (hasWidthCap) {
+    // Preserve on-chain `tx_upper - tx_lower <= windowMs` while guaranteeing positive future TTL headroom.
+    const headroom = windowMs < MIN_FUTURE_HEADROOM_MS ? windowMs : MIN_FUTURE_HEADROOM_MS;
+    const minSafeLower = currentSlotMs + headroom - windowMs;
+    if (rawLower < minSafeLower) {
+      rawLower = minSafeLower > currentSlotMs ? currentSlotMs : minSafeLower;
+    }
+    rawUpper = rawLower + windowMs;
+  } else {
+    // No on-chain validity-width limit: keep full `windowMs` of future TTL headroom past `currentSlotMs`.
+    rawUpper = currentSlotMs + windowMs;
+  }
+
+  if (maxUpperCap !== undefined) {
+    if (maxUpperCap <= currentSlotMs) return null;
+    if (maxUpperCap < rawUpper) rawUpper = maxUpperCap;
+  }
+  if (rawLower >= rawUpper || rawUpper <= currentSlotMs) return null;
   try {
-    return snapValidityRangeToSlots(currentSlotMs, rawUpper, slotConfig);
+    const snapped = snapValidityRangeToSlots(rawLower, rawUpper, slotConfig);
+    if (snapped.validToMs <= currentSlotMs) return null;
+    return snapped;
   } catch {
     return null;
   }
@@ -1164,6 +1235,10 @@ export function parseManagedValuationFromRead(
     currentSlotMs,
     slotConfig,
     navClaim.validity.validTo,
+    {
+      basisSlot: readRes.basis.slot,
+      minLowerFloor: navClaim.validity.validFrom,
+    },
   );
   if (!snapped) return { ok: false, reason: "valuation_window_expired" };
 

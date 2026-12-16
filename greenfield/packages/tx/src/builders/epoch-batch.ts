@@ -530,12 +530,12 @@ export function buildEpochSettleBatchTx(p: SettleBatchParams): TxPlan {
   wireCompanionCustodyDelta({
     underlyingCip113: terms.underlyingCip113, underlying: terms.underlying, vaultId: config.vaultId,
     stateInputRef: p.stateUtxo.ref, underlyingDelta: acc.idleDelta, companionCustodyInputs: p.companionCustodyInputs,
-    inputs, outputs, withdrawals, contextLabel: "CIP-113 Epoch.SettleBatch",
+    inputs, outputs, withdrawals, refInputs, vaultMintRef: p.globalRefs?.vaultMint, contextLabel: "CIP-113 Epoch.SettleBatch",
   });
   const mints: PlannedMint[] = [];
   wireShareSupplyDelta({
     vaultId: config.vaultId, shareProfile: terms.shareProfile, stateInputRef: p.stateUtxo.ref,
-    delta: deltaS, mints, withdrawals, cip113: p.cip113,
+    delta: deltaS, mints, withdrawals, refInputs, vaultMintRef: p.globalRefs?.vaultMint, cip113: p.cip113,
   });
   const requiredSigners: Hash28[] = [];
   applyRoleAuthWitness(

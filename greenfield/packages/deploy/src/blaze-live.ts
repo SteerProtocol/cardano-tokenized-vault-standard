@@ -794,6 +794,31 @@ export async function createLiveBlazeTxAdapter(
       const utxos = await origGetUnspentOutputs();
       return utxos.filter((u) => u.output().scriptRef() === undefined);
     };
+    // Prefer a pure-ADA, zero-scriptRef UTxO >= 10 ADA (falling back to largest >= 2 ADA) so Blaze's
+    // `prepareCollateral` never trips `collateralReturn < minUTxO` on high-fee txs or falls back to
+    // native-asset UTxOs (HotWallet/HotSingleWallet.getCollateral() returns [] by default).
+    wallet.getCollateral = async () => {
+      const utxos = await wallet.getUnspentOutputs();
+      const pureAda = utxos.filter(
+        (u) =>
+          (u.output().amount().multiasset()?.size ?? 0) === 0 &&
+          u.output().amount().coin() >= 2_000_000n,
+      );
+      const preferred = pureAda
+        .filter((u) => u.output().amount().coin() >= 10_000_000n)
+        .sort((a, b) => {
+          const ca = a.output().amount().coin();
+          const cb = b.output().amount().coin();
+          return ca < cb ? -1 : ca > cb ? 1 : 0;
+        });
+      if (preferred.length > 0) return preferred.slice(0, 1);
+      const fallback = [...pureAda].sort((a, b) => {
+        const ca = a.output().amount().coin();
+        const cb = b.output().amount().coin();
+        return cb < ca ? -1 : cb > ca ? 1 : 0;
+      });
+      return fallback.slice(0, 1);
+    };
 
     const blaze = await Blaze.from(provider, wallet);
     const core = createSdkBlazeCoreBridge();

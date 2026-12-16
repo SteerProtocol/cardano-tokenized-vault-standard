@@ -1823,4 +1823,121 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.equal(vaultRes.config.terms.settlers.kind, "AllowlistedSettlers");
     assert.equal(vaultRes.config.terms.epochDrainTimeoutMs, 7_200_000n);
   });
+
+  it("Preview E2E Remediation: verifyManifestOnChain falls back to live STATE/CONFIG/REGISTRY beacons, validates vaultAddressHex, and surfaces RPC errors", async () => {
+    const kp = await createMockEd25519Keypair();
+    const payerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: kp.vkh },
+      stakeCredential: null,
+    };
+    const fullManifest = buildCompleteValidManifest(payerAddr);
+    const fundingUtxos: Utxo[] = [
+      { ref: { transactionId: "e1".repeat(32), outputIndex: 0 }, address: payerAddr, value: mkValue(120_000_000n), datum: null, referenceScriptHash: null },
+      { ref: { transactionId: "e2".repeat(32), outputIndex: 0 }, address: payerAddr, value: mkValue(120_000_000n), datum: null, referenceScriptHash: null },
+      { ref: { transactionId: "e3".repeat(32), outputIndex: 0 }, address: payerAddr, value: mkValue(10_000_000n), datum: null, referenceScriptHash: null },
+    ];
+    const deployAdapter = new InMemoryMockTxAdapter({
+      utxos: fundingUtxos,
+      keypairs: [kp],
+      networkId: 0,
+      slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+    });
+    const deployer = new CvsDeployer({
+      adapter: deployAdapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: kp.vkh,
+      holderAddress: payerAddr,
+      manifest: fullManifest,
+    });
+    const facRes = await deployer.bootstrapFactory();
+    assert.equal(facRes.skipped, false);
+    const vaultRes = await deployer.deployVault({
+      shareMode: "Cip68Default",
+      vaultKind: "hybrid",
+    });
+    const manifest = vaultRes.manifest;
+    const vaultRec = manifest.vaults[0]!;
+    const regRef = manifest.factory!.registryOutRef;
+    const cfgRef = vaultRec.configOutRef!;
+    const stRef = vaultRec.stateOutRef!;
+
+    // Collect the 14 global ref-script UTxOs + locate genesis REGISTRY/CONFIG/STATE outputs from submitted txs,
+    // then move those 3 beacons to ADVANCED OutRefs (simulating live post-genesis updates where genesis OutRefs are spent!).
+    const liveUtxos: Utxo[] = GLOBAL_REF_SCRIPT_SPECS.map((spec) => {
+      const rec = manifest.globalRefScripts[spec.key]!;
+      return {
+        ref: { transactionId: rec.txHash, outputIndex: rec.outputIndex },
+        address: payerAddr,
+        value: mkValue(BigInt(rec.lovelace)),
+        datum: null,
+        referenceScriptHash: rec.scriptHash,
+      };
+    });
+    const findSubmittedOutput = (ref: OutputReference): PlannedOutput => {
+      const tx = deployAdapter.submitted.find((s) => s.evaluated.txBodyHash === ref.transactionId);
+      assert.ok(tx, `Expected submitted tx ${ref.transactionId}`);
+      const out = tx.evaluated.plan.outputs[ref.outputIndex];
+      assert.ok(out, `Expected output #${ref.outputIndex} in ${ref.transactionId}`);
+      return out;
+    };
+    const regOut = findSubmittedOutput(regRef);
+    const cfgOut = findSubmittedOutput(cfgRef);
+    const stOut = findSubmittedOutput(stRef);
+    liveUtxos.push(
+      { ...regOut, ref: { transactionId: "a1".repeat(32), outputIndex: 0 } },
+      { ...cfgOut, ref: { transactionId: "a2".repeat(32), outputIndex: 0 } },
+      { ...stOut, ref: { transactionId: "a3".repeat(32), outputIndex: 0 } },
+    );
+    const liveAdapter = new InMemoryMockTxAdapter({ utxos: liveUtxos, networkId: 0 });
+
+    // 1. Live-beacon fallback verifies ok=true even after all 3 genesis OutRefs advanced!
+    const liveReport = await verifyManifestOnChain(manifest, liveAdapter);
+    assert.equal(liveReport.ok, true, `Expected live beacon fallback ok=true, got: ${liveReport.issues.join("; ")}`);
+    assert.equal(liveReport.factoryLive, true);
+    assert.equal(liveReport.vaultChecks[0]?.configLive, true);
+    assert.equal(liveReport.vaultChecks[0]?.stateLive, true);
+
+    // 2. Tampered vaultAddressHex pointing to wrong script hash is rejected
+    const badAddrManifest: DeploymentManifestV1 = {
+      ...manifest,
+      vaults: [
+        {
+          ...vaultRec,
+          vaultAddressHex: encodeCardanoAddressHex(0, {
+            paymentCredential: { type: "Script", hash: "ff".repeat(28) },
+            stakeCredential: null,
+          }),
+        },
+      ],
+    };
+    const badAddrReport = await verifyManifestOnChain(badAddrManifest, liveAdapter);
+    assert.equal(badAddrReport.ok, false);
+    assert.ok(badAddrReport.issues.some((i) => i.includes("does not match stateGuard")));
+
+    // 3. Transient RPC error during fallback surfaces distinctly in issues (never silently swallowed)
+    const failingAdapter: TxAdapter = {
+      name: "rpc-fail-spy",
+      getProtocolParameters: () => liveAdapter.getProtocolParameters(),
+      buildAndEvaluate: (p) => liveAdapter.buildAndEvaluate(p),
+      signTx: (e) => liveAdapter.signTx(e),
+      submitTx: (s) => liveAdapter.submitTx(s),
+      getUtxosAt: async (addr) => {
+        if (
+          addr.paymentCredential.type === "Script" &&
+          addr.paymentCredential.hash.toLowerCase() === manifest.globalRefScripts.stateGuard?.scriptHash.toLowerCase()
+        ) {
+          throw new Error("Kupo 503 Service Unavailable");
+        }
+        return liveAdapter.getUtxosAt(addr);
+      },
+    };
+    const rpcReport = await verifyManifestOnChain(manifest, failingAdapter);
+    assert.equal(rpcReport.ok, false);
+    assert.ok(rpcReport.issues.some((i) => i.includes("Kupo 503 Service Unavailable")));
+    assert.ok(vaultRes.vaultId.length === 56);
+  });
 });

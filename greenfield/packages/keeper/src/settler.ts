@@ -49,7 +49,6 @@ import {
   decodeConwayTransaction,
   hexEq,
   shareAssetOf,
-  snapValidityRangeToSlots,
   validPlbAddress,
   verifySignedWitnessBinding,
   verifyWalletEffects,
@@ -76,6 +75,7 @@ import {
   collectAllowedSigners,
   collectRoleAuthWithdrawScripts,
   collectVaultCip113Protocols,
+  computeSnappedValidityWindow,
   decodeOrReconstructStateDatum,
   dedupHashes,
   enrichManagedCompanionCustody,
@@ -102,7 +102,6 @@ const MIN_BRANCH_B_FUNDED_CLAIM_ADA = 3_400_000n;
 const DEFAULT_MIN_OUTPUT_ADA = 1_000_000n;
 const DEFAULT_SETTLER_REWARD_MIN_ADA = 1_000_000n;
 const DEFAULT_MAX_BASIS_RETRIES = 3;
-const DEFAULT_VALIDITY_WINDOW_MS = 120_000n;
 
 export interface SettleBatchWorkerOptions {
   readonly client: CvsClient;
@@ -383,24 +382,10 @@ export class SettleBatchWorker {
           return this.skip(vault.vaultId, "last_fee_timestamp_in_future", openRequests.length, now);
         }
 
-        let windowMs =
-          vault.validityWindowMs ??
-          (terms.maxTxValidityMs > 0n && terms.maxTxValidityMs < DEFAULT_VALIDITY_WINDOW_MS
-            ? terms.maxTxValidityMs
-            : DEFAULT_VALIDITY_WINDOW_MS);
-        if (
-          terms.fees.managementBps > 0n &&
-          state.fees !== null &&
-          terms.maxTxValidityMs > 0n &&
-          windowMs > terms.maxTxValidityMs
-        ) {
-          windowMs = terms.maxTxValidityMs;
-        }
-
-        const rawLower = currentSlotMs;
-        let rawUpper = currentSlotMs + windowMs;
         let valuation: ValuationTxInput | undefined;
         let e0: bigint;
+        let valMinLower: bigint | undefined;
+        let valMaxUpper: bigint | undefined;
 
         if (terms.accountingProfile.kind === "ManagedVault") {
           if (state.managed === null) {
@@ -442,10 +427,11 @@ export class SettleBatchWorker {
           if (navClaim.validity.validFrom > currentSlotMs) {
             return this.skip(vault.vaultId, "valuation_not_yet_valid", openRequests.length, now);
           }
-          if (navClaim.validity.validTo < rawUpper) rawUpper = navClaim.validity.validTo;
-          if (rawLower >= rawUpper) {
+          if (navClaim.validity.validTo <= currentSlotMs) {
             return this.skip(vault.vaultId, "valuation_window_expired", openRequests.length, now);
           }
+          valMinLower = navClaim.validity.validFrom;
+          valMaxUpper = navClaim.validity.validTo;
 
           if (navClaim.basis.kind === "OnChainSnapshot") {
             if (compareOutRef(navClaim.basis.stateRef, stateUtxo.ref) !== 0) {
@@ -480,11 +466,25 @@ export class SettleBatchWorker {
           e0 = state.idleAssets;
         }
 
-        let snapped;
-        try {
-          snapped = snapValidityRangeToSlots(rawLower, rawUpper, this.wallet.slotConfig);
-        } catch {
-          return this.skip(vault.vaultId, "empty_snapped_validity_window", openRequests.length, now);
+        const snapped = computeSnappedValidityWindow(
+          config,
+          state,
+          vault,
+          currentSlotMs,
+          this.wallet.slotConfig,
+          valMaxUpper,
+          {
+            basisSlot: readRes.basis.slot,
+            ...(valMinLower !== undefined ? { minLowerFloor: valMinLower } : {}),
+          },
+        );
+        if (!snapped) {
+          return this.skip(
+            vault.vaultId,
+            valMaxUpper !== undefined ? "valuation_window_expired" : "empty_snapped_validity_window",
+            openRequests.length,
+            now,
+          );
         }
         const txLower = snapped.validFromMs;
         const txUpper = snapped.validToMs;

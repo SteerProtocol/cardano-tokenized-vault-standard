@@ -22,6 +22,7 @@ export {
 } from "./cli.ts";
 export {
   bech32Decode,
+  computeSnappedValidityWindow,
   enrichManagedCompanionCustody,
   enrichManagedStateUtxo,
   extractMatchingPortfolioNav,
@@ -31,5 +32,7 @@ export {
   parseOutRef,
   parseRoleAuth,
   refreshPinnedExpectedBasis,
+  resolveAnchoredSlotMs,
   witnessMatchesRoleAuth,
+  type AnchoredValidityOptions,
 } from "./utils.ts";

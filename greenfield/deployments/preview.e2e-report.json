@@ -1,0 +1,343 @@
+{
+  "schemaVersion": "1.0",
+  "network": "preview",
+  "startedAt": "2026-12-16T01:38:33.795Z",
+  "completedAt": "2026-12-16T03:14:32.693Z",
+  "passed": true,
+  "manifestPath": "deployments/preview.manifest.json",
+  "summary": {
+    "phase0OperatorWallet": {
+      "addressIndex": 1,
+      "addressBech32": "addr_test1qretxqnqlr6kmkmx40rcjk93xnnr5ceda6hz8ruf6pf0kvx2trd2uve4tf38u6444pew0hzv2p5lvw5qr4pds7ymjw3q7t0ug6",
+      "vkh": "f2b30260f8f56ddb66abc78958b134e63a632deeae238f89d052fb30",
+      "fundingTxHash": "fe3dd59220ec1808d5e2c9e561b5ab50edcdf43652f5c0e987af589010a2ece2"
+    },
+    "track1HybridVault": {
+      "vaultId": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2",
+      "vaultMintRef": "d3fe707f487c3bc035046efc3f0bf3adf7b3fd0e50166cc0a5ce8118f160587b#0",
+      "syncDepositTxHash": "ef9f7aab6ace90b0e005bd3b511a2ed6b05ba968688a665729ca0cdd502c8ce5",
+      "syncRedeemTxHash": "46c52a7af651b8b89d244fc3f7c142922bf3bf44f5db1fba6af099c8bfd66493",
+      "asyncDepositRequestTxHash": "93e593b7ee59b3f2df11566df6bbf5a273c85523ab35b65a7077188959909dbb",
+      "asyncRedeemRequestTxHash": "e10e447cc29ad67b06c5113999e103eafeb06c0e2be874b14ed0b3ece8fb869b"
+    },
+    "track2IndexerAndKeeper": {
+      "initialPoint": "130722248:c7665ac359544699654a74aad571cc410881c4e7ce5d9afb07d6b35ba7265395",
+      "finalIndexedSlot": 130732676,
+      "finalTipSlot": 130732676,
+      "verifiedDeposit10AdaShares": "10000000000",
+      "batchSettlementTxHash": "d52381690967df9c05d51703bfab7ad48eb81759c1cb1406c65af6d469c8797d",
+      "claimDeliveryTxHash": "2f3a4bbd59fe939e4b22eb660ac1e28a997fc7a053c21bef684df7e577a06313",
+      "finalVaultStateRef": "d52381690967df9c05d51703bfab7ad48eb81759c1cb1406c65af6d469c8797d#0",
+      "finalIdleAssets": "79970000",
+      "finalEconomicSupply": "79970000000",
+      "openRequestsRemaining": 0,
+      "openClaimsRemaining": 0
+    },
+    "track3ManagedVaultSundaeV4": {
+      "adapterHash": "935378eec3ac1de18e1d255b474f56edfb5354207dbb8bea9cbc9969",
+      "adapterRef": "18539488a933f1f9b896c5150362b72ccc5cf3e71e0aa4c32073cc9b974fd338#0",
+      "valuationHash": "6cf62ebb20b843fcf234cbb2e426556d6f0b485c89778b580c85091b",
+      "valuationRef": "78a28e9fa94a277ded00674fe37406a999efdd5ea2602160153ac738e62b3ccf#0",
+      "scriptsRegisteredTxHash": "0dd27e17a9806bdc63f83b6cafb0f6f7d9dc78a5a31a0b024e726c938150e52f",
+      "managedVaultId": "8d82fd458836c0859154890f7bdbad24a84fcc031ab7566d944bc896",
+      "managedVaultGenesisTxHash": "72ca0e6a33829d1c0000bc2f233d181ae9b909ba3a65e3b60277ece72adcd00a",
+      "managedVaultMintRef": "4bdc6a6325824e956a0f750246e30b061702444d991a99c76c0422e1e492b997#0",
+      "poolId": "edf8c9ca83ca65110a1be6050e552685fe21f71a6637c3d3e2dd0a17",
+      "orderScriptHash": "8a7ecdafb3605ddf761751b391c20482b7ef42ca01575d135d484c2b",
+      "scooperOutcome": "FULL_ROUND_TRIP_SCOOPED",
+      "buyScoopLatencyMs": 97200,
+      "buyScoopReceiptRef": "59e42afea76a3fe1fea073888a78955ff3285376a1b47a2479645d4e03ea3ab9#1",
+      "filledUsdr": "36198757",
+      "sellScoopLatencyMs": 138,
+      "sellScoopReceiptRef": "ce65791734255b0d31205380832b11cbdc4d0867d570e619eaa6518e42dbe881#1",
+      "finalIdleAssets": "59701973",
+      "finalOpenSlots": 0
+    }
+  },
+  "transactions": [
+    {
+      "track": "Phase 0",
+      "label": "Fund isolated operator wallet (5 x 100 tADA -> addressIndex=1)",
+      "txHash": "fe3dd59220ec1808d5e2c9e561b5ab50edcdf43652f5c0e987af589010a2ece2",
+      "totalMem": "0",
+      "totalSteps": "0"
+    },
+    {
+      "track": "Track 1",
+      "label": "Publish Hybrid Vault vault_mint reference script",
+      "txHash": "d3fe707f487c3bc035046efc3f0bf3adf7b3fd0e50166cc0a5ce8118f160587b",
+      "slot": 130729797,
+      "txBytes": 2824,
+      "totalMem": "0",
+      "totalSteps": "0",
+      "confirmedAt": "2026-12-16T01:49:58.843Z",
+      "meta": {
+        "vaultId": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2",
+        "scriptHash": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2",
+        "sizeBytes": 2517
+      }
+    },
+    {
+      "track": "Track 1",
+      "label": "Live Sync Deposit (50 tADA -> svADA)",
+      "txHash": "ef9f7aab6ace90b0e005bd3b511a2ed6b05ba968688a665729ca0cdd502c8ce5",
+      "slot": 130729810,
+      "txBytes": 1158,
+      "totalMem": "1247023",
+      "totalSteps": "424228166",
+      "confirmedAt": "2026-12-16T01:50:11.500Z",
+      "meta": {
+        "grossLovelace": "50000000",
+        "mintedShares": "50000000000"
+      }
+    },
+    {
+      "track": "Track 1",
+      "label": "Live Sync Redeem (20,000,000 svADA base units -> 20,000 lovelace)",
+      "txHash": "46c52a7af651b8b89d244fc3f7c142922bf3bf44f5db1fba6af099c8bfd66493",
+      "slot": 130729839,
+      "txBytes": 1184,
+      "totalMem": "1282313",
+      "totalSteps": "432763262",
+      "confirmedAt": "2026-12-16T01:50:39.744Z",
+      "meta": {
+        "burnedShares": "20000000",
+        "netLovelace": "20000"
+      }
+    },
+    {
+      "track": "Track 1",
+      "label": "Live Async Deposit Request (30 tADA, FundedClaim)",
+      "txHash": "93e593b7ee59b3f2df11566df6bbf5a273c85523ab35b65a7077188959909dbb",
+      "slot": 130729865,
+      "txBytes": 560,
+      "totalMem": "0",
+      "totalSteps": "0",
+      "confirmedAt": "2026-12-16T01:51:06.105Z",
+      "meta": {
+        "offeredLovelace": "30000000",
+        "deliveryMode": "FundedClaim"
+      }
+    },
+    {
+      "track": "Track 1",
+      "label": "Live Async Redeem Request (10,000,000 svADA base units, FundedClaim)",
+      "txHash": "e10e447cc29ad67b06c5113999e103eafeb06c0e2be874b14ed0b3ece8fb869b",
+      "slot": 130729873,
+      "txBytes": 690,
+      "totalMem": "0",
+      "totalSteps": "0",
+      "confirmedAt": "2026-12-16T01:51:13.997Z",
+      "meta": {
+        "offeredShares": "10000000",
+        "deliveryMode": "FundedClaim"
+      }
+    },
+    {
+      "track": "Track 2",
+      "label": "Live cvs-keeper Autonomous Batch Settlement (2 FundedClaim requests via batch_logic)",
+      "txHash": "d52381690967df9c05d51703bfab7ad48eb81759c1cb1406c65af6d469c8797d",
+      "slot": 130731411,
+      "confirmedAt": "2026-12-16T02:20:57.797Z",
+      "meta": {
+        "itemCount": 2,
+        "openClaimsCreated": 2,
+        "settlerFeeLovelace": "4000000"
+      }
+    },
+    {
+      "track": "Track 2",
+      "label": "Live cvs-keeper Autonomous Claim Delivery (2 FundedClaim payouts via claim_script)",
+      "txHash": "2f3a4bbd59fe939e4b22eb660ac1e28a997fc7a053c21bef684df7e577a06313",
+      "slot": 130732676,
+      "confirmedAt": "2026-12-16T02:37:57.371Z",
+      "meta": {
+        "itemCount": 2
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "Publish sundaeswap_v4_adapter reference script",
+      "txHash": "18539488a933f1f9b896c5150362b72ccc5cf3e71e0aa4c32073cc9b974fd338",
+      "slot": 130733604,
+      "txBytes": 10491,
+      "totalMem": "0",
+      "totalSteps": "0",
+      "confirmedAt": "2026-12-16T02:53:27.267Z",
+      "meta": {
+        "scriptHash": "935378eec3ac1de18e1d255b474f56edfb5354207dbb8bea9cbc9969",
+        "sizeBytes": 10184
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "Publish sundaeswap_v4_valuation reference script",
+      "txHash": "78a28e9fa94a277ded00674fe37406a999efdd5ea2602160153ac738e62b3ccf",
+      "slot": 130733671,
+      "txBytes": 11791,
+      "totalMem": "0",
+      "totalSteps": "0",
+      "confirmedAt": "2026-12-16T02:54:33.680Z",
+      "meta": {
+        "scriptHash": "6cf62ebb20b843fcf234cbb2e426556d6f0b485c89778b580c85091b",
+        "sizeBytes": 11484
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "Register SundaeSwap V4 adapter & valuation withdraw-zero stake credentials",
+      "txHash": "0dd27e17a9806bdc63f83b6cafb0f6f7d9dc78a5a31a0b024e726c938150e52f",
+      "slot": 130733724,
+      "txBytes": 302,
+      "totalMem": "0",
+      "totalSteps": "0",
+      "confirmedAt": "2026-12-16T02:55:24.598Z",
+      "meta": {
+        "scriptHashes": [
+          "935378eec3ac1de18e1d255b474f56edfb5354207dbb8bea9cbc9969",
+          "6cf62ebb20b843fcf234cbb2e426556d6f0b485c89778b580c85091b"
+        ]
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "Deploy Live ManagedVault (sv4ADA) with SundaeSwap V4 adapter & valuation",
+      "txHash": "72ca0e6a33829d1c0000bc2f233d181ae9b909ba3a65e3b60277ece72adcd00a",
+      "slot": 130733815,
+      "txBytes": 4665,
+      "totalMem": "2215087",
+      "totalSteps": "869989148",
+      "confirmedAt": "2026-12-16T02:56:56.713Z",
+      "meta": {
+        "vaultId": "8d82fd458836c0859154890f7bdbad24a84fcc031ab7566d944bc896",
+        "seedRef": "fe3dd59220ec1808d5e2c9e561b5ab50edcdf43652f5c0e987af589010a2ece2#0"
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "Publish ManagedVault vault_mint reference script",
+      "txHash": "4bdc6a6325824e956a0f750246e30b061702444d991a99c76c0422e1e492b997",
+      "slot": 130733854,
+      "txBytes": 2824,
+      "totalMem": "0",
+      "totalSteps": "0",
+      "confirmedAt": "2026-12-16T02:57:35.647Z",
+      "meta": {
+        "vaultId": "8d82fd458836c0859154890f7bdbad24a84fcc031ab7566d944bc896",
+        "scriptHash": "8d82fd458836c0859154890f7bdbad24a84fcc031ab7566d944bc896"
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "ManagedVault Mode 1 SyncDeposit (60 tADA -> sv4ADA)",
+      "txHash": "7495843b301a472b1033b30dfad6589806a77a693465c83850eb56bd75b22525",
+      "slot": 130733863,
+      "txBytes": 1453,
+      "totalMem": "2738913",
+      "totalSteps": "946003736",
+      "confirmedAt": "2026-12-16T02:57:45.776Z",
+      "meta": {
+        "grossLovelace": "60000000",
+        "mintedShares": "60000000000"
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "ManagedVault Buy Hop 1 (Allocate 15 tADA -> SundaeSwap V4 Preview order.spend)",
+      "txHash": "0c369bf42cfb3ecd035124fa2e7570d9ff5881cad716741b89cd5615be48d955",
+      "slot": 130734304,
+      "txBytes": 1934,
+      "totalMem": "2248419",
+      "totalSteps": "802886248",
+      "confirmedAt": "2026-12-16T03:05:04.371Z",
+      "meta": {
+        "slotId": "d5b7019aca236dc4c1f2058bb013390ddd12151032173ec0e2c990e192bae8fc",
+        "offeredLovelace": "15000000",
+        "quotedUsdr": "36163301",
+        "minUsdrOut": "34355135",
+        "orderScriptHash": "8a7ecdafb3605ddf761751b391c20482b7ef42ca01575d135d484c2b"
+      }
+    },
+    {
+      "track": "Track 3 (External Scooper)",
+      "label": "Live SundaeSwap V4 Preview Scooper Buy Fill (15 tADA -> 36.198757 USDr -> PositionSlot escrow)",
+      "txHash": "59e42afea76a3fe1fea073888a78955ff3285376a1b47a2479645d4e03ea3ab9",
+      "meta": {
+        "receiptOutputIndex": 1,
+        "filledUsdr": "36198757",
+        "depositReturnedLovelace": "2500000",
+        "latencyMs": 97200
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "Live Mode 1 CheckpointNAV (pricing scooped USDr PositionSlot vs live CLMM pool)",
+      "txHash": "bf168dcadb1be0877b110dd81c39e20efaf7a2189d0ff35c77048560a8a12240",
+      "slot": 130734421,
+      "txBytes": 1416,
+      "totalMem": "3055425",
+      "totalSteps": "1065965156",
+      "confirmedAt": "2026-12-16T03:07:03.644Z",
+      "meta": {
+        "grossNavLovelace": "59677346",
+        "poolRef": "c2f8b1cb75e9cf691d35906f74dde09886c810900788f29fb5c9d3dfa8392431#0"
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "ManagedVault Buy Hop 2 (Reconcile scooped USDr into vault custody)",
+      "txHash": "6e64f469f635d20da213afccff50aecac9c46c71133c734de65d4db33e65689a",
+      "slot": 130734571,
+      "txBytes": 1317,
+      "totalMem": "1931406",
+      "totalSteps": "692492586",
+      "confirmedAt": "2026-12-16T03:09:31.489Z",
+      "meta": {
+        "reconciledUsdr": "36198757",
+        "buyScoopReceiptRef": "59e42afea76a3fe1fea073888a78955ff3285376a1b47a2479645d4e03ea3ab9#1"
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "ManagedVault Sell Hop 1 (Unwind USDr -> SundaeSwap V4 Preview order.spend)",
+      "txHash": "3d987306e3c942fbbc5c6bfb33f23a5c639e0b24a6519aba4c65bd4711401a31",
+      "slot": 130734620,
+      "txBytes": 1978,
+      "totalMem": "2221615",
+      "totalSteps": "786296352",
+      "confirmedAt": "2026-12-16T03:10:21.081Z",
+      "meta": {
+        "slotId": "6d8bd32427c21bb4b3fb18765318d7d8c6a81dc73652fa999be9b3996215194f",
+        "soldUsdr": "36198757",
+        "quotedAdaOut": "14677346",
+        "minAdaOut": "13943478"
+      }
+    },
+    {
+      "track": "Track 3 (External Scooper)",
+      "label": "Live SundaeSwap V4 Preview Scooper Sell Fill (36.198757 USDr -> 14.701973 tADA + 2.5 tADA deposit -> PositionSlot escrow)",
+      "txHash": "ce65791734255b0d31205380832b11cbdc4d0867d570e619eaa6518e42dbe881",
+      "meta": {
+        "receiptOutputIndex": 1,
+        "returnedLovelace": "17201973",
+        "latencyMs": 138
+      }
+    },
+    {
+      "track": "Track 3",
+      "label": "ManagedVault Sell Hop 2 (Reconcile & sweep tADA back to vault idleCash)",
+      "txHash": "edda65136007be750af6a92a820d088759da55402567b098f4190d5ce024e0b7",
+      "slot": 130734871,
+      "txBytes": 1279,
+      "totalMem": "1944693",
+      "totalSteps": "696763222",
+      "confirmedAt": "2026-12-16T03:14:32.451Z",
+      "meta": {
+        "sellScoopReceiptRef": "ce65791734255b0d31205380832b11cbdc4d0867d570e619eaa6518e42dbe881#1",
+        "returnedLovelace": "17201973",
+        "finalIdleAssets": "59701973",
+        "finalOpenSlots": 0
+      }
+    }
+  ]
+}

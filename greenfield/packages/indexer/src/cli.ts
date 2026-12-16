@@ -291,16 +291,42 @@ export async function runIndexerDaemon(
     }
 
     if (config.ogmiosUrl !== undefined) {
+      const definedSupervisorOpts: Partial<
+        Omit<OgmiosChainSyncSupervisorOptions, "ingestor" | "ogmiosUrl" | "metrics" | "logger">
+      > = {};
+      if (opts.supervisorOptions !== undefined) {
+        for (const [k, v] of Object.entries(opts.supervisorOptions)) {
+          if (v !== undefined) {
+            (definedSupervisorOpts as Record<string, unknown>)[k] = v;
+          }
+        }
+      }
+      const userOnConnected = definedSupervisorOpts.onConnected;
       supervisor = new OgmiosChainSyncSupervisor({
         ingestor,
         ogmiosUrl: config.ogmiosUrl,
         inFlight: config.ogmiosInFlight,
+        ...(config.ogmiosInitialPoint !== undefined
+          ? { initialPoints: [config.ogmiosInitialPoint, "origin"] as const }
+          : {}),
         maxBackoffMs: config.ogmiosReconnectMaxMs,
         connectTimeoutMs: config.ogmiosConnectTimeoutMs,
         staleTimeoutMs: config.ogmiosStaleTimeoutMs,
         metrics,
         logger,
-        ...opts.supervisorOptions,
+        ...definedSupervisorOpts,
+        onConnected: (intersection, tip) => {
+          if (config.ogmiosInitialPoint !== undefined && intersection === "origin") {
+            logger.warn(
+              {
+                configuredInitialPoint: config.ogmiosInitialPoint,
+                tipSlot: tip?.slot ?? 0,
+              },
+              "OGMIOS_INITIAL_POINT was not found on chain; fell back to origin",
+            );
+          }
+          userOnConnected?.(intersection, tip);
+        },
       });
       supervisor.start();
     }

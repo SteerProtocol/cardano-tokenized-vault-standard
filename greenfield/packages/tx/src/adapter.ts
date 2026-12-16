@@ -122,6 +122,8 @@ export interface GlobalReferenceScripts {
   readonly cip113Base?: OutputReference;
   readonly cip113ProtocolParams?: OutputReference;
   readonly cip113RegistryNode?: OutputReference;
+  /** Optional per-vault parameterized `vault_mint(seedOutRef)` reference script UTxO. */
+  readonly vaultMint?: OutputReference;
 }
 
 export interface ExUnits {

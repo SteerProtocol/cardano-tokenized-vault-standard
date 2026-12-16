@@ -8,7 +8,7 @@ import {
   validPosixMs, validSQty, validUQty, validUQtyPos,
   type AccountingProfile, type Address, type Asset, type ConfigDatum, type Credential,
   type FeeClaimMode, type FeeState, type Hash28, type Hash32, type HealthState,
-  type ManagedState, type OutputReference, type PlutusData, type PositionSlot,
+  type OutputReference, type PlutusData, type PositionSlot,
   type RoleAuth, type StateDatum,
 } from "@cvs/core";
 import {
@@ -397,6 +397,7 @@ function finalizeManagedPlan(spec: {
       underlyingCip113: terms.underlyingCip113, underlying: terms.underlying, vaultId: config.vaultId,
       stateInputRef: p.stateUtxo.ref, underlyingDelta: spec.underlyingDelta,
       companionCustodyInputs: p.companionCustodyInputs, inputs, outputs, withdrawals: spec.withdrawals,
+      refInputs: spec.refInputs, vaultMintRef: p.globalRefs?.vaultMint,
       contextLabel: `CIP-113 ${spec.intent}`,
     });
   } else if (
@@ -420,6 +421,9 @@ function finalizeManagedPlan(spec: {
       lovelace: 0n,
       redeemer: encodeVaultWithdrawRedeemer({ stateInputRef: p.stateUtxo.ref }),
     });
+    if (p.globalRefs?.vaultMint) {
+      spec.refInputs.push(p.globalRefs.vaultMint);
+    }
   }
 
   applyRoleAuthWitness(
@@ -955,7 +959,7 @@ export function buildCheckpointNavTx(p: CheckpointNavTxParams): TxPlan {
   const mints: PlannedMint[] = [];
   wireShareSupplyDelta({
     vaultId: config.vaultId, shareProfile: terms.shareProfile, stateInputRef: p.stateUtxo.ref,
-    delta: mintDelta, mints, withdrawals, cip113: p.cip113,
+    delta: mintDelta, mints, withdrawals, refInputs, vaultMintRef: p.globalRefs?.vaultMint, cip113: p.cip113,
   });
 
   return finalizeManagedPlan({

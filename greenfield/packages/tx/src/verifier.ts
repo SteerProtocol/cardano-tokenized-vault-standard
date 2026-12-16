@@ -787,12 +787,19 @@ export function verifyWalletEffects(
   }
   checks.push("auxiliary_data_verified");
 
-  // 13. Canonical Input Ordering, 1-to-1 Script-Input <-> Spend-Redeemer Binding & batch_logic Entries Check
-  for (let i = 1; i < decoded.body.inputs.length; i++) {
-    if (compareOutRef(decoded.body.inputs[i - 1]!, decoded.body.inputs[i]!) >= 0) {
-      throw new Error("Conway verifier: tx.body.inputs are not strictly canonically sorted by OutRef");
+  // 13. Input Set Uniqueness, Canonical Ledger Input View, 1-to-1 Script-Input <-> Spend-Redeemer Binding & batch_logic Entries Check
+  // Conway `#6.258` enforces set uniqueness on `tx.body.inputs` while Plutus Spend redeemer indices
+  // address the canonically sorted `(txId, outputIndex)` ledger order (`@blaze-cardano/tx` preserves
+  // insertion order in CBOR and indexes Spend redeemers by canonical sorted OutRef).
+  const seenBodyInputs = new Set<string>();
+  for (const ref of decoded.body.inputs) {
+    const key = outRefKey(ref);
+    if (seenBodyInputs.has(key)) {
+      throw new Error(`Conway verifier: duplicate input ${key} in tx.body.inputs`);
     }
+    seenBodyInputs.add(key);
   }
+  const canonicalInputs = [...resolvedInputs].sort((a, b) => compareOutRef(a.ref, b.ref));
   const nativeScriptSet = new Set(
     decoded.witnessSet.nativeScriptHashes.map((h) => h.toLowerCase()),
   );
@@ -802,13 +809,13 @@ export function verifyWalletEffects(
   const spendRedeemerIndices = new Set<number>();
   for (const r of decoded.witnessSet.redeemers) {
     if (r.tag !== "spend") continue;
-    if (r.index < 0 || r.index >= resolvedInputs.length) {
+    if (r.index < 0 || r.index >= canonicalInputs.length) {
       throw new Error(`Conway verifier: Spend redeemer index ${r.index} out of bounds`);
     }
     spendRedeemerIndices.add(r.index);
   }
-  for (let i = 0; i < resolvedInputs.length; i++) {
-    const inp = resolvedInputs[i]!;
+  for (let i = 0; i < canonicalInputs.length; i++) {
+    const inp = canonicalInputs[i]!;
     const isPlutusScriptInput =
       inp.address.paymentCredential.type === "Script" &&
       !nativeScriptSet.has(inp.address.paymentCredential.hash.toLowerCase());

@@ -1232,4 +1232,54 @@ describe("O3 Remediation Regression Tests ([HIGH-1..5], [MEDIUM-1..4], [LOW-1..2
     assert.equal(parsedLine["ogmiosUrl"], "wss://:***@ogmios.internal:1337/v6");
     assert.equal(parsedLine["hmacSecret"], "[REDACTED]");
   });
+
+  it("OGMIOS_INITIAL_POINT parses slot:hash (incl. slot 0) and rejects malformed checkpoints", () => {
+    const validHash = "AB".repeat(32);
+    const parsed = parseIndexerCliConfig({
+      env: {
+        OGMIOS_INITIAL_POINT: `130722248:${validHash}`,
+      },
+    });
+    assert.equal(parsed.help, false);
+    if (!parsed.help) {
+      assert.deepEqual(parsed.config.ogmiosInitialPoint, {
+        slot: 130722248,
+        id: validHash.toLowerCase(),
+      });
+    }
+
+    // Slot 0 and empty string edge cases
+    const parsedZero = parseIndexerCliConfig({
+      env: { OGMIOS_INITIAL_POINT: `0:${validHash}` },
+    });
+    assert.equal(parsedZero.help, false);
+    if (!parsedZero.help) {
+      assert.deepEqual(parsedZero.config.ogmiosInitialPoint, { slot: 0, id: validHash.toLowerCase() });
+    }
+    const parsedEmpty = parseIndexerCliConfig({
+      env: { OGMIOS_INITIAL_POINT: "   " },
+    });
+    assert.equal(parsedEmpty.help, false);
+    if (!parsedEmpty.help) {
+      assert.equal(parsedEmpty.config.ogmiosInitialPoint, undefined);
+    }
+
+    // Rejects malformed hex, negative slot, leading-zero slot, and > MAX_SAFE_INTEGER
+    assert.throws(
+      () => parseIndexerCliConfig({ env: { OGMIOS_INITIAL_POINT: "12345:nothex" } }),
+      /OGMIOS_INITIAL_POINT/,
+    );
+    assert.throws(
+      () => parseIndexerCliConfig({ env: { OGMIOS_INITIAL_POINT: `-1:${"aa".repeat(32)}` } }),
+      /OGMIOS_INITIAL_POINT/,
+    );
+    assert.throws(
+      () => parseIndexerCliConfig({ env: { OGMIOS_INITIAL_POINT: `0123:${"aa".repeat(32)}` } }),
+      /OGMIOS_INITIAL_POINT/,
+    );
+    assert.throws(
+      () => parseIndexerCliConfig({ env: { OGMIOS_INITIAL_POINT: `9007199254740992:${"aa".repeat(32)}` } }),
+      /OGMIOS_INITIAL_POINT/,
+    );
+  });
 });

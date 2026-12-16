@@ -63,6 +63,8 @@ import {
   KeeperRunner,
   SettleBatchWorker,
   bech32Decode,
+  computeSnappedValidityWindow,
+  resolveAnchoredSlotMs,
   parseAddress,
   type KeeperTelemetryEvent,
   type KeeperWalletConfig,
@@ -4627,5 +4629,82 @@ describe("@cvs/keeper", () => {
     await claimWorker.run([{ vaultId: H_VID_2, config: cfg }], { signal: claimAbort.signal });
     assert.equal(claimEvalCalls, 1, "expected ClaimDeliveryWorker to stop immediately on abort instead of bisecting");
     assert.equal(claimSignCalls, 0);
+  });
+
+  it("Preview E2E Remediation: ledger-tip validity anchoring preserves future TTL headroom, guards Mainnet/Preprod zeroSlot, and rejects expired valuations", () => {
+    const cfgBase = makeCip68AdaConfig(H_VID_2);
+    const stBase = makeStateDatum(cfgBase);
+    const previewCfg = CARDANO_SLOT_CONFIGS.preview;
+    const mainnetCfg = CARDANO_SLOT_CONFIGS.mainnet;
+    const currentSlot = 130_731_280;
+    const currentSlotMs = previewCfg.zeroTimeMs + BigInt(currentSlot) * previewCfg.slotLengthMs;
+
+    // 1. Mainnet/Preprod low basisSlot (< zeroSlot) falls back cleanly to currentSlotMs without throwing
+    assert.equal(
+      resolveAnchoredSlotMs(currentSlotMs, mainnetCfg, { basisSlot: 0 }),
+      currentSlotMs,
+    );
+    assert.equal(
+      resolveAnchoredSlotMs(currentSlotMs, CARDANO_SLOT_CONFIGS.preprod, { basisSlot: 100 }),
+      currentSlotMs,
+    );
+
+    // 2. No management fee: 90s lag anchors valid_from back to tipSlotMs while keeping FULL windowMs future headroom!
+    const wNoFee = computeSnappedValidityWindow(
+      cfgBase,
+      stBase,
+      { vaultId: H_VID_2, config: cfgBase },
+      currentSlotMs,
+      previewCfg,
+      undefined,
+      { basisSlot: currentSlot - 90 },
+    );
+    assert.ok(wNoFee !== null);
+    assert.equal(wNoFee.validFromMs, currentSlotMs - 90_000n);
+    assert.equal(wNoFee.validToMs, currentSlotMs + 120_000n);
+
+    // 3. Active management fee + maxTxValidityMs = 60s + 90s lag: caps backward anchor so >= 30s future headroom remains!
+    const cfgFee: ConfigDatum = {
+      ...cfgBase,
+      terms: {
+        ...cfgBase.terms,
+        maxTxValidityMs: 60_000n,
+        fees: { ...cfgBase.terms.fees, managementBps: 100n },
+      },
+    };
+    const stFee: StateDatum = {
+      ...stBase,
+      fees: {
+        owedFees: 0n,
+        feeMgmtRem: 0n,
+        lastFeeTimestamp: currentSlotMs - 100_000n,
+        hwmNum: 1n,
+        hwmDen: 1n,
+      },
+    };
+    const wFee = computeSnappedValidityWindow(
+      cfgFee,
+      stFee,
+      { vaultId: H_VID_2, config: cfgFee },
+      currentSlotMs,
+      previewCfg,
+      undefined,
+      { basisSlot: currentSlot - 90 },
+    );
+    assert.ok(wFee !== null);
+    assert.equal(wFee.validToMs - wFee.validFromMs, 60_000n, "must respect maxTxValidityMs = 60s");
+    assert.ok(wFee.validToMs >= currentSlotMs + 30_000n, "must preserve >= 30s future TTL headroom");
+
+    // 4. Expired valuation cap (tipSlotMs < maxUpperCap <= currentSlotMs) returns null instead of dead tx
+    const wExpired = computeSnappedValidityWindow(
+      cfgBase,
+      stBase,
+      { vaultId: H_VID_2, config: cfgBase },
+      currentSlotMs,
+      previewCfg,
+      currentSlotMs - 10_000n,
+      { basisSlot: currentSlot - 90 },
+    );
+    assert.equal(wExpired, null, "already-expired valuation window must return null");
   });
 });

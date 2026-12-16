@@ -98,6 +98,7 @@ const GlobalRefsRecordSchema = z
     cip113Base: OutRefStringSchema.optional(),
     cip113ProtocolParams: OutRefStringSchema.optional(),
     cip113RegistryNode: OutRefStringSchema.optional(),
+    vaultMint: OutRefStringSchema.optional(),
   })
   .strict();
 
@@ -605,14 +606,16 @@ export function resolveVaultKeeperConfigs(
           configCbor = match.configCbor;
         }
       }
-      if (globalRefs === undefined && manifest.globalRefScripts !== undefined) {
+      if (manifest.globalRefScripts !== undefined) {
         const refs: Record<string, ReturnType<typeof parseOutRef>> = {};
         for (const [k, rec] of Object.entries(manifest.globalRefScripts)) {
           if (rec !== undefined) {
             refs[k] = { transactionId: rec.txHash, outputIndex: rec.outputIndex };
           }
         }
-        if (Object.keys(refs).length > 0) globalRefs = refs as GlobalReferenceScripts;
+        if (Object.keys(refs).length > 0) {
+          globalRefs = { ...(refs as GlobalReferenceScripts), ...(globalRefs ?? {}) };
+        }
       }
     }
 

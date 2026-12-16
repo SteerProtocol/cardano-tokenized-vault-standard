@@ -97,7 +97,15 @@ export async function settleEpochReadyBatch(params: {
   const stateUtxo = await enrichManagedStateUtxo(adapter, config, buildStateUtxoFromRead(readRes, config, state));
   const configRef = parseOutRef(readRes.context!.configUtxo.utxoRef);
   const currentSlotMs = floorPosixMsToSlotStart(now, wallet.slotConfig);
-  const snapped = computeSnappedValidityWindow(config, state, vault, currentSlotMs, wallet.slotConfig);
+  const snapped = computeSnappedValidityWindow(
+    config,
+    state,
+    vault,
+    currentSlotMs,
+    wallet.slotConfig,
+    undefined,
+    { basisSlot: readRes.basis.slot },
+  );
   if (!snapped) return { kind: "skipped", reason: "empty_snapped_validity_window", candidateCount: openRequests.length };
   const txLower = snapped.validFromMs;
   const txUpper = snapped.validToMs;

@@ -1006,6 +1006,8 @@ export function wireCompanionCustodyDelta(params: {
   readonly inputs: Utxo[];
   readonly outputs: PlannedOutput[];
   readonly withdrawals: PlannedWithdrawal[];
+  readonly refInputs?: (OutputReference | undefined)[];
+  readonly vaultMintRef?: OutputReference;
   readonly contextLabel: string;
 }): void {
   if (params.underlyingCip113 === null || params.underlyingDelta === 0n) return;
@@ -1045,6 +1047,9 @@ export function wireCompanionCustodyDelta(params: {
     lovelace: 0n,
     redeemer: encodeVaultWithdrawRedeemer({ stateInputRef: params.stateInputRef }),
   });
+  if (params.refInputs && params.vaultMintRef) {
+    params.refInputs.push(params.vaultMintRef);
+  }
 }
 
 export function wireShareSupplyDelta(params: {
@@ -1054,6 +1059,8 @@ export function wireShareSupplyDelta(params: {
   readonly delta: bigint;
   readonly mints: PlannedMint[];
   readonly withdrawals: PlannedWithdrawal[];
+  readonly refInputs?: (OutputReference | undefined)[];
+  readonly vaultMintRef?: OutputReference;
   readonly cip113?: Cip113TxContext;
 }): void {
   if (params.delta === 0n) return;
@@ -1068,6 +1075,9 @@ export function wireShareSupplyDelta(params: {
         stateInputRef: params.stateInputRef,
       }),
     });
+    if (params.refInputs && params.vaultMintRef) {
+      params.refInputs.push(params.vaultMintRef);
+    }
   } else {
     params.mints.push({
       policy: params.shareProfile.sharePolicy,
@@ -1198,6 +1208,7 @@ export function buildInitializeVaultTx(p: InitializeVaultParams): TxPlan {
   const refInputs: (OutputReference | undefined)[] = [
     p.factoryRegistration?.registryRef,
     p.globalRefs?.configGuard,
+    p.globalRefs?.vaultMint,
   ];
 
   // Output 0: ConfigDatum (+ optional factory beacon)
@@ -1759,6 +1770,8 @@ export function buildSyncTx(p: SyncTxParams): TxPlan {
     inputs,
     outputs,
     withdrawals,
+    refInputs,
+    vaultMintRef: p.globalRefs?.vaultMint,
     contextLabel: "CIP-113 underlying sync tx",
   });
 
@@ -1771,6 +1784,8 @@ export function buildSyncTx(p: SyncTxParams): TxPlan {
     delta: mintDelta,
     mints,
     withdrawals,
+    refInputs,
+    vaultMintRef: p.globalRefs?.vaultMint,
     cip113: p.cip113,
   });
 
@@ -2803,6 +2818,8 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
     inputs,
     outputs,
     withdrawals,
+    refInputs,
+    vaultMintRef: p.globalRefs?.vaultMint,
     contextLabel: "CIP-113 batch",
   });
 
@@ -2815,6 +2832,8 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
     delta: deltaS,
     mints,
     withdrawals,
+    refInputs,
+    vaultMintRef: p.globalRefs?.vaultMint,
     cip113: p.cip113,
   });
 
@@ -3202,6 +3221,8 @@ export function buildCollectFeesTx(params: CollectFeesParams): TxPlan {
     delta: mintDelta,
     mints,
     withdrawals,
+    refInputs,
+    vaultMintRef: params.globalRefs?.vaultMint,
     cip113: params.cip113,
   });
 
@@ -3215,6 +3236,8 @@ export function buildCollectFeesTx(params: CollectFeesParams): TxPlan {
     inputs,
     outputs,
     withdrawals,
+    refInputs,
+    vaultMintRef: params.globalRefs?.vaultMint,
     contextLabel: "CIP-113 ClaimUnderlying",
   });
 
@@ -3646,6 +3669,8 @@ export function buildInsolventWipeoutRedeemTx(params: InsolventWipeoutRedeemPara
       inputs,
       outputs,
       withdrawals,
+      refInputs,
+      vaultMintRef: params.globalRefs?.vaultMint,
       contextLabel: "CIP-113 wipeout with assetsOut > 0",
     });
   }
@@ -3671,6 +3696,8 @@ export function buildInsolventWipeoutRedeemTx(params: InsolventWipeoutRedeemPara
     delta: -params.exactShares,
     mints,
     withdrawals,
+    refInputs,
+    vaultMintRef: params.globalRefs?.vaultMint,
     cip113: params.cip113,
   });
 
@@ -3824,6 +3851,8 @@ export function buildRecapitalizeTx(p: RecapitalizeParams): TxPlan {
     inputs,
     outputs,
     withdrawals,
+    refInputs,
+    vaultMintRef: p.globalRefs?.vaultMint,
     contextLabel: "CIP-113 Recapitalize",
   });
 
@@ -4756,6 +4785,7 @@ export function buildFinalizeCloseTx(params: FinalizeCloseParams): TxPlan {
     params.globalRefs?.configGuard,
     params.metadataUtxo ? params.globalRefs?.metadataGuard : undefined,
     params.globalRefs?.lifecycleLogic,
+    params.globalRefs?.vaultMint,
   ];
 
   applyRoleAuthWitness(

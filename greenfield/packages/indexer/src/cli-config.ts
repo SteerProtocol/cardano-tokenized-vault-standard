@@ -15,6 +15,7 @@ export type IndexerLogLevel = "fatal" | "error" | "warn" | "info" | "debug" | "t
 
 const HASH28_RE = /^[0-9a-fA-F]{56}$/;
 const PUBKEY32_RE = /^[0-9a-fA-F]{64}$/;
+const INITIAL_POINT_RE = /^(0|[1-9][0-9]*):([0-9a-fA-F]{64})$/;
 const INT_RE = /^-?[0-9]+$/;
 const CRLF_RE = /[\r\n]/;
 const HOST_INVALID_CHARS_RE = /[\s\x00-\x1f\x7f]/;
@@ -223,6 +224,26 @@ const OptionalOgmiosUrlSchema = z.preprocess(
     .optional(),
 );
 
+const OptionalOgmiosInitialPointSchema = z.preprocess(
+  (v) => emptyToUndefined(v),
+  z
+    .string()
+    .regex(
+      INITIAL_POINT_RE,
+      'OGMIOS_INITIAL_POINT must be formatted as "<slot>:<64-hex-block-hash>"',
+    )
+    .transform((val) => {
+      const colon = val.indexOf(":");
+      const slot = Number(val.slice(0, colon));
+      const id = val.slice(colon + 1).toLowerCase();
+      return { slot, id };
+    })
+    .refine((pt) => Number.isSafeInteger(pt.slot) && pt.slot >= 0, {
+      message: "OGMIOS_INITIAL_POINT slot must be a non-negative safe integer",
+    })
+    .optional(),
+);
+
 export const IndexerCliConfigSchema = z
   .object({
     DATABASE_URL: DatabaseUrlSchema,
@@ -230,6 +251,7 @@ export const IndexerCliConfigSchema = z
     PG_IDLE_TIMEOUT_SEC: intEnvSchema(0, 3600, 30),
     PG_CONNECT_TIMEOUT_SEC: intEnvSchema(1, 300, 10),
     OGMIOS_URL: OptionalOgmiosUrlSchema,
+    OGMIOS_INITIAL_POINT: OptionalOgmiosInitialPointSchema,
     OGMIOS_IN_FLIGHT: intEnvSchema(1, 500, 100),
     OGMIOS_RECONNECT_MAX_MS: intEnvSchema(100, 600_000, 30_000),
     OGMIOS_CONNECT_TIMEOUT_MS: intEnvSchema(100, 300_000, 15_000),
@@ -294,6 +316,7 @@ export const IndexerCliConfigSchema = z
     pgIdleTimeoutSec: raw.PG_IDLE_TIMEOUT_SEC,
     pgConnectTimeoutSec: raw.PG_CONNECT_TIMEOUT_SEC,
     ogmiosUrl: raw.OGMIOS_URL,
+    ogmiosInitialPoint: raw.OGMIOS_INITIAL_POINT,
     ogmiosInFlight: raw.OGMIOS_IN_FLIGHT,
     ogmiosReconnectMaxMs: raw.OGMIOS_RECONNECT_MAX_MS,
     ogmiosConnectTimeoutMs: raw.OGMIOS_CONNECT_TIMEOUT_MS,
@@ -345,6 +368,7 @@ Environment variables:
   PG_IDLE_TIMEOUT_SEC             PostgreSQL idle timeout in seconds (default: 30)
   PG_CONNECT_TIMEOUT_SEC          PostgreSQL connect timeout in seconds (default: 10)
   OGMIOS_URL                      Optional Ogmios v6 URL (ws/wss/http/https); omit for HTTP API-only mode
+  OGMIOS_INITIAL_POINT            Optional initial ChainSync point "<slot>:<64-hex-block-hash>" before falling back to origin
   OGMIOS_IN_FLIGHT                ChainSync pipelined nextBlock depth 1..500 (default: 100)
   OGMIOS_RECONNECT_MAX_MS         Max reconnect backoff in ms (default: 30000)
   OGMIOS_CONNECT_TIMEOUT_MS       ChainSync connect + resume timeout in ms (default: 15000)

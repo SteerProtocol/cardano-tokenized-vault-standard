@@ -13,6 +13,7 @@ import {
   concatBytes,
   decodePlutusData,
   hexToBytes,
+  pdConstr,
   utf8ToBytes,
   type Address,
   type ConfigDatum,
@@ -60,6 +61,8 @@ import {
   posixMsToSlot,
   verifySignedWitnessBinding,
   verifyWalletEffects,
+  wireCompanionCustodyDelta,
+  wireShareSupplyDelta,
   type BlazeCoreBridge,
   type BlazeCoreModuleLike,
   type BlazeInstanceLike,
@@ -2729,5 +2732,335 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     assert.equal(merged.lovelace, 5_000_000n);
     assert.deepEqual(Object.keys(merged.assets), [lowerKey]);
     assert.equal(merged.assets[lowerKey], 400n);
+  });
+
+  it("Preview E2E Remediation: BlazeTxAdapter sorts EvaluatedTx.sortedInputs, guards Plutus-only wallet.getCollateral(), routes VK+datum & Script+null via addOutput, and gates globalRefs.vaultMint", async () => {
+    const scriptAddr: Address = {
+      paymentCredential: { type: "Script", hash: "ab".repeat(28) },
+      stakeCredential: null,
+    };
+    const refLow: OutputReference = { transactionId: "10".repeat(32), outputIndex: 0 };
+    const refHigh: OutputReference = { transactionId: "90".repeat(32), outputIndex: 0 };
+    const userUtxo: Utxo = {
+      ref: refLow,
+      address: VK_USER_ADDR,
+      value: mkValue(20_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const scriptUtxo: Utxo = {
+      ref: refHigh,
+      address: scriptAddr,
+      value: mkValue(5_000_000n),
+      datum: pdConstr(0, []),
+      referenceScriptHash: null,
+    };
+    const colTokenUtxo: Utxo = {
+      ref: { transactionId: "21".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(12_000_000n, { [USDM_KEY]: 100n }),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const colSmallAda: Utxo = {
+      ref: { transactionId: "22".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(5_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const colTenAda: Utxo = {
+      ref: { transactionId: "23".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(10_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const colTwentyAda: Utxo = {
+      ref: { transactionId: "24".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(20_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+
+    const calls = {
+      getCollateral: 0,
+      resolveUnspentOutputs: 0,
+      providedCollateral: [] as unknown[],
+      addOutputCount: 0,
+      lockAssetsCount: 0,
+      payAssetsCount: 0,
+    };
+    let collateralMode: "filter" | "throw" = "filter";
+
+    const mockCore: BlazeCoreBridge = {
+      addressFromHex: (h) => h,
+      rewardAccountFromHex: (h) => h,
+      plutusDataFromCbor: (h) => h,
+      policyIdFromHex: (h) => h,
+      assetNameFromHex: (h) => h,
+      keyHashFromHex: (h) => h,
+      makeValue: (v) => v,
+      makeTxInput: (r) => r,
+      makeTxOutput: (o) => o,
+      makeTxUnspentOutput: (u) => u,
+      fromBlazeUnspentOutput: (u) => u as Utxo,
+    };
+
+    // Emit CBOR with inputs in UNSORTED wire order [refHigh, refLow] to verify BlazeTxAdapter sorts sortedInputs!
+    const buildTxWithUnsortedWireInputs = (includeCollateral: boolean) => {
+      const base = encodeConwayTransaction({
+        body: {
+          networkId: 0,
+          includeNetworkId: true,
+          inputs: [refLow, refHigh],
+          outputs: [
+            { address: VK_USER_ADDR, value: mkValue(5_000_000n), datum: pdConstr(0, []) },
+            { address: scriptAddr, value: mkValue(5_000_000n), datum: null },
+          ],
+          feeLovelace: 300_000n,
+          ...(includeCollateral ? { collateralInputs: [colTenAda.ref] } : {}),
+        },
+        witnessSet: {
+          redeemers: includeCollateral
+            ? [{ tag: "spend", index: 1, data: pdConstr(0, []), exUnits: { mem: 100n, steps: 200n } }]
+            : [],
+        },
+        isValid: true,
+      });
+      const lowCbor = `825820${refLow.transactionId}00`;
+      const highCbor = `825820${refHigh.transactionId}00`;
+      const unsortedBodyHex = base.txBodyHex.replace(`${lowCbor}${highCbor}`, `${highCbor}${lowCbor}`);
+      const unsortedTxHex = base.txHex.replace(base.txBodyHex, unsortedBodyHex);
+      return { toCbor: () => unsortedTxHex };
+    };
+
+    let currentHasScripts = false;
+    const fakeBlaze: BlazeInstanceLike = {
+      provider: {
+        getParameters: async () => ({
+          minFeeCoefficient: 44,
+          minFeeConstant: 155381,
+          maxTxSize: 16384,
+          collateralPercentage: 150,
+          coinsPerUtxoByte: 4310,
+        }),
+        resolveUnspentOutputs: async () => {
+          calls.resolveUnspentOutputs += 1;
+          return [colTenAda];
+        },
+      },
+      wallet: {
+        getCollateral: async () => {
+          calls.getCollateral += 1;
+          if (collateralMode === "throw") throw new Error("CIP-30 user declined collateral");
+          return [colTokenUtxo, colSmallAda, colTwentyAda, colTenAda];
+        },
+      },
+      newTransaction: () => {
+        const b: BlazeTxBuilderLike = {
+          addInput: () => b,
+          addReferenceInput: () => b,
+          payAssets: () => {
+            calls.payAssetsCount += 1;
+            return b;
+          },
+          lockAssets: () => {
+            calls.lockAssetsCount += 1;
+            return b;
+          },
+          addOutput: () => {
+            calls.addOutputCount += 1;
+            return b;
+          },
+          addMint: () => b,
+          addWithdrawal: () => b,
+          addRequiredSigner: () => b,
+          provideCollateral: (u) => {
+            calls.providedCollateral = [...u];
+            return b;
+          },
+          complete: async () => buildTxWithUnsortedWireInputs(currentHasScripts),
+        };
+        return b;
+      },
+      signTransaction: async (tx) => tx,
+      submitTransaction: async () => "aa".repeat(32),
+    };
+
+    const adapter = new BlazeTxAdapter({
+      blaze: fakeBlaze,
+      core: mockCore,
+      networkId: 0,
+      slotConfig: CARDANO_SLOT_CONFIGS.preview,
+    });
+
+    // 1. Script-free plan: getCollateral() is NOT invoked; VK+datum and Script+null both route via addOutput!
+    currentHasScripts = false;
+    await adapter.buildAndEvaluate({
+      intent: "non-script-plan",
+      inputs: [scriptUtxo, userUtxo],
+      referenceInputs: [],
+      collateralInputs: [],
+      outputs: [
+        { address: VK_USER_ADDR, value: mkValue(5_000_000n), datum: pdConstr(0, []), referenceScriptHash: null },
+        { address: scriptAddr, value: mkValue(5_000_000n), datum: null, referenceScriptHash: null },
+      ],
+      mints: [],
+      withdrawals: [],
+      spendRedeemers: [],
+      requiredSigners: [],
+      certificates: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      feeLovelace: 0n,
+      collateralReturn: null,
+      totalCollateral: null,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    });
+    assert.equal(calls.getCollateral, 0, "must not call wallet.getCollateral() on script-free plans");
+    assert.equal(calls.addOutputCount, 2, "both VK+datum and Script+null must route through tx.addOutput");
+    assert.equal(calls.lockAssetsCount, 0);
+    assert.equal(calls.payAssetsCount, 0);
+
+    // 2. Plutus plan: getCollateral() filters out token-bearing UTxO, prefers >= 10 ADA smallest-first,
+    //    pre-seeds utxoByKey (no resolveUnspentOutputs needed!), and returns sortedInputs canonically sorted!
+    currentHasScripts = true;
+    const ev = await adapter.buildAndEvaluate({
+      intent: "plutus-plan",
+      inputs: [scriptUtxo, userUtxo],
+      referenceInputs: [],
+      collateralInputs: [],
+      outputs: [
+        { address: VK_USER_ADDR, value: mkValue(5_000_000n), datum: pdConstr(0, []), referenceScriptHash: null },
+        { address: scriptAddr, value: mkValue(5_000_000n), datum: null, referenceScriptHash: null },
+      ],
+      mints: [],
+      withdrawals: [],
+      spendRedeemers: [{ inputRef: scriptUtxo.ref, redeemer: pdConstr(0, []) }],
+      requiredSigners: [],
+      certificates: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      feeLovelace: 0n,
+      collateralReturn: null,
+      totalCollateral: null,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    });
+    assert.equal(calls.getCollateral, 1);
+    assert.equal(
+      calls.resolveUnspentOutputs,
+      0,
+      "pre-seeding collateral into utxoByKey avoids extra provider.resolveUnspentOutputs RPC",
+    );
+    assert.deepEqual(
+      (calls.providedCollateral as Utxo[]).map((u) => u.value.lovelace),
+      [10_000_000n, 20_000_000n],
+      "token UTxO excluded and >= 10 ADA pure-ADA UTxOs sorted smallest-first",
+    );
+    assert.deepEqual(
+      ev.sortedInputs.map((u) => u.ref.transactionId),
+      [refLow.transactionId, refHigh.transactionId],
+      "EvaluatedTx.sortedInputs must be canonically sorted to align with indexedSpendRedeemers",
+    );
+
+    // 3. Throwing CIP-30 getCollateral() falls back cleanly without crashing buildAndEvaluate
+    collateralMode = "throw";
+    const evFallback = await adapter.buildAndEvaluate({
+      intent: "plutus-throw-collateral",
+      inputs: [scriptUtxo, userUtxo],
+      referenceInputs: [],
+      collateralInputs: [],
+      outputs: [
+        { address: VK_USER_ADDR, value: mkValue(5_000_000n), datum: pdConstr(0, []), referenceScriptHash: null },
+      ],
+      mints: [],
+      withdrawals: [],
+      spendRedeemers: [{ inputRef: scriptUtxo.ref, redeemer: pdConstr(0, []) }],
+      requiredSigners: [],
+      certificates: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      feeLovelace: 0n,
+      collateralReturn: null,
+      totalCollateral: null,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    });
+    assert.equal(evFallback.sortedInputs.length, 2);
+    assert.equal(
+      calls.resolveUnspentOutputs,
+      1,
+      "when wallet.getCollateral() throws, Blaze falls back cleanly and post-complete resolves wallet-picked collateral",
+    );
+
+    // 4. wireShareSupplyDelta & wireCompanionCustodyDelta vaultMint gating
+    const vmRef: OutputReference = { transactionId: "ee".repeat(32), outputIndex: 0 };
+    const refsZero: (OutputReference | undefined)[] = [];
+    wireShareSupplyDelta({
+      vaultId: "aa".repeat(28),
+      shareProfile: { kind: "Cip68Default", label: "7376414441" },
+      stateInputRef: refLow,
+      delta: 0n,
+      mints: [],
+      withdrawals: [],
+      refInputs: refsZero,
+      vaultMintRef: vmRef,
+    });
+    assert.equal(refsZero.length, 0, "delta === 0n must NOT attach vaultMint ref script");
+
+    const refsMint: (OutputReference | undefined)[] = [];
+    wireShareSupplyDelta({
+      vaultId: "aa".repeat(28),
+      shareProfile: { kind: "Cip68Default", label: "7376414441" },
+      stateInputRef: refLow,
+      delta: 1_000_000n,
+      mints: [],
+      withdrawals: [],
+      refInputs: refsMint,
+      vaultMintRef: vmRef,
+    });
+    assert.deepEqual(refsMint, [vmRef], "Cip68Default non-zero delta MUST attach vaultMint ref script");
+
+    const refsCompanion: (OutputReference | undefined)[] = [];
+    const compProto = {
+      programmableLogicBase: "cc".repeat(28),
+      programmableLogicGlobal: "dd".repeat(28),
+      protocolParamsPolicy: "ee".repeat(28),
+      registryPolicy: "ff".repeat(28),
+    };
+    const compAddr: Address = {
+      paymentCredential: { type: "Script", hash: compProto.programmableLogicBase },
+      stakeCredential: { type: "Inline", credential: { type: "Script", hash: "aa".repeat(28) } },
+    };
+    wireCompanionCustodyDelta({
+      underlyingCip113: compProto,
+      underlying: { kind: "NativeAsset", policy: H_USDM, name: USDM_NAME_HEX },
+      vaultId: "aa".repeat(28),
+      stateInputRef: refLow,
+      underlyingDelta: 500_000n,
+      companionCustodyInputs: [
+        {
+          ref: { transactionId: "77".repeat(32), outputIndex: 0 },
+          address: compAddr,
+          value: mkValue(2_000_000n, { [USDM_KEY]: 1_000_000n }),
+          datum: null,
+          referenceScriptHash: null,
+        },
+      ],
+      inputs: [],
+      outputs: [],
+      withdrawals: [],
+      refInputs: refsCompanion,
+      vaultMintRef: vmRef,
+      contextLabel: "test-companion",
+    });
+    assert.deepEqual(refsCompanion, [vmRef], "CIP-113 companion custody withdraw MUST attach vaultMint ref script");
   });
 });
