@@ -1,6 +1,6 @@
 # Cardano Vault Standard (CVS-1, CVS-2, and CVS-3) Whitepaper
 
-This directory contains the unified technical whitepaper, custom vector figures, and reproducible PDF build pipeline for the **Cardano Vault Standard**, covering **CVS-1** (Synchronous Vaults), **CVS-2** (Asynchronous Vaults and Tier-2 Pro-Rata Epochs), and **CVS-3** (Managed Strategy Custody and Unified Valuation v2) in a single document on wire protocol `CVS-WIRE-3`.
+This directory contains the unified technical whitepaper, custom vector figures, and reproducible PDF build pipeline for the **Cardano Vault Standard**, covering **CVS-1** (Synchronous Vaults), **CVS-2** (Asynchronous Vaults and Tier-2 Pro-Rata Epochs), and **CVS-3** (Managed Strategy Custody and Unified Valuation v1) in a single document on wire protocol `CVS-WIRE-3`.
 
 ## Publication Outputs
 
@@ -49,7 +49,7 @@ The whitepaper explains design rationale, mathematical proofs, invariants, and v
 - [../specs/CVS-CORE.md](../specs/CVS-CORE.md): Core accounting kernel, fees, governance, and withdraw-zero topology
 - [../specs/CVS-SYNC.md](../specs/CVS-SYNC.md): CVS-1 synchronous ERC-4626 execution profile
 - [../specs/CVS-ASYNC.md](../specs/CVS-ASYNC.md): CVS-2 Tier-1 ERC-7540 async batching, opaque recovery, and Tier-2 pro-rata epochs
-- [../specs/CVS-MANAGED.md](../specs/CVS-MANAGED.md): CVS-3 ManagedVault custody, circuit breaker, Valuation v2 (Modes 1 to 3), VoV, and adapter contracts
+- [../specs/CVS-MANAGED.md](../specs/CVS-MANAGED.md): CVS-3 ManagedVault custody, circuit breaker, Valuation v1 (Modes 1 to 3), VoV, and adapter contracts
 - [../specs/CVS-ECOSYSTEM.md](../specs/CVS-ECOSYSTEM.md): Factory/Registry, CIP-68/CIP-25/CIP-113, 13-check Conway verifier, indexer, and keeper
 - [../specs/vectors/wire.cddl](../specs/vectors/wire.cddl) and [../specs/vectors/schema.json](../specs/vectors/schema.json): Canonical `CVS-WIRE-3` CBOR wire format and JSON Schema
 - [../specs/vectors/math-vectors.json](../specs/vectors/math-vectors.json): Exact BigInt mathematical test vectors

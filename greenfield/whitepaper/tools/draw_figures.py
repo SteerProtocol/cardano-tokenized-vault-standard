@@ -645,7 +645,7 @@ def build_fig05() -> Canvas:
     ], theme="rose", badge="Safety Gate", title_size=16.5, body_size=14.2)
 
     c.card(66, 516, 303, 124, "Live Valuation Check", [
-        "Verifies Valuation v2 freshness",
+        "Verifies Valuation v1 freshness",
         "and fails closed if any feed is",
         "missing or stale.",
     ], theme="violet", badge="Fail-Closed", title_size=16.5, body_size=14.2)
@@ -705,12 +705,12 @@ def build_fig05() -> Canvas:
 
 
 # ============================================================================
-# FIGURE 6: Unified Valuation v2 & Single-Transaction Vault-of-Vaults
+# FIGURE 6: Unified Valuation v1 & Single-Transaction Vault-of-Vaults
 # ============================================================================
 def build_fig06() -> Canvas:
     c = Canvas(
         "fig06-valuation-vov",
-        "Figure 6 · Unified Valuation v2",
+        "Figure 6 · Unified Valuation v1",
         "Three Pricing Modes and Single-Transaction Vault-of-Vaults",
         "Pluggable on-chain or oracle-signed pricing with zero child vault contention when composing funds of funds",
         width=1440, height=700,

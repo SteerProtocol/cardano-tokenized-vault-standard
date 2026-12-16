@@ -48,7 +48,7 @@
 <text x="84.0" y="546.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#54358A" text-anchor="start">Live Valuation Check</text>
 <rect x="262.5" y="527.0" width="94.5" height="22.0" rx="11.0" fill="#E5DBF6" stroke="#937BBE" stroke-width="0.90"/>
 <text x="309.8" y="542.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle">Fail-Closed</text>
-<text x="84.0" y="572.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Verifies Valuation v2 freshness</text>
+<text x="84.0" y="572.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Verifies Valuation v1 freshness</text>
 <text x="84.0" y="593.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">and fails closed if any feed is</text>
 <text x="84.0" y="614.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">missing or stale.</text>
 <rect x="432.0" y="154.0" width="396.0" height="512.0" rx="10.0" fill="#FAFDFE" stroke="#D2DEE9" stroke-width="1.10"/>
