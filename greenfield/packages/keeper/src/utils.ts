@@ -1112,8 +1112,15 @@ export function computeSnappedValidityWindow(
 
   let rawUpper: bigint;
   if (hasWidthCap) {
-    // Preserve on-chain `tx_upper - tx_lower <= windowMs` while guaranteeing positive future TTL headroom.
-    const headroom = windowMs < MIN_FUTURE_HEADROOM_MS ? windowMs : MIN_FUTURE_HEADROOM_MS;
+    // Preserve on-chain `tx_upper - tx_lower <= windowMs` while keeping both backward tip anchoring
+    // and positive future TTL headroom (even for short `windowMs <= 30s`).
+    const halfWindow = windowMs / 2n;
+    const headroom =
+      halfWindow > 0n && halfWindow < MIN_FUTURE_HEADROOM_MS
+        ? halfWindow
+        : windowMs < MIN_FUTURE_HEADROOM_MS
+          ? windowMs
+          : MIN_FUTURE_HEADROOM_MS;
     const minSafeLower = currentSlotMs + headroom - windowMs;
     if (rawLower < minSafeLower) {
       rawLower = minSafeLower > currentSlotMs ? currentSlotMs : minSafeLower;
@@ -1132,6 +1139,7 @@ export function computeSnappedValidityWindow(
   try {
     const snapped = snapValidityRangeToSlots(rawLower, rawUpper, slotConfig);
     if (snapped.validToMs <= currentSlotMs) return null;
+    if (opts?.minLowerFloor !== undefined && snapped.validFromMs < opts.minLowerFloor) return null;
     return snapped;
   } catch {
     return null;

@@ -629,9 +629,17 @@ export async function resolveUtxosByOutRef(
 
   const cap = adapter as TxAdapter & OutRefQueryCapableAdapter;
   if (typeof cap.getUtxosByOutRef === "function") {
-    const utxos = await cap.getUtxosByOutRef(queries.map((q) => q.ref));
-    for (const u of utxos) {
-      found.set(outRefKey(u.ref), u);
+    try {
+      const utxos = await cap.getUtxosByOutRef(queries.map((q) => q.ref));
+      for (const u of utxos) {
+        found.set(outRefKey(u.ref), u);
+      }
+    } catch (err) {
+      if (onError) {
+        onError("getUtxosByOutRef", err);
+      } else {
+        throw err;
+      }
     }
     return found;
   }
@@ -726,6 +734,12 @@ export async function verifyManifestOnChain(
   }
 
   const configGuardHash = manifest.globalRefScripts.configGuard?.scriptHash;
+  const configGuardHashLower = configGuardHash?.toLowerCase();
+  const stateGuardHashLower = manifest.globalRefScripts.stateGuard?.scriptHash.toLowerCase();
+
+  // Decode and validate every vault's `vaultAddressHex` upfront (never query untrusted/malformed addresses
+  // and never bypass validation when a direct OutRef lookup succeeds).
+  const validatedVaultAddresses = new Map<string, Address>();
   for (const v of manifest.vaults) {
     if (v.configOutRef && configGuardHash) {
       queries.push({
@@ -737,8 +751,34 @@ export async function verifyManifestOnChain(
       });
     }
     if (v.stateOutRef) {
-      const vaultAddr = decodeCardanoAddressHex(v.vaultAddressHex).address;
-      queries.push({ ref: v.stateOutRef, address: vaultAddr });
+      let decodedVault: ReturnType<typeof decodeCardanoAddressHex> | null = null;
+      try {
+        decodedVault = decodeCardanoAddressHex(v.vaultAddressHex);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        issues.push(`Vault ${v.vaultId} has invalid vaultAddressHex: ${msg}`);
+      }
+      if (decodedVault !== null) {
+        if (decodedVault.networkId !== manifest.networkId) {
+          issues.push(
+            `Vault ${v.vaultId} vaultAddressHex networkId (${decodedVault.networkId}) does not match manifest networkId (${manifest.networkId})`,
+          );
+        } else if (stateGuardHashLower === undefined) {
+          issues.push(
+            `Vault ${v.vaultId} cannot verify vaultAddressHex: manifest missing globalRefScripts.stateGuard`,
+          );
+        } else if (
+          decodedVault.address.paymentCredential.type !== "Script" ||
+          decodedVault.address.paymentCredential.hash.toLowerCase() !== stateGuardHashLower
+        ) {
+          issues.push(
+            `Vault ${v.vaultId} vaultAddressHex payment credential does not match stateGuard (${stateGuardHashLower})`,
+          );
+        } else {
+          validatedVaultAddresses.set(v.vaultId, decodedVault.address);
+          queries.push({ ref: v.stateOutRef, address: decodedVault.address });
+        }
+      }
     }
   }
 
@@ -807,25 +847,43 @@ export async function verifyManifestOnChain(
     u.datum !== null &&
     Object.entries(u.value.assets).some(([k, q]) => k.toLowerCase() === beaconKeyLower && q === 1n);
 
-  const hasBeacon = (u: Utxo | undefined, beaconKeyLower: string): boolean =>
+  const matchesExpectedBeaconUtxo = (
+    u: Utxo | undefined,
+    expectedAddr: Address,
+    beaconKeyLower: string,
+  ): boolean =>
+    hasBeaconWithDatum(u, beaconKeyLower) &&
     u !== undefined &&
-    Object.entries(u.value.assets).some(([k, q]) => k.toLowerCase() === beaconKeyLower && q === 1n);
+    addressCacheKey(u.address) === addressCacheKey(expectedAddr);
+
+  const checkSingletonLiveBeacon = (
+    utxos: readonly Utxo[],
+    beaconKeyLower: string,
+    label: string,
+  ): boolean => {
+    const matches = utxos.filter((u) => hasBeaconWithDatum(u, beaconKeyLower));
+    if (matches.length > 1) {
+      issues.push(`Duplicate live ${label} beacon UTxOs found (${matches.length})`);
+      return false;
+    }
+    return matches.length === 1;
+  };
 
   let factoryLive: boolean | null = null;
   if (manifest.factory) {
+    const regAddr: Address = {
+      paymentCredential: { type: "Script", hash: manifest.factory.registryGuardHash },
+      stakeCredential: null,
+    };
     const regUtxo = resolved.get(outRefKey(manifest.factory.registryOutRef));
     const regBeaconKey = assetKey(manifest.factory.factoryPolicy, TOKEN_REGISTRY_HEX).toLowerCase();
-    let liveReg = hasBeacon(regUtxo, regBeaconKey);
+    let liveReg = matchesExpectedBeaconUtxo(regUtxo, regAddr, regBeaconKey);
     if (!liveReg) {
       // After template/admin/deployer updates, the genesis registryOutRef is spent and replaced by
       // a newer UTxO carrying the unique REGISTRY beacon at Script(registryGuardHash).
-      const regAddr: Address = {
-        paymentCredential: { type: "Script", hash: manifest.factory.registryGuardHash },
-        stakeCredential: null,
-      };
       const liveAtReg = await getLiveUtxosAt(regAddr, "factory registry");
       if (liveAtReg !== null) {
-        liveReg = liveAtReg.some((u) => hasBeaconWithDatum(u, regBeaconKey));
+        liveReg = checkSingletonLiveBeacon(liveAtReg, regBeaconKey, "factory registry");
       }
     }
     factoryLive = liveReg;
@@ -836,70 +894,53 @@ export async function verifyManifestOnChain(
     }
   }
 
-  const configGuardHashLower = configGuardHash?.toLowerCase();
-  const stateGuardHashLower = manifest.globalRefScripts.stateGuard?.scriptHash.toLowerCase();
-
   const vaultChecks: VaultOnChainCheck[] = [];
   for (const v of manifest.vaults) {
     let configLive: boolean | null = null;
     let stateLive: boolean | null = null;
     if (v.configOutRef) {
-      const cfgUtxo = resolved.get(outRefKey(v.configOutRef));
       const cfgKey = assetKey(v.vaultId, TOKEN_CONFIG_HEX).toLowerCase();
-      configLive = hasBeacon(cfgUtxo, cfgKey);
-      if (!configLive && configGuardHashLower) {
-        // After governance UpdateConfig transitions, the genesis configOutRef is spent and replaced
-        // by a newer UTxO carrying the unique CONFIG beacon at Script(configGuardHashLower).
+      if (configGuardHashLower) {
         const cfgAddr: Address = {
           paymentCredential: { type: "Script", hash: configGuardHashLower },
           stakeCredential: null,
         };
-        const liveAtCfg = await getLiveUtxosAt(cfgAddr, `vault ${v.vaultId} config`);
-        if (liveAtCfg !== null) {
-          configLive = liveAtCfg.some((u) => hasBeaconWithDatum(u, cfgKey));
+        const cfgUtxo = resolved.get(outRefKey(v.configOutRef));
+        configLive = matchesExpectedBeaconUtxo(cfgUtxo, cfgAddr, cfgKey);
+        if (!configLive) {
+          // After governance UpdateConfig transitions, the genesis configOutRef is spent and replaced
+          // by a newer UTxO carrying the unique CONFIG beacon at Script(configGuardHashLower).
+          const liveAtCfg = await getLiveUtxosAt(cfgAddr, `vault ${v.vaultId} config`);
+          if (liveAtCfg !== null) {
+            configLive = checkSingletonLiveBeacon(liveAtCfg, cfgKey, `vault ${v.vaultId} config`);
+          }
         }
+      } else {
+        configLive = false;
       }
       if (!configLive) {
         issues.push(`Vault ${v.vaultId} config UTxO ${outRefKey(v.configOutRef)} missing or lacks CONFIG beacon`);
       }
     }
     if (v.stateOutRef) {
-      const stUtxo = resolved.get(outRefKey(v.stateOutRef));
-      const stKey = assetKey(v.vaultId, TOKEN_STATE_HEX).toLowerCase();
-      stateLive = hasBeacon(stUtxo, stKey);
-      if (!stateLive) {
-        // After live vault operations (deposits/redeems/settlements), the genesis stateOutRef is
-        // legitimately spent and replaced by a newer UTxO carrying the unique STATE beacon at vaultAddressHex.
-        let decodedVault: ReturnType<typeof decodeCardanoAddressHex> | null = null;
-        try {
-          decodedVault = decodeCardanoAddressHex(v.vaultAddressHex);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          issues.push(`Vault ${v.vaultId} has invalid vaultAddressHex: ${msg}`);
-        }
-        if (decodedVault !== null) {
-          if (decodedVault.networkId !== manifest.networkId) {
-            issues.push(
-              `Vault ${v.vaultId} vaultAddressHex networkId (${decodedVault.networkId}) does not match manifest networkId (${manifest.networkId})`,
-            );
-          } else if (
-            stateGuardHashLower !== undefined &&
-            (decodedVault.address.paymentCredential.type !== "Script" ||
-              decodedVault.address.paymentCredential.hash.toLowerCase() !== stateGuardHashLower)
-          ) {
-            issues.push(
-              `Vault ${v.vaultId} vaultAddressHex payment credential does not match stateGuard (${stateGuardHashLower})`,
-            );
-          } else {
-            const liveAtVault = await getLiveUtxosAt(decodedVault.address, `vault ${v.vaultId} state`);
-            if (liveAtVault !== null) {
-              stateLive = liveAtVault.some((u) => hasBeaconWithDatum(u, stKey));
-            }
+      const validatedVaultAddr = validatedVaultAddresses.get(v.vaultId);
+      if (!validatedVaultAddr) {
+        stateLive = false;
+      } else {
+        const stUtxo = resolved.get(outRefKey(v.stateOutRef));
+        const stKey = assetKey(v.vaultId, TOKEN_STATE_HEX).toLowerCase();
+        stateLive = matchesExpectedBeaconUtxo(stUtxo, validatedVaultAddr, stKey);
+        if (!stateLive) {
+          // After live vault operations (deposits/redeems/settlements), the genesis stateOutRef is
+          // legitimately spent and replaced by a newer UTxO carrying the unique STATE beacon at vaultAddressHex.
+          const liveAtVault = await getLiveUtxosAt(validatedVaultAddr, `vault ${v.vaultId} state`);
+          if (liveAtVault !== null) {
+            stateLive = checkSingletonLiveBeacon(liveAtVault, stKey, `vault ${v.vaultId} state`);
           }
         }
-      }
-      if (!stateLive) {
-        issues.push(`Vault ${v.vaultId} state UTxO ${outRefKey(v.stateOutRef)} missing or lacks STATE beacon`);
+        if (!stateLive) {
+          issues.push(`Vault ${v.vaultId} state UTxO ${outRefKey(v.stateOutRef)} missing or lacks STATE beacon`);
+        }
       }
     }
     vaultChecks.push({ vaultId: v.vaultId, configLive, stateLive });

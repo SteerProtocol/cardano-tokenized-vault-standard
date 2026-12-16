@@ -4706,5 +4706,35 @@ describe("@cvs/keeper", () => {
       { basisSlot: currentSlot - 90 },
     );
     assert.equal(wExpired, null, "already-expired valuation window must return null");
+
+    // 5. Short windowMs <= 30s with managementBps > 0 still preserves backward anchoring AND future TTL headroom
+    const cfgShortFee: ConfigDatum = {
+      ...cfgFee,
+      terms: { ...cfgFee.terms, maxTxValidityMs: 20_000n },
+    };
+    const wShort = computeSnappedValidityWindow(
+      cfgShortFee,
+      stFee,
+      { vaultId: H_VID_2, config: cfgShortFee },
+      currentSlotMs,
+      previewCfg,
+      undefined,
+      { basisSlot: currentSlot - 30 },
+    );
+    assert.ok(wShort !== null);
+    assert.equal(wShort.validFromMs, currentSlotMs - 10_000n, "20s window splits 10s backward + 10s forward");
+    assert.equal(wShort.validToMs, currentSlotMs + 10_000n);
+
+    // 6. Future minLowerFloor (> currentSlotMs) returns null instead of silently returning validFrom < minLowerFloor
+    const wFutureFloor = computeSnappedValidityWindow(
+      cfgBase,
+      stBase,
+      { vaultId: H_VID_2, config: cfgBase },
+      currentSlotMs,
+      previewCfg,
+      undefined,
+      { basisSlot: currentSlot - 10, minLowerFloor: currentSlotMs + 5_000n },
+    );
+    assert.equal(wFutureFloor, null, "minLowerFloor > currentSlotMs must fail closed");
   });
 });

@@ -1939,5 +1939,72 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.equal(rpcReport.ok, false);
     assert.ok(rpcReport.issues.some((i) => i.includes("Kupo 503 Service Unavailable")));
     assert.ok(vaultRes.vaultId.length === 56);
+
+    // 4. Round-2 [HIGH-1]: Malformed vaultAddressHex returns ok=false cleanly (never uncaught throw!)
+    const malformedAddrManifest: DeploymentManifestV1 = {
+      ...manifest,
+      vaults: [{ ...vaultRec, vaultAddressHex: "deadbeef" }],
+    };
+    const malformedReport = await verifyManifestOnChain(malformedAddrManifest, liveAdapter);
+    assert.equal(malformedReport.ok, false);
+    assert.ok(malformedReport.issues.some((i) => i.includes("invalid vaultAddressHex")));
+
+    // 5. Round-2 [HIGH-1]: Direct getUtxosByOutRef hit STILL rejects tampered vaultAddressHex (no validation bypass!)
+    const directHitAdapter = Object.assign(
+      {
+        name: "direct-outref-spy",
+        getProtocolParameters: () => liveAdapter.getProtocolParameters(),
+        buildAndEvaluate: (p: TxPlan) => liveAdapter.buildAndEvaluate(p),
+        signTx: (e: EvaluatedTx) => liveAdapter.signTx(e),
+        submitTx: (s: SignedTx) => liveAdapter.submitTx(s),
+        getUtxosAt: (addr: Address) => liveAdapter.getUtxosAt(addr),
+      },
+      {
+        getUtxosByOutRef: async () => [
+          ...liveUtxos.slice(0, 14),
+          { ...regOut, ref: regRef },
+          { ...cfgOut, ref: cfgRef },
+          { ...stOut, ref: stRef },
+        ],
+      },
+    );
+    const directTamperedReport = await verifyManifestOnChain(badAddrManifest, directHitAdapter);
+    assert.equal(directTamperedReport.ok, false);
+    assert.ok(directTamperedReport.issues.some((i) => i.includes("does not match stateGuard")));
+
+    // 6. Round-2 [MEDIUM-1]: getUtxosByOutRef RPC throw + getLiveUtxosAt catch path both surface cleanly in issues
+    const outRefFailAdapter = Object.assign(
+      {
+        name: "outref-fail-spy",
+        getProtocolParameters: () => liveAdapter.getProtocolParameters(),
+        buildAndEvaluate: (p: TxPlan) => liveAdapter.buildAndEvaluate(p),
+        signTx: (e: EvaluatedTx) => liveAdapter.signTx(e),
+        submitTx: (s: SignedTx) => liveAdapter.submitTx(s),
+        getUtxosAt: async () => {
+          throw new Error("Kupo fallback 502");
+        },
+      },
+      {
+        getUtxosByOutRef: async () => {
+          throw new Error("Ogmios 503");
+        },
+      },
+    );
+    const outRefFailReport = await verifyManifestOnChain(manifest, outRefFailAdapter);
+    assert.equal(outRefFailReport.ok, false);
+    assert.ok(outRefFailReport.issues.some((i) => i.includes("Ogmios 503")));
+    assert.ok(outRefFailReport.issues.some((i) => i.includes("Kupo fallback 502")));
+
+    // 7. Round-2 [MEDIUM-1]: Duplicate live STATE beacons are rejected instead of silently passing .some()
+    const dupAdapter = new InMemoryMockTxAdapter({
+      utxos: [
+        ...liveUtxos,
+        { ...stOut, ref: { transactionId: "a4".repeat(32), outputIndex: 0 } },
+      ],
+      networkId: 0,
+    });
+    const dupReport = await verifyManifestOnChain(manifest, dupAdapter);
+    assert.equal(dupReport.ok, false);
+    assert.ok(dupReport.issues.some((i) => i.includes("Duplicate live")));
   });
 });

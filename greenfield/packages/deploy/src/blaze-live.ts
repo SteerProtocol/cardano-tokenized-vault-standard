@@ -817,7 +817,15 @@ export async function createLiveBlazeTxAdapter(
         const cb = b.output().amount().coin();
         return cb < ca ? -1 : cb > ca ? 1 : 0;
       });
-      return fallback.slice(0, 1);
+      const picked: typeof fallback = [];
+      let acc = 0n;
+      for (const u of fallback) {
+        if (picked.length >= 3) break;
+        picked.push(u);
+        acc += u.output().amount().coin();
+        if (acc >= 5_000_000n) break;
+      }
+      return acc >= 5_000_000n ? picked : [];
     };
 
     const blaze = await Blaze.from(provider, wallet);

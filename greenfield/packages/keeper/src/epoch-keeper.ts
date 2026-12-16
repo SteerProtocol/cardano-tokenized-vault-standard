@@ -306,14 +306,26 @@ export class EpochKeeperWorker {
       ...(globalRefs !== undefined ? { globalRefs } : {}),
       ...(snappedBase !== null ? { txLower: snappedBase.validFromMs, txUpper: snappedBase.validToMs } : {}),
     };
-    const mkAbort = (auth?: RoleAuthWitness): PlanOutcome => ({
-      ok: true,
-      planned: {
-        action: "AbortEpoch", expectedAction: { action: "AbortEpoch" }, epochId: ep.epochId,
-        plan: buildAbortEpochTx({ ...common, ...(auth !== undefined ? { auth } : {}) }),
-        ...(auth !== undefined ? { effectiveAuth: auth } : {}), usesValuation: false, snapped: snappedBase,
-      },
-    });
+    const mkAbort = (
+      auth?: RoleAuthWitness,
+      snappedOverride?: ReturnType<typeof snapValidityRangeToSlots> | null,
+    ): PlanOutcome => {
+      const effectiveSnapped = snappedOverride !== undefined ? snappedOverride : snappedBase;
+      return {
+        ok: true,
+        planned: {
+          action: "AbortEpoch", expectedAction: { action: "AbortEpoch" }, epochId: ep.epochId,
+          plan: buildAbortEpochTx({
+            ...common,
+            ...(effectiveSnapped !== null
+              ? { txLower: effectiveSnapped.validFromMs, txUpper: effectiveSnapped.validToMs }
+              : {}),
+            ...(auth !== undefined ? { auth } : {}),
+          }),
+          ...(auth !== undefined ? { effectiveAuth: auth } : {}), usesValuation: false, snapped: effectiveSnapped,
+        },
+      };
+    };
     const mkBeginRealizing = (auth: RoleAuthWitness): PlanOutcome => ({
       ok: true,
       planned: {
@@ -326,7 +338,19 @@ export class EpochKeeperWorker {
     const isEmergencyHealth = state.health.kind === "Insolvent" || (state.health.kind === "Closing" && state.health.insolvent);
     const isPostTtl = ep.sealedAt !== null && currentSlotMs >= ep.sealedAt + terms.maxRequestTtlMs;
     if (isEmergencyHealth || isPostTtl) {
-      if (isPostTtl && !snappedBase) return { ok: false, reason: "empty_snapped_validity_window" };
+      if (isPostTtl && !isEmergencyHealth && ep.sealedAt !== null) {
+        const abortSnapped = computeSnappedValidityWindow(
+          config,
+          state,
+          vault,
+          currentSlotMs,
+          this.wallet.slotConfig,
+          undefined,
+          { basisSlot: readRes.basis.slot, minLowerFloor: ep.sealedAt + terms.maxRequestTtlMs },
+        );
+        if (!abortSnapped) return { ok: false, reason: "empty_snapped_validity_window" };
+        return mkAbort(undefined, abortSnapped);
+      }
       return mkAbort();
     }
 

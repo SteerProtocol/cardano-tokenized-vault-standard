@@ -1827,4 +1827,50 @@ describe("@cvs/keeper K4: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(rL4.kind, "skipped");
     assert.equal(rL4.reason, "accounting_profile_state_mismatch");
   });
+
+  it("Round-2 [HIGH-2]: permissionless post-TTL AbortEpoch pins minLowerFloor under ledger-tip lag instead of throwing", async () => {
+    const keeperKp = await createMockEd25519Keypair();
+    const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
+    const wallet: KeeperWalletConfig = {
+      signerAddress: keeperAddr,
+      settlerRewardAddress: keeperAddr,
+      userCredentials: [keeperAddr.paymentCredential],
+      auth: { kind: "Key", vkh: keeperKp.vkh },
+      networkId: 0,
+      slotConfig: SLOT_CFG,
+    };
+    const cfg = makeTier2Config({ managed: false, managerVkh: keeperKp.vkh, settlerVkh: keeperKp.vkh });
+    // Tip slot lags wall clock by 20s, straddling sealedAt + maxRequestTtlMs (expired at wall clock, not yet at lagged tip!)
+    const sealedAt = NOW_MS - cfg.terms.maxRequestTtlMs - 5_000n;
+    const laggedBasisSlot = Number((NOW_MS - SLOT_CFG.zeroTimeMs) / SLOT_CFG.slotLengthMs) - 20;
+    const postTtlState = makeTier2State(cfg, {
+      epoch: {
+        ...initialEpochState(),
+        epochId: 2n,
+        phase: "EpochSealed",
+        sealedAt,
+        sealedSequence: 10n,
+        totalSealedDeposits: 10_000_000n,
+        totalSealedRedemptions: 0n,
+      },
+    });
+    const baseRes = makeReadResponse(cfg, postTtlState);
+    const laggedReadRes = {
+      ...baseRes,
+      basis: { ...baseRes.basis, slot: laggedBasisSlot },
+    };
+    const client = new CvsClient({
+      baseUrl: "http://indexer.local",
+      fetchFn: async () => new Response(JSON.stringify(laggedReadRes), { status: 200 }),
+    });
+    const adapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
+    const r = await new EpochKeeperWorker({ client, adapter, wallet }).runVault({
+      vaultId: H_VID,
+      config: cfg,
+      nowMs: () => NOW_MS,
+      epochKeeper: { enabled: true },
+    });
+    assert.equal(r.kind, "submitted", `expected AbortEpoch submission under tip lag, got ${r.kind}`);
+    assert.equal(r.action, "AbortEpoch");
+  });
 });

@@ -2792,7 +2792,35 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
       lockAssetsCount: 0,
       payAssetsCount: 0,
     };
-    let collateralMode: "filter" | "throw" = "filter";
+    let collateralMode: "filter" | "throw" | "small-skip" | "small-acc" | "dup" = "filter";
+    const colTwoAda: Utxo = {
+      ref: { transactionId: "25".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(2_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const colThreeAdaA: Utxo = {
+      ref: { transactionId: "26".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(3_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const colThreeAdaB: Utxo = {
+      ref: { transactionId: "27".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(3_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const colRefScript: Utxo = {
+      ref: { transactionId: "28".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(15_000_000n),
+      datum: null,
+      referenceScriptHash: "ee".repeat(28),
+    };
 
     const mockCore: BlazeCoreBridge = {
       addressFromHex: (h) => h,
@@ -2855,7 +2883,10 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
         getCollateral: async () => {
           calls.getCollateral += 1;
           if (collateralMode === "throw") throw new Error("CIP-30 user declined collateral");
-          return [colTokenUtxo, colSmallAda, colTwentyAda, colTenAda];
+          if (collateralMode === "small-skip") return [colTwoAda, colRefScript, colTokenUtxo];
+          if (collateralMode === "small-acc") return [colTwoAda, colThreeAdaA, colThreeAdaB, colRefScript];
+          if (collateralMode === "dup") return [colTenAda, { ...colTenAda }, colTwentyAda];
+          return [colTokenUtxo, colRefScript, colSmallAda, colTwentyAda, colTenAda];
         },
       },
       newTransaction: () => {
@@ -2960,8 +2991,8 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     );
     assert.deepEqual(
       (calls.providedCollateral as Utxo[]).map((u) => u.value.lovelace),
-      [10_000_000n, 20_000_000n],
-      "token UTxO excluded and >= 10 ADA pure-ADA UTxOs sorted smallest-first",
+      [10_000_000n],
+      "token/refScript UTxOs excluded and a SINGLE smallest >= 10 ADA UTxO is passed to provideCollateral",
     );
     assert.deepEqual(
       ev.sortedInputs.map((u) => u.ref.transactionId),
@@ -2969,7 +3000,121 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
       "EvaluatedTx.sortedInputs must be canonically sorted to align with indexedSpendRedeemers",
     );
 
+    // 2b. < 10 ADA fallback: single 2 ADA UTxO (< 5 ADA floor) skips provideCollateral so Blaze uses coin selection;
+    //     [3 ADA, 3 ADA] accumulates largest-first to >= 5 ADA; duplicate OutRefs are deduplicated.
+    calls.providedCollateral = [];
+    collateralMode = "small-skip";
+    await adapter.buildAndEvaluate({
+      intent: "plutus-small-skip",
+      inputs: [scriptUtxo, userUtxo],
+      referenceInputs: [],
+      collateralInputs: [],
+      outputs: [{ address: VK_USER_ADDR, value: mkValue(5_000_000n), datum: pdConstr(0, []), referenceScriptHash: null }],
+      mints: [],
+      withdrawals: [],
+      spendRedeemers: [{ inputRef: scriptUtxo.ref, redeemer: pdConstr(0, []) }],
+      requiredSigners: [],
+      certificates: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      feeLovelace: 0n,
+      collateralReturn: null,
+      totalCollateral: null,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    });
+    assert.equal(
+      calls.providedCollateral.length,
+      0,
+      "single 2 ADA UTxO (< 5 ADA total) must skip provideCollateral to avoid Blaze checkOutputMinAda crash",
+    );
+
+    calls.providedCollateral = [];
+    collateralMode = "small-acc";
+    await adapter.buildAndEvaluate({
+      intent: "plutus-small-acc",
+      inputs: [scriptUtxo, userUtxo],
+      referenceInputs: [],
+      collateralInputs: [],
+      outputs: [{ address: VK_USER_ADDR, value: mkValue(5_000_000n), datum: pdConstr(0, []), referenceScriptHash: null }],
+      mints: [],
+      withdrawals: [],
+      spendRedeemers: [{ inputRef: scriptUtxo.ref, redeemer: pdConstr(0, []) }],
+      requiredSigners: [],
+      certificates: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      feeLovelace: 0n,
+      collateralReturn: null,
+      totalCollateral: null,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    });
+    assert.deepEqual(
+      (calls.providedCollateral as Utxo[]).map((u) => u.value.lovelace),
+      [3_000_000n, 3_000_000n],
+      "largest-first < 10 ADA accumulation stops as soon as total >= 5 ADA",
+    );
+
+    calls.providedCollateral = [];
+    collateralMode = "dup";
+    await adapter.buildAndEvaluate({
+      intent: "plutus-dup-dedup",
+      inputs: [scriptUtxo, userUtxo],
+      referenceInputs: [],
+      collateralInputs: [],
+      outputs: [{ address: VK_USER_ADDR, value: mkValue(5_000_000n), datum: pdConstr(0, []), referenceScriptHash: null }],
+      mints: [],
+      withdrawals: [],
+      spendRedeemers: [{ inputRef: scriptUtxo.ref, redeemer: pdConstr(0, []) }],
+      requiredSigners: [],
+      certificates: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      feeLovelace: 0n,
+      collateralReturn: null,
+      totalCollateral: null,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    });
+    assert.deepEqual(
+      (calls.providedCollateral as Utxo[]).map((u) => u.ref.transactionId),
+      [colTenAda.ref.transactionId],
+      "duplicate OutRefs returned by getCollateral() must be deduplicated",
+    );
+
+    // 2c. Native-script mint (redeemer: null) must NOT trigger wallet.getCollateral()
+    const gcBeforeNative = calls.getCollateral;
+    currentHasScripts = false;
+    await adapter.buildAndEvaluate({
+      intent: "native-mint-no-collateral",
+      inputs: [scriptUtxo, userUtxo],
+      referenceInputs: [],
+      collateralInputs: [],
+      outputs: [{ address: VK_USER_ADDR, value: mkValue(5_000_000n), datum: pdConstr(0, []), referenceScriptHash: null }],
+      mints: [{ policy: "cc".repeat(28), tokens: { aa: 1n }, redeemer: null }],
+      withdrawals: [],
+      spendRedeemers: [],
+      requiredSigners: [],
+      certificates: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      feeLovelace: 0n,
+      collateralReturn: null,
+      totalCollateral: null,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    });
+    assert.equal(calls.getCollateral, gcBeforeNative, "native-script mint (redeemer === null) must not request collateral");
+
     // 3. Throwing CIP-30 getCollateral() falls back cleanly without crashing buildAndEvaluate
+    currentHasScripts = true;
+    calls.providedCollateral = [];
+    const resolveBeforeThrow = calls.resolveUnspentOutputs;
     collateralMode = "throw";
     const evFallback = await adapter.buildAndEvaluate({
       intent: "plutus-throw-collateral",
@@ -2994,9 +3139,11 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
       donationLovelace: 0n,
     });
     assert.equal(evFallback.sortedInputs.length, 2);
+    assert.equal(calls.providedCollateral.length, 0, "provideCollateral must be skipped when getCollateral throws");
+    assert.equal(evFallback.resolvedCollateralInputs.length, 1);
     assert.equal(
       calls.resolveUnspentOutputs,
-      1,
+      resolveBeforeThrow + 1,
       "when wallet.getCollateral() throws, Blaze falls back cleanly and post-complete resolves wallet-picked collateral",
     );
 

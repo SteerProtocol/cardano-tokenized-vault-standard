@@ -1282,4 +1282,88 @@ describe("O3 Remediation Regression Tests ([HIGH-1..5], [MEDIUM-1..4], [LOW-1..2
       /OGMIOS_INITIAL_POINT/,
     );
   });
+
+  it("runIndexerDaemon forwards OGMIOS_INITIAL_POINT (stripping undefined supervisorOptions) and warns on origin fallback", async () => {
+    const ogmiosServer = new OgmiosWsTestServer({ initialSlot: 200, slotStep: 20 });
+    const wsUrl = await ogmiosServer.start();
+    const b200 = ogmiosServer.pushBlock([], { slot: 200 });
+    const b220 = ogmiosServer.pushBlock([], { slot: 220 });
+
+    // 1. Matching OGMIOS_INITIAL_POINT intersects at b200 without origin-fallback warning and syncs b220
+    const matchedLogs: string[] = [];
+    const matchedSink = new Writable({
+      write(chunk, _enc, cb) {
+        matchedLogs.push(chunk.toString("utf8"));
+        cb();
+      },
+    });
+    const parsedMatch = parseIndexerCliConfig({
+      env: {
+        DATABASE_URL: ":memory:",
+        HOST: "127.0.0.1",
+        PORT: "0",
+        OGMIOS_URL: wsUrl,
+        OGMIOS_INITIAL_POINT: `${b200.slot}:${b200.id}`,
+        CVS_NETWORK: "preview",
+        LOG_LEVEL: "warn",
+      },
+    });
+    assert.equal(parsedMatch.help, false);
+    if (parsedMatch.help) return;
+
+    const daemonMatch = await runIndexerDaemon({
+      config: parsedMatch.config,
+      logger: createIndexerLogger({ level: "warn", destination: matchedSink }),
+      supervisorOptions: { initialBackoffMs: 40, maxBackoffMs: 200, initialPoints: undefined },
+    });
+    try {
+      await daemonMatch.supervisor?.waitUntilConnected(5_000);
+      await waitForCondition(async () => (await daemonMatch.store.getLatestCursor())?.slot === b220.slot);
+      assert.ok(
+        !matchedLogs.some((l) => l.includes("OGMIOS_INITIAL_POINT was not found on chain")),
+        `Did not expect fallback warning for matching checkpoint, got: ${matchedLogs.join("\n")}`,
+      );
+    } finally {
+      await daemonMatch.shutdown();
+    }
+
+    // 2. Non-matching OGMIOS_INITIAL_POINT falls back to origin and logs a warning
+    const fallbackLogs: string[] = [];
+    const fallbackSink = new Writable({
+      write(chunk, _enc, cb) {
+        fallbackLogs.push(chunk.toString("utf8"));
+        cb();
+      },
+    });
+    const parsedMiss = parseIndexerCliConfig({
+      env: {
+        DATABASE_URL: ":memory:",
+        HOST: "127.0.0.1",
+        PORT: "0",
+        OGMIOS_URL: wsUrl,
+        OGMIOS_INITIAL_POINT: `999999:${"cc".repeat(32)}`,
+        CVS_NETWORK: "preview",
+        LOG_LEVEL: "warn",
+      },
+    });
+    assert.equal(parsedMiss.help, false);
+    if (parsedMiss.help) return;
+
+    const daemonMiss = await runIndexerDaemon({
+      config: parsedMiss.config,
+      logger: createIndexerLogger({ level: "warn", destination: fallbackSink }),
+      supervisorOptions: { initialBackoffMs: 40, maxBackoffMs: 200, initialPoints: undefined },
+    });
+    try {
+      await daemonMiss.supervisor?.waitUntilConnected(5_000);
+      await waitForCondition(async () => (await daemonMiss.store.getLatestCursor())?.slot === b220.slot);
+      assert.ok(
+        fallbackLogs.some((l) => l.includes("OGMIOS_INITIAL_POINT was not found on chain")),
+        `Expected fallback warning log, got: ${fallbackLogs.join("\n")}`,
+      );
+    } finally {
+      await daemonMiss.shutdown();
+      await ogmiosServer.close();
+    }
+  });
 });
