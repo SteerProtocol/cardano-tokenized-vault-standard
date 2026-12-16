@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="700" viewBox="0 0 1440 700">
+<defs>
+<marker id="arr-164878" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#164878"/></marker>
+<marker id="arr-364C61" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#364C61"/></marker>
+<marker id="arr-54358A" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#54358A"/></marker>
+<marker id="arr-875D11" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#875D11"/></marker>
+<linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#E9F6F2"/><stop offset="100%" stop-color="#FAFEFD"/></linearGradient>
+<linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F2EDFA"/><stop offset="100%" stop-color="#FDFBFF"/></linearGradient>
+<linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FCF5E6"/><stop offset="100%" stop-color="#FFFDF8"/></linearGradient>
+<linearGradient id="g4" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F2F5F8"/><stop offset="100%" stop-color="#FFFFFF"/></linearGradient>
+<linearGradient id="g5" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FCF5E6"/><stop offset="100%" stop-color="#FFFDF8"/></linearGradient>
+<linearGradient id="g6" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#EDF4FC"/><stop offset="100%" stop-color="#FAFDFE"/></linearGradient>
+<linearGradient id="g7" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#E9F6F2"/><stop offset="100%" stop-color="#FAFEFD"/></linearGradient>
+</defs>
+<rect x="0.0" y="0.0" width="1440.0" height="700.0" rx="8.0" fill="#FFFFFF"/>
+<rect x="10.0" y="10.0" width="1420.0" height="680.0" rx="12.0" fill="#FFFFFF" stroke="#DCE5EE" stroke-width="1.20"/>
+<text x="44.0" y="46.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#4B6175" text-anchor="start" letter-spacing="1.60">FIGURE 1 · SYSTEM ARCHITECTURE</text>
+<text x="44.0" y="84.0" font-family="Charter, Georgia, serif" font-size="30.0" font-weight="700" fill="#0F2233" text-anchor="start">How CVS Breaks the 16 KB Limit: Thin Guards and Shared Logic</text>
+<text x="44.0" y="110.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="400" fill="#4B6175" text-anchor="start">Vault UTxOs carry lightweight locks that delegate heavy accounting to shared global rulebooks published once on Cardano</text>
+<line x1="44.0" y1="126.0" x2="1396.0" y2="126.0" stroke="#CBD7E2" stroke-width="1.20" stroke-linecap="round"/>
+<rect x="40.0" y="154.0" width="1360.0" height="290.0" rx="10.0" fill="#F9FBFD" stroke="#D2DEE9" stroke-width="1.10"/>
+<rect x="54.0" y="142.0" width="527.9" height="24.0" rx="12.0" fill="#E3EAF1" stroke="#91A4B7" stroke-width="1.00"/>
+<text x="317.9" y="158.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#364C61" text-anchor="middle" letter-spacing="0.50">SHARED MODULAR ARCHITECTURE (ALL 18 CORE SCRIPTS BELOW 15.5 KB)</text>
+<rect x="66.0" y="192.0" width="330.0" height="224.0" rx="10.0" fill="url(#g1)" stroke="#60A391" stroke-width="1.60"/>
+<rect x="66.0" y="192.0" width="5.5" height="224.0" rx="2.5" fill="#146654"/>
+<text x="84.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="700" fill="#146654" text-anchor="start">1. Thin UTxO Guards (6)</text>
+<rect x="322.0" y="203.0" width="62.0" height="22.0" rx="11.0" fill="#D2EFE7" stroke="#60A391" stroke-width="0.90"/>
+<text x="353.0" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle">Locks</text>
+<text x="84.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#2B4256" text-anchor="start">Hold vault funds, metadata, requests,</text>
+<text x="84.0" y="269.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#2B4256" text-anchor="start">and payout claims directly on-chain.</text>
+<text x="84.0" y="290.9" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#2B4256" text-anchor="start">Check only authentic vault beacons</text>
+<text x="84.0" y="312.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#2B4256" text-anchor="start">and delegate to approved logic.</text>
+<text x="84.0" y="333.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#146654" text-anchor="start">Tiny size: 2.1 KB to 13.7 KB</text>
+<rect x="480.0" y="192.0" width="470.0" height="224.0" rx="10.0" fill="url(#g2)" stroke="#937BBE" stroke-width="1.60"/>
+<rect x="480.0" y="192.0" width="5.5" height="224.0" rx="2.5" fill="#54358A"/>
+<text x="498.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="700" fill="#54358A" text-anchor="start">2. Shared Global Logic Modules (8)</text>
+<rect x="853.0" y="203.0" width="85.0" height="22.0" rx="11.0" fill="#E5DBF6" stroke="#937BBE" stroke-width="0.90"/>
+<text x="895.5" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle">Rulebooks</text>
+<text x="498.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Published once as reference scripts; reused by every vault.</text>
+<text x="498.0" y="269.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· CVS-1: Instant sync swaps</text>
+<text x="498.0" y="290.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· CVS-2: Tier-1 batches &amp; Tier-2 pro-rata epochs</text>
+<text x="498.0" y="311.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· CVS-3: Managed strategies &amp; Vault-of-Vaults pricer</text>
+<text x="498.0" y="332.1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· Governance: Admin controls, timelock upgrades &amp; closure</text>
+<text x="498.0" y="353.1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="700" fill="#54358A" text-anchor="start">Protected from tampering: delegation &amp; deregistration disabled</text>
+<rect x="1034.0" y="192.0" width="340.0" height="224.0" rx="10.0" fill="url(#g3)" stroke="#C8A052" stroke-width="1.60"/>
+<rect x="1034.0" y="192.0" width="5.5" height="224.0" rx="2.5" fill="#875D11"/>
+<text x="1052.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="700" fill="#875D11" text-anchor="start">3. Per-Vault Templates (4)</text>
+<rect x="1288.6" y="203.0" width="73.4" height="22.0" rx="11.0" fill="#F7E6BF" stroke="#C8A052" stroke-width="0.90"/>
+<text x="1325.3" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#875D11" text-anchor="middle">Identity</text>
+<text x="1052.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Tiny parameterized scripts tailored</text>
+<text x="1052.0" y="269.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">to each vault or curator:</text>
+<text x="1052.0" y="290.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· Unique Vault ID mint (2.5 KB)</text>
+<text x="1052.0" y="311.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· CIP-113 share issuance (1.1 KB)</text>
+<text x="1052.0" y="332.1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· Pull-oracle committee (2.7 KB)</text>
+<text x="1052.0" y="353.1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· Optional curated factory (4.4 KB)</text>
+<line x1="396.0" y1="304.0" x2="480.0" y2="304.0" stroke="#54358A" stroke-width="2.60" stroke-linecap="round" marker-end="url(#arr-54358A)"/>
+<rect x="393.5" y="264.0" width="89.0" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#937BBE" stroke-width="1.10"/>
+<text x="438.0" y="280.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle">Delegates</text>
+<line x1="950.0" y1="304.0" x2="1034.0" y2="304.0" stroke="#875D11" stroke-width="2.40" stroke-linecap="round" stroke-dasharray="5.0,4.0" marker-end="url(#arr-875D11)"/>
+<rect x="934.7" y="264.0" width="114.7" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#C8A052" stroke-width="1.10"/>
+<text x="992.0" y="280.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#875D11" text-anchor="middle">Mints / Prices</text>
+<rect x="40.0" y="478.0" width="1360.0" height="192.0" rx="10.0" fill="#FAFDFE" stroke="#D2DEE9" stroke-width="1.10"/>
+<rect x="54.0" y="466.0" width="619.2" height="24.0" rx="12.0" fill="#DCEAF8" stroke="#6B93BA" stroke-width="1.00"/>
+<text x="363.6" y="482.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#164878" text-anchor="middle" letter-spacing="0.50">HOW A NEW VAULT LAUNCHES IN ONE ATOMIC TRANSACTION (ZERO CIRCULAR HASHES)</text>
+<rect x="66.0" y="514.0" width="240.0" height="132.0" rx="10.0" fill="url(#g4)" stroke="#91A4B7" stroke-width="1.60"/>
+<rect x="66.0" y="514.0" width="5.5" height="132.0" rx="2.5" fill="#364C61"/>
+<text x="84.0" y="544.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#364C61" text-anchor="start">1. One-Shot Seed</text>
+<text x="84.0" y="570.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Spend one normal UTxO</text>
+<text x="84.0" y="591.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">to guarantee a globally</text>
+<text x="84.0" y="612.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">unique 28-byte Vault ID.</text>
+<rect x="354.0" y="514.0" width="270.0" height="132.0" rx="10.0" fill="url(#g5)" stroke="#C8A052" stroke-width="1.60"/>
+<rect x="354.0" y="514.0" width="5.5" height="132.0" rx="2.5" fill="#875D11"/>
+<text x="372.0" y="544.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#875D11" text-anchor="start">2. Mint Beacons</text>
+<text x="372.0" y="570.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Mint 1 Config Beacon,</text>
+<text x="372.0" y="591.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">1 State Beacon, and</text>
+<text x="372.0" y="612.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">1 CIP-68 Metadata NFT.</text>
+<rect x="672.0" y="514.0" width="290.0" height="132.0" rx="10.0" fill="url(#g6)" stroke="#6B93BA" stroke-width="1.60"/>
+<rect x="672.0" y="514.0" width="5.5" height="132.0" rx="2.5" fill="#164878"/>
+<text x="690.0" y="544.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#164878" text-anchor="start">3. Verify Rules</text>
+<text x="690.0" y="570.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Configuration guard checks</text>
+<text x="690.0" y="591.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">fee caps, virtual offsets,</text>
+<text x="690.0" y="612.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">and locked token decimals.</text>
+<rect x="1010.0" y="514.0" width="364.0" height="132.0" rx="10.0" fill="url(#g7)" stroke="#60A391" stroke-width="1.60"/>
+<rect x="1010.0" y="514.0" width="5.5" height="132.0" rx="2.5" fill="#146654"/>
+<text x="1028.0" y="544.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#146654" text-anchor="start">4. Live Vault Ready</text>
+<rect x="1287.3" y="525.0" width="74.7" height="22.0" rx="11.0" fill="#D2EFE7" stroke="#60A391" stroke-width="0.90"/>
+<text x="1324.7" y="540.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle">Verified</text>
+<text x="1028.0" y="570.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Zero shares minted initially (S = 0).</text>
+<text x="1028.0" y="591.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Optional Factory stamps an authentic</text>
+<text x="1028.0" y="612.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">curator badge with zero contention.</text>
+<line x1="306.0" y1="580.0" x2="354.0" y2="580.0" stroke="#364C61" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-364C61)"/>
+<line x1="624.0" y1="580.0" x2="672.0" y2="580.0" stroke="#875D11" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-875D11)"/>
+<line x1="962.0" y1="580.0" x2="1010.0" y2="580.0" stroke="#164878" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-164878)"/>
+</svg>

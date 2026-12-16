@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="700" viewBox="0 0 1440 700">
+<defs>
+<marker id="arr-146654" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#146654"/></marker>
+<marker id="arr-164878" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#164878"/></marker>
+<marker id="arr-54358A" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#54358A"/></marker>
+<marker id="arr-8D2B38" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#8D2B38"/></marker>
+<linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F2F5F8"/><stop offset="100%" stop-color="#FFFFFF"/></linearGradient>
+<linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F2EDFA"/><stop offset="100%" stop-color="#FDFBFF"/></linearGradient>
+<linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#E9F6F2"/><stop offset="100%" stop-color="#FAFEFD"/></linearGradient>
+<linearGradient id="g4" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#EDF4FC"/><stop offset="100%" stop-color="#FAFDFE"/></linearGradient>
+<linearGradient id="g5" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#E9F6F2"/><stop offset="100%" stop-color="#FAFEFD"/></linearGradient>
+<linearGradient id="g6" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FBEFEF"/><stop offset="100%" stop-color="#FFFBFB"/></linearGradient>
+<linearGradient id="g7" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FBEFEF"/><stop offset="100%" stop-color="#FFFBFB"/></linearGradient>
+<linearGradient id="g8" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F2F5F8"/><stop offset="100%" stop-color="#FFFFFF"/></linearGradient>
+</defs>
+<rect x="0.0" y="0.0" width="1440.0" height="700.0" rx="8.0" fill="#FFFFFF"/>
+<rect x="10.0" y="10.0" width="1420.0" height="680.0" rx="12.0" fill="#FFFFFF" stroke="#DCE5EE" stroke-width="1.20"/>
+<text x="44.0" y="46.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#4B6175" text-anchor="start" letter-spacing="1.60">FIGURE 3 · CVS-2 ASYNCHRONOUS QUEUES</text>
+<text x="44.0" y="84.0" font-family="Charter, Georgia, serif" font-size="30.0" font-weight="700" fill="#0F2233" text-anchor="start">Request, Single-Price Batch Settlement, Delivery, and Recovery</text>
+<text x="44.0" y="110.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="400" fill="#4B6175" text-anchor="start">Users submit in parallel with zero contention, clear at one fair price, and always retain an unconditional refund escape</text>
+<line x1="44.0" y1="126.0" x2="1396.0" y2="126.0" stroke="#CBD7E2" stroke-width="1.20" stroke-linecap="round"/>
+<rect x="40.0" y="154.0" width="1360.0" height="326.0" rx="10.0" fill="#FAFDFE" stroke="#D2DEE9" stroke-width="1.10"/>
+<rect x="54.0" y="142.0" width="562.7" height="24.0" rx="12.0" fill="#DCEAF8" stroke="#6B93BA" stroke-width="1.00"/>
+<text x="335.4" y="158.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#164878" text-anchor="middle" letter-spacing="0.50">NORMAL FLOW · PARALLEL SUBMISSION -&gt; FAIR BATCH CLEARING -&gt; PAYOUT</text>
+<rect x="66.0" y="196.0" width="260.0" height="246.0" rx="10.0" fill="url(#g1)" stroke="#91A4B7" stroke-width="1.60"/>
+<rect x="66.0" y="196.0" width="5.5" height="246.0" rx="2.5" fill="#364C61"/>
+<text x="84.0" y="226.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#364C61" text-anchor="start">1. Submit Request</text>
+<rect x="230.8" y="207.0" width="83.2" height="22.0" rx="11.0" fill="#E3EAF1" stroke="#91A4B7" stroke-width="0.90"/>
+<text x="272.4" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#364C61" text-anchor="middle">0 ExUnits</text>
+<text x="84.0" y="252.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">User locks deposit or shares</text>
+<text x="84.0" y="273.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">in an independent Request</text>
+<text x="84.0" y="294.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">UTxO with a deadline.</text>
+<text x="84.0" y="315.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start"></text>
+<text x="84.0" y="336.1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="700" fill="#364C61" text-anchor="start">Zero vault contention</text>
+<text x="84.0" y="357.1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Hundreds can submit per block.</text>
+<rect x="396.0" y="196.0" width="355.0" height="246.0" rx="10.0" fill="url(#g2)" stroke="#937BBE" stroke-width="1.60"/>
+<rect x="396.0" y="196.0" width="5.5" height="246.0" rx="2.5" fill="#54358A"/>
+<text x="414.0" y="226.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#54358A" text-anchor="start">2. Single-Price Batch</text>
+<rect x="655.7" y="207.0" width="83.3" height="22.0" rx="11.0" fill="#E5DBF6" stroke="#937BBE" stroke-width="0.90"/>
+<text x="697.3" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle">Zero MEV</text>
+<text x="414.0" y="252.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Settler clears 1 to N requests in</text>
+<text x="414.0" y="273.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">one transaction against Vault State.</text>
+<text x="414.0" y="294.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· One fixed exchange rate (zero MEV)</text>
+<text x="414.0" y="315.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· Deposits net against redemptions</text>
+<text x="414.0" y="336.1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">· Fees accrue once per batch</text>
+<text x="414.0" y="357.1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="700" fill="#54358A" text-anchor="start">Valid strictly before deadline</text>
+<rect x="836.0" y="192.0" width="536.0" height="112.0" rx="10.0" fill="url(#g3)" stroke="#60A391" stroke-width="1.60"/>
+<rect x="836.0" y="192.0" width="5.5" height="112.0" rx="2.5" fill="#146654"/>
+<text x="854.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#146654" text-anchor="start">Option A · Direct Delivery</text>
+<rect x="1298.0" y="203.0" width="62.0" height="22.0" rx="11.0" fill="#D2EFE7" stroke="#60A391" stroke-width="0.90"/>
+<text x="1329.0" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle">1 Hop</text>
+<text x="854.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Sends shares or cash straight to the user&#x27;s wallet inside the</text>
+<text x="854.0" y="269.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">settlement transaction with unique anti-double-spend tagging.</text>
+<rect x="836.0" y="326.0" width="248.0" height="120.0" rx="10.0" fill="url(#g4)" stroke="#6B93BA" stroke-width="1.60"/>
+<rect x="836.0" y="326.0" width="5.5" height="120.0" rx="2.5" fill="#164878"/>
+<text x="854.0" y="356.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#164878" text-anchor="start">Option B · Claim</text>
+<rect x="991.4" y="337.0" width="80.6" height="22.0" rx="11.0" fill="#DCEAF8" stroke="#6B93BA" stroke-width="0.90"/>
+<text x="1031.7" y="352.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#164878" text-anchor="middle">Insulated</text>
+<text x="854.0" y="382.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">Insulated payout ticket</text>
+<text x="854.0" y="402.7" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">immune to any future</text>
+<text x="854.0" y="423.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">vault pause or loss.</text>
+<rect x="1134.0" y="326.0" width="238.0" height="120.0" rx="10.0" fill="url(#g5)" stroke="#60A391" stroke-width="1.60"/>
+<rect x="1134.0" y="326.0" width="5.5" height="120.0" rx="2.5" fill="#146654"/>
+<text x="1152.0" y="356.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#146654" text-anchor="start">Batch Delivery</text>
+<rect x="1293.8" y="337.0" width="66.2" height="22.0" rx="11.0" fill="#D2EFE7" stroke="#60A391" stroke-width="0.90"/>
+<text x="1326.9" y="352.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle">32 / tx</text>
+<text x="1152.0" y="382.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">Any relayer delivers up to</text>
+<text x="1152.0" y="402.7" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">32 claims across vaults in</text>
+<text x="1152.0" y="423.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">one transaction.</text>
+<line x1="326.0" y1="318.0" x2="396.0" y2="318.0" stroke="#54358A" stroke-width="2.60" stroke-linecap="round" marker-end="url(#arr-54358A)"/>
+<polyline points="751.0,250.0 836.0,250.0" fill="none" stroke="#146654" stroke-width="2.40" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-146654)"/>
+<polyline points="751.0,386.0 836.0,386.0" fill="none" stroke="#164878" stroke-width="2.40" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-164878)"/>
+<line x1="1084.0" y1="386.0" x2="1134.0" y2="386.0" stroke="#146654" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-146654)"/>
+<rect x="40.0" y="512.0" width="1360.0" height="158.0" rx="10.0" fill="#FFFBFB" stroke="#C47B84" stroke-width="1.40" stroke-dasharray="6.0,5.0"/>
+<rect x="54.0" y="500.0" width="686.6" height="24.0" rx="12.0" fill="#F5D7DB" stroke="#C47B84" stroke-width="1.00"/>
+<text x="397.3" y="516.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#8D2B38" text-anchor="middle" letter-spacing="0.50">UNCONDITIONAL USER RECOVERY (NEVER READS VAULT STATE, CONFIG, OR REQUEST PAYLOAD)</text>
+<rect x="66.0" y="546.0" width="420.0" height="102.0" rx="10.0" fill="url(#g6)" stroke="#C47B84" stroke-width="1.60"/>
+<rect x="66.0" y="546.0" width="5.5" height="102.0" rx="2.5" fill="#8D2B38"/>
+<text x="84.0" y="576.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="700" fill="#8D2B38" text-anchor="start">Cancel Anytime (User)</text>
+<rect x="411.8" y="557.0" width="62.2" height="22.0" rx="11.0" fill="#F5D7DB" stroke="#C47B84" stroke-width="0.90"/>
+<text x="442.9" y="572.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#8D2B38" text-anchor="middle">Owner</text>
+<text x="84.0" y="602.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">The request controller cancels before settlement;</text>
+<text x="84.0" y="622.7" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">100% of funds return to the immutable refund address.</text>
+<rect x="518.0" y="546.0" width="420.0" height="102.0" rx="10.0" fill="url(#g7)" stroke="#C47B84" stroke-width="1.60"/>
+<rect x="518.0" y="546.0" width="5.5" height="102.0" rx="2.5" fill="#8D2B38"/>
+<text x="536.0" y="576.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="700" fill="#8D2B38" text-anchor="start">Expiry Refund (Anyone)</text>
+<rect x="808.4" y="557.0" width="117.6" height="22.0" rx="11.0" fill="#F5D7DB" stroke="#C47B84" stroke-width="0.90"/>
+<text x="867.2" y="572.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#8D2B38" text-anchor="middle">Permissionless</text>
+<text x="536.0" y="602.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">Once the deadline passes, anyone can trigger a full</text>
+<text x="536.0" y="622.7" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">refund, even if the vault is paused or body is corrupt.</text>
+<rect x="970.0" y="546.0" width="402.0" height="102.0" rx="10.0" fill="url(#g8)" stroke="#91A4B7" stroke-width="1.60"/>
+<rect x="970.0" y="546.0" width="5.5" height="102.0" rx="2.5" fill="#364C61"/>
+<text x="988.0" y="576.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="700" fill="#364C61" text-anchor="start">Zero Overlap at Deadline</text>
+<rect x="1276.8" y="557.0" width="83.2" height="22.0" rx="11.0" fill="#E3EAF1" stroke="#91A4B7" stroke-width="0.90"/>
+<text x="1318.4" y="572.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#364C61" text-anchor="middle">Clean Cut</text>
+<text x="988.0" y="602.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">Settlement runs strictly before deadline (&lt; d);</text>
+<text x="988.0" y="622.7" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">expiry refund runs at or after deadline (&gt;= d).</text>
+<polyline points="196.0,442.0 196.0,526.0 276.0,526.0 276.0,546.0" fill="none" stroke="#8D2B38" stroke-width="2.20" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6.0,4.0" marker-end="url(#arr-8D2B38)"/>
+<polyline points="196.0,526.0 728.0,526.0 728.0,546.0" fill="none" stroke="#8D2B38" stroke-width="2.20" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6.0,4.0" marker-end="url(#arr-8D2B38)"/>
+</svg>
