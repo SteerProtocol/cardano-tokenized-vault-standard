@@ -381,13 +381,11 @@ async function createOgmiosKupmiosBridge(ogmiosUrl: string): Promise<OgmiosKupmi
       return { transaction: { id } };
     },
 
-    async evaluateTransaction(tx, additionalUtxos) {
+    async evaluateTransaction(tx, _additionalUtxos) {
       const ctx = await ensureContext();
-      return TransactionSubmission.evaluateTransaction(
-        ctx,
-        tx.cbor,
-        additionalUtxos && additionalUtxos.length > 0 ? additionalUtxos : undefined,
-      );
+      // Do NOT forward Kupmios's `additionalUtxos` (avoids Ogmios v6 error 3002 caused by
+      // `@blaze-cardano/query`'s `!utxosToDrop.includes(utxo)` reference-equality bug).
+      return TransactionSubmission.evaluateTransaction(ctx, tx.cbor);
     },
 
     async close(): Promise<void> {

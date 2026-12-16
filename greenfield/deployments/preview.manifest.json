@@ -1,0 +1,226 @@
+{
+  "blueprintHash": "e097f8b92d93694e597ffaf31a2f067f3adf840885804b64e9a52a3d06d9907c",
+  "compilerVersion": "Aiken v1.1.22+39d6b04",
+  "factory": {
+    "factoryPolicy": "52d85d853aa50edf5dcbefc57a3d08efbc2be45e699b6a51da3851c1",
+    "initTxHash": "1a5ea17186c327d381e2b7fe123c195146f65ac5d3eae17d1625fdfd0e442c71",
+    "metadataUri": "ipfs://cvs-factory-v1",
+    "moduleSet": {
+      "adminLogic": "5bc0eb9a3b7dded6c3e0932fe8ccce9f1f37b0894e21725756cb0c4a",
+      "batchLogic": "a8a490f9541a07327d02b1df02893d9b7d093dd1c4a99f68b9f69b54",
+      "claimScript": "a545f2d03e5296002762114eaaad370a6ab24125fd00fca9022f8213",
+      "configGuard": "e1760d44aea4f2e4b1e5489916556b8d7f95772cd4781657bd2d9198",
+      "epochLogic": null,
+      "lifecycleLogic": "2005fcc5b04f3341911e3b535a528ce41515b1449e3be8eabd64cff5",
+      "managedLogic": null,
+      "metadataGuard": "c93b575c97112510173b18019c389fcba0e4866b4a80d47d5191e318",
+      "requestGuard": "03a7387455ba408278ae842e57f927944892492635b3b4024ed00052",
+      "stateGuard": "dc412c4a049d645300322c8dc4448bcc1da9be9478b9fb73b30aa973",
+      "syncLogic": "1a610c5dc96607487c111abe90cef380e7dbe9819cb5edf52f27b7ac"
+    },
+    "registryGuardHash": "163c356b360e3fc67cce6e0edf8044ef399d54837acae8b505f2b769",
+    "registryOutRef": {
+      "outputIndex": 0,
+      "transactionId": "1a5ea17186c327d381e2b7fe123c195146f65ac5d3eae17d1625fdfd0e442c71"
+    },
+    "seedOutRef": {
+      "outputIndex": 0,
+      "transactionId": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    "templateVersion": 1
+  },
+  "globalRefScripts": {
+    "adminLogic": {
+      "lovelace": "64331060",
+      "outputIndex": 0,
+      "scriptHash": "5bc0eb9a3b7dded6c3e0932fe8ccce9f1f37b0894e21725756cb0c4a",
+      "sizeBytes": 14688,
+      "txHash": "f5d9e22415ae9ad10a6fc19838cdc326229154e59480f21996070c2fe1ebf189"
+    },
+    "batchLogic": {
+      "lovelace": "67468740",
+      "outputIndex": 0,
+      "scriptHash": "a8a490f9541a07327d02b1df02893d9b7d093dd1c4a99f68b9f69b54",
+      "sizeBytes": 15416,
+      "txHash": "5279d813eb9a559cd6f62a02004eba78926faf869801abf5561a93651951dd79"
+    },
+    "claimScript": {
+      "lovelace": "18252850",
+      "outputIndex": 0,
+      "scriptHash": "a545f2d03e5296002762114eaaad370a6ab24125fd00fca9022f8213",
+      "sizeBytes": 3997,
+      "txHash": "4dddb85305af64e5b34746b6302890cd5285f1041349a04d3506f8a0cccae978"
+    },
+    "configGuard": {
+      "lovelace": "59982270",
+      "outputIndex": 0,
+      "scriptHash": "e1760d44aea4f2e4b1e5489916556b8d7f95772cd4781657bd2d9198",
+      "sizeBytes": 13679,
+      "txHash": "5e13fec091b1bc430b1807278f6a821c3516d7c1ac3d5bb5860a495c4a9e9074"
+    },
+    "cvsVaultPricer": {
+      "lovelace": "44599880",
+      "outputIndex": 0,
+      "scriptHash": "3fd188e5ac8eb6197c1209ea808a1a3bf2535ad24ba55b35064e6dd8",
+      "sizeBytes": 10110,
+      "txHash": "cff6e9d8b14ea679b9879d835a39b38d5ade857c3196b4a2a40f98ca60c85a8b"
+    },
+    "epochBatchLogic": {
+      "lovelace": "65641300",
+      "outputIndex": 0,
+      "scriptHash": "cd2d1c309f94874100afa76e0ee3215356358af521de6b2ea883e6dc",
+      "sizeBytes": 14992,
+      "txHash": "f1b5ecb7571c98da08a03820b0c2f28b0973ec34efd993c2a3f54749e1e6e95f"
+    },
+    "epochLogic": {
+      "lovelace": "54310310",
+      "outputIndex": 0,
+      "scriptHash": "58584d0448409c207b21231906546c221ed8b53e1074b590f5a72af0",
+      "sizeBytes": 12363,
+      "txHash": "1912079d08d0324867797eee50ba0e272e5c54f82a0c4ef0b8ed538f4921bc69"
+    },
+    "lifecycleLogic": {
+      "lovelace": "57853130",
+      "outputIndex": 0,
+      "scriptHash": "2005fcc5b04f3341911e3b535a528ce41515b1449e3be8eabd64cff5",
+      "sizeBytes": 13185,
+      "txHash": "ef61997fcac65976fa4bf045811fd83ce2468c9c203f6634a464b69bc5422a89"
+    },
+    "managedLogic": {
+      "lovelace": "67425640",
+      "outputIndex": 0,
+      "scriptHash": "59e537d4ca359573398cab205e4e501d80b14b20555ff486ad95827b",
+      "sizeBytes": 15406,
+      "txHash": "78783b80e439cc1463da8ff0250de635a65e57940340c664e8b21f82ffa179d6"
+    },
+    "metadataGuard": {
+      "lovelace": "21032800",
+      "outputIndex": 0,
+      "scriptHash": "c93b575c97112510173b18019c389fcba0e4866b4a80d47d5191e318",
+      "sizeBytes": 4642,
+      "txHash": "5898f33a5e3e7bd94228eaeb416f14f854e367e1b2aec7a2b3bdbbdc1740e872"
+    },
+    "registryGuard": {
+      "lovelace": "14524700",
+      "outputIndex": 0,
+      "scriptHash": "163c356b360e3fc67cce6e0edf8044ef399d54837acae8b505f2b769",
+      "sizeBytes": 3132,
+      "txHash": "e64838e2cd3026cfcc247474f67185cd2266238503dcd1fc92fba25baef28334"
+    },
+    "requestGuard": {
+      "lovelace": "30863910",
+      "outputIndex": 0,
+      "scriptHash": "03a7387455ba408278ae842e57f927944892492635b3b4024ed00052",
+      "sizeBytes": 6923,
+      "txHash": "4747406c333fe6484e5465863ed47b57e07135ae65ce05b4ea730b4c7390505b"
+    },
+    "stateGuard": {
+      "lovelace": "10275040",
+      "outputIndex": 0,
+      "scriptHash": "dc412c4a049d645300322c8dc4448bcc1da9be9478b9fb73b30aa973",
+      "sizeBytes": 2146,
+      "txHash": "1eac3777bf2bbc5776ef5e066fa6c891a2c0781a591a48d720349694eb07eb51"
+    },
+    "syncLogic": {
+      "lovelace": "50276150",
+      "outputIndex": 0,
+      "scriptHash": "1a610c5dc96607487c111abe90cef380e7dbe9819cb5edf52f27b7ac",
+      "sizeBytes": 11427,
+      "txHash": "68166a9dd528e9d967889e59f91b3141de06e8242775c22e1ce7721cbdafe359"
+    }
+  },
+  "holderAddressHex": "00f094e096ca6b1aaf1bcf67678d2756337484ccff88028d2de1ce48a4ca58daae33355a627e6ab5a872e7dc4c5069f63a801d42d8789b93a2",
+  "network": "preview",
+  "networkId": 0,
+  "registeredWithdrawScripts": [
+    {
+      "scriptHash": "e1760d44aea4f2e4b1e5489916556b8d7f95772cd4781657bd2d9198",
+      "scriptName": "configGuard",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "03a7387455ba408278ae842e57f927944892492635b3b4024ed00052",
+      "scriptName": "requestGuard",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "a545f2d03e5296002762114eaaad370a6ab24125fd00fca9022f8213",
+      "scriptName": "claimScript",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "1a610c5dc96607487c111abe90cef380e7dbe9819cb5edf52f27b7ac",
+      "scriptName": "syncLogic",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "a8a490f9541a07327d02b1df02893d9b7d093dd1c4a99f68b9f69b54",
+      "scriptName": "batchLogic",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "cd2d1c309f94874100afa76e0ee3215356358af521de6b2ea883e6dc",
+      "scriptName": "epochBatchLogic",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "5bc0eb9a3b7dded6c3e0932fe8ccce9f1f37b0894e21725756cb0c4a",
+      "scriptName": "adminLogic",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "2005fcc5b04f3341911e3b535a528ce41515b1449e3be8eabd64cff5",
+      "scriptName": "lifecycleLogic",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "59e537d4ca359573398cab205e4e501d80b14b20555ff486ad95827b",
+      "scriptName": "managedLogic",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "58584d0448409c207b21231906546c221ed8b53e1074b590f5a72af0",
+      "scriptName": "epochLogic",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    },
+    {
+      "scriptHash": "3fd188e5ac8eb6197c1209ea808a1a3bf2535ad24ba55b35064e6dd8",
+      "scriptName": "cvsVaultPricer",
+      "txHash": "e7f8682e1c963b8105cb698f42b11fadeafa399362db37c3c17b3cf21a01e0e8"
+    }
+  ],
+  "schemaVersion": "1.0",
+  "updatedAt": "2026-12-16T00:48:55.834Z",
+  "vaults": [
+    {
+      "configOutRef": {
+        "outputIndex": 0,
+        "transactionId": "e2a938fec34e63a926f02ad338ed036a262a9aa80057ea8f2ad4ce55ce298bb7"
+      },
+      "factoryPolicy": "52d85d853aa50edf5dcbefc57a3d08efbc2be45e699b6a51da3851c1",
+      "factoryRegistered": true,
+      "initTxHash": "e2a938fec34e63a926f02ad338ed036a262a9aa80057ea8f2ad4ce55ce298bb7",
+      "metadataOutRef": {
+        "outputIndex": 2,
+        "transactionId": "e2a938fec34e63a926f02ad338ed036a262a9aa80057ea8f2ad4ce55ce298bb7"
+      },
+      "seedOutRef": {
+        "outputIndex": 1,
+        "transactionId": "cff6e9d8b14ea679b9879d835a39b38d5ade857c3196b4a2a40f98ca60c85a8b"
+      },
+      "shareLabelHex": "7376414441",
+      "shareMode": "Cip68Default",
+      "sharePolicy": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2",
+      "stateOutRef": {
+        "outputIndex": 1,
+        "transactionId": "e2a938fec34e63a926f02ad338ed036a262a9aa80057ea8f2ad4ce55ce298bb7"
+      },
+      "templateVersion": 1,
+      "underlyingAsset": {
+        "kind": "Ada"
+      },
+      "vaultAddressHex": "70dc412c4a049d645300322c8dc4448bcc1da9be9478b9fb73b30aa973",
+      "vaultId": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2"
+    }
+  ]
+}

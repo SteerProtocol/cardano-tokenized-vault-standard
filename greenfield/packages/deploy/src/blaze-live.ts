@@ -385,11 +385,8 @@ export function createOgmiosLiveHelper(ogmiosUrl: string): OgmiosLiveHelper {
     async isStakeCredentialRegistered(scriptHash: Hash28): Promise<boolean> {
       const client = await getLsqClient();
       const target = scriptHash.toLowerCase();
-      // Acquire ledger state at current chain tip (never "origin") so registration reflects recent blocks
-      const tip = await client.networkTip();
-      if (tip !== "origin") {
-        await client.acquireLedgerState(tip);
-      }
+      // Do NOT call acquireLedgerState(tip) here: Ogmios v6 evaluates unacquired queries
+      // directly against the live advancing tip, whereas acquiring pins the LSQ snapshot!
       const summaries = await client.rewardAccountSummaries({ scripts: [target] });
       return summaries.some((s) => s.credential.toLowerCase() === target);
     },
@@ -407,10 +404,7 @@ export function createOgmiosLiveHelper(ogmiosUrl: string): OgmiosLiveHelper {
       while (Date.now() < deadline) {
         try {
           const client = await getLsqClient();
-          const tip = await client.networkTip();
-          if (tip !== "origin") {
-            await client.acquireLedgerState(tip);
-          }
+          // Unacquired Ogmios v6 LSQ queries always read the live advancing chain tip.
           const utxos = await client.utxo({
             outputReferences: [{ transaction: { id: target }, index: outputIndex }],
           });
@@ -577,13 +571,13 @@ export async function createOgmiosKupmiosBridge(ogmiosUrl: string): Promise<Ogmi
       return { transaction: { id } };
     },
 
-    async evaluateTransaction(tx, additionalUtxos) {
+    async evaluateTransaction(tx, _additionalUtxos) {
       const ctx = await ensureContext();
-      return TransactionSubmission.evaluateTransaction(
-        ctx,
-        tx.cbor,
-        additionalUtxos && additionalUtxos.length > 0 ? additionalUtxos : undefined,
-      );
+      // Do NOT forward Kupmios's `additionalUtxos`: `@blaze-cardano/query`'s `Kupmios.evaluateTransaction`
+      // tries to drop on-chain UTxOs with `!utxosToDrop.includes(utxo)` (reference equality on freshly
+      // allocated instances), forwarding on-chain UTxOs that Ogmios v6 rejects with error 3002
+      // (`OverlappingAdditionalUtxo`). Kupmios already resolved all inputs on Kupo before calling here.
+      return TransactionSubmission.evaluateTransaction(ctx, tx.cbor);
     },
 
     async close(): Promise<void> {
@@ -643,12 +637,34 @@ function buildAwaitConfirmation(
 ): (txHash: Hash32, timeoutMs?: number) => Promise<void> {
   return async (txHash: Hash32, timeoutMs = 180_000): Promise<void> => {
     const normalized = txHash.toLowerCase();
+    const deadline = Date.now() + timeoutMs;
     if (ogmios) {
       const confirmed = await ogmios.waitForTxConfirmation(normalized, { timeoutMs });
       if (!confirmed) {
         throw new Error(`Timed out waiting for tx confirmation via Ogmios: ${normalized}`);
       }
-      return;
+      // Also wait until the query provider (e.g. Kupo) has indexed output #0 so the next
+      // sequential transaction does not race provider indexing lag and double-spend change.
+      const outRef = Core.TransactionInput.fromCore({
+        txId: Core.TransactionId(normalized),
+        index: 0,
+      });
+      const kupoDeadline = Math.max(deadline, Date.now() + 30_000);
+      let lastErr: unknown;
+      while (Date.now() < kupoDeadline) {
+        try {
+          const indexed = await provider.resolveUnspentOutputs([outRef]);
+          if (indexed.length > 0) {
+            return;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+      }
+      throw new Error(
+        `Timed out waiting for query provider (Kupo) to index tx ${normalized}${lastErr ? `: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}` : ""}`,
+      );
     }
     const confirmed = await provider.awaitTransactionConfirmation(
       Core.TransactionId(normalized),
@@ -768,6 +784,16 @@ export async function createLiveBlazeTxAdapter(
         "createLiveBlazeTxAdapter requires either DEPLOYER_SEED_PHRASE or DEPLOYER_PRIVATE_KEY_HEX",
       );
     }
+
+    // Protect published reference-script UTxOs when holderAddress === payerAddress:
+    // Blaze's internal coin/collateral selector (`micahsSelector`) does not exclude scriptRef UTxOs.
+    // Filtering them from `wallet.getUnspentOutputs` prevents accidental ref-script destruction
+    // without affecting `provider.getUnspentOutputs`, `adapter.getUtxosAt`, or `verifyManifestOnChain`.
+    const origGetUnspentOutputs = wallet.getUnspentOutputs.bind(wallet);
+    wallet.getUnspentOutputs = async () => {
+      const utxos = await origGetUnspentOutputs();
+      return utxos.filter((u) => u.output().scriptRef() === undefined);
+    };
 
     const blaze = await Blaze.from(provider, wallet);
     const core = createSdkBlazeCoreBridge();

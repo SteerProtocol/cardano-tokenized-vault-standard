@@ -582,6 +582,15 @@ export class CvsDeployer {
     assertApproval: (approval: TransactionApproval, evaluated: EvaluatedTx) => void,
   ): Promise<ExecutedPlanResult> {
     const evaluated = await this.adapter.buildAndEvaluate(plan);
+    // Defense-in-depth: never allow a deployment transaction to spend or collateralize a published
+    // reference-script UTxO (e.g., when holderAddress === payerAddress).
+    for (const u of [...evaluated.sortedInputs, ...evaluated.resolvedCollateralInputs]) {
+      if (u.referenceScriptHash !== null) {
+        throw new Error(
+          `Refusing to sign tx that spends or collateralizes reference-script UTxO ${u.ref.transactionId}#${u.ref.outputIndex} (scriptHash=${u.referenceScriptHash})`,
+        );
+      }
+    }
     const approval = verifyWalletEffects(evaluated, verifyCtx);
     assertApproval(approval, evaluated);
     const signed = await this.adapter.signTx(evaluated);
