@@ -135,7 +135,7 @@ validator batch_logic {
         Closing { insolvent: True, .. } ->
           fail @"use admin_logic::InsolventWipeoutRedeem"
       }
-    // Valuation v2 & per-share virtual NAV circuit breaker (anchor `managed` strictly immutable!)
+    // Valuation v1 & per-share virtual NAV circuit breaker (anchor `managed` strictly immutable!)
     let owed_0 = math.owed_fees_of(fees_in)
     let e_0 =
       when terms.accounting_profile is {

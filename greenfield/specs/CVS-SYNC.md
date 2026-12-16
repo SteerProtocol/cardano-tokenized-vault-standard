@@ -62,7 +62,7 @@ Per [CVS-CORE.md §6.2](./CVS-CORE.md), `sync_logic` enforces the following heal
 | **`Closing(close_after, False)` (3)** | **Blocked** | Allowed if $E_{\text{pre}} > 0 \land S_0 > 0$ | Skipped; **`effective_exit_bps = 0` unconditionally** (eliminates `exit_bps > 0` closure deadlock!) |
 | **`Closing(close_after, True)` (3)** | **Blocked** | **Blocked** *(use oracle-free `admin_logic::InsolventWipeoutRedeem`, [CVS-CORE.md §6.3](./CVS-CORE.md))* | N/A |
 
-> **Dynamic Solvency Guard:** Let $\text{owed}_0 = \text{fs.owed\_fees}$ when `state_in.fees == Some(fs)` (else `0`). If `state_in.health` is `Healthy`, `Impaired`, or `Closing(_, False)` and pre-fee holder equity $E_{\text{hold},0} = E_0 - \text{owed}_0 \le 0$ while $S_0 > 0$ (or $E_{\text{hold},0} < 0$ while $S_0 == 0$)—e.g. from a `ManagedVault`'s fresh Valuation v2 `PortfolioNAV`—`sync_logic` MUST reject all operations (`0..3`). A permissionless `CheckpointNAV` transaction via `managed_logic` transitions `state.health -> Insolvent` (resetting `fs'.owed_fees = 0` and `fs'.fee_mgmt_rem = 0` when `state.fees == Some(fs)`), after which `admin_logic::InsolventWipeoutRedeem` provides oracle-free share burning.
+> **Dynamic Solvency Guard:** Let $\text{owed}_0 = \text{fs.owed\_fees}$ when `state_in.fees == Some(fs)` (else `0`). If `state_in.health` is `Healthy`, `Impaired`, or `Closing(_, False)` and pre-fee holder equity $E_{\text{hold},0} = E_0 - \text{owed}_0 \le 0$ while $S_0 > 0$ (or $E_{\text{hold},0} < 0$ while $S_0 == 0$)—e.g. from a `ManagedVault`'s fresh Valuation v1 `PortfolioNAV`—`sync_logic` MUST reject all operations (`0..3`). A permissionless `CheckpointNAV` transaction via `managed_logic` transitions `state.health -> Insolvent` (resetting `fs'.owed_fees = 0` and `fs'.fee_mgmt_rem = 0` when `state.fees == Some(fs)`), after which `admin_logic::InsolventWipeoutRedeem` provides oracle-free share burning.
 
 ---
 
@@ -76,7 +76,7 @@ A synchronous vault transaction executes all economic validation **once** inside
 Reference Inputs:
   [ref] ConfigDatum UTxO @ Address(Script(config_guard), _)  -- carries 1 (P, "CONFIG")
   [ref] Global ref scripts (state_guard, sync_logic, valuation_validator, CIP-113, ...)
-  [ref] Optional oracle / DEX / child-vault State & Config UTxOs (for Valuation v2)
+  [ref] Optional oracle / DEX / child-vault State & Config UTxOs (for Valuation v1)
 
 Inputs:
   [in @ state_input_ref] StateDatum UTxO @ Address(Script(state_guard), terms.stake_ref)
@@ -159,7 +159,7 @@ sync_logic_redeemer = #6.121([
    - Resolves `state_in` at `redeemer.state_input_ref` (verifying `1 (P, "STATE")` before decoding `StateDatum`, `state_in.vault_id == P`, `state_in.magic == 0x43545653`, `state_in.wire_version == 3`) and `config` in `tx.reference_inputs` (verifying `1 (P, "CONFIG")` at `Script(config.modules.config_guard)`, `config.vault_id == P`, `config.config_version == state_in.config_version`, `config.modules.sync_logic == Some(own_hash)`).
    - Verifies `state_in` address equals native Plutus V3 `Address(Script(config.modules.state_guard), config.terms.stake_ref)` where `terms.stake_ref` is `Option<Inline(Credential)>` (rejecting legacy `Pointer` addresses).
    - Enforces `tx.mint[P] == empty` whenever `terms.share_profile == Cip113Programmable(...)`.
-   - Note: Each `Script(h_sync)` withdrawal key appears at most once per transaction, validating one vault state transition per transaction for that `h_sync` (while other vaults may be priced read-only in the same transaction via Valuation v2; see §5.3).
+   - Note: Each `Script(h_sync)` withdrawal key appears at most once per transaction, validating one vault state transition per transaction for that `h_sync` (while other vaults may be priced read-only in the same transaction via Valuation v1; see §5.3).
 
 ### 2.4 Pairwise Disjoint Indexed Outputs & Double-Satisfaction Prevention
 
@@ -171,7 +171,7 @@ Because all entry, exit, management, and performance fees accrue purely inside `
 
 **Why this prevents double-satisfaction without banning foreign scripts:**
 1. **`state_output != receiver_output`:** The continuing `State` UTxO and user payout cannot alias one another inside the vault transition, while `receiver_output` remains untagged so callers can route minted shares or redeemed underlying directly into foreign DeFi protocol datums in the same transaction.
-2. **Closed Local Conservation & Tier-1 Receipt Lock:** `state_output` enforces exact physical custody delta (`V_state'` or CIP-113 companion custody), strict non-underlying/non-ADA receipt conservation (`without_underlying_and_ada(V_state') == without_underlying_and_ada(V_state)`), and exact pure share-policy mint/burn delta (`+s_out` or `-s_in`), so foreign script inputs, DEX swaps, multisig withdrawals, Valuation v2 withdrawals, and CIP-113 transfer hooks compose safely in the same transaction.
+2. **Closed Local Conservation & Tier-1 Receipt Lock:** `state_output` enforces exact physical custody delta (`V_state'` or CIP-113 companion custody), strict non-underlying/non-ADA receipt conservation (`without_underlying_and_ada(V_state') == without_underlying_and_ada(V_state)`), and exact pure share-policy mint/burn delta (`+s_out` or `-s_in`), so foreign script inputs, DEX swaps, multisig withdrawals, Valuation v1 withdrawals, and CIP-113 transfer hooks compose safely in the same transaction.
 
 ---
 
@@ -193,7 +193,7 @@ Before dispatching `SyncOp` variants `0..3`:
 
 1. **Resolve Pre-Fee Equity $E_0$ & True Per-Share Virtual NAV Circuit Breaker:**
    - **`DirectCustody`:** Requires `state_in.managed == None` (strictly preserved `state_out.managed == None`); $E_0 = \text{state\_in.idle\_assets}$.
-   - **`ManagedVault`:** Requires `state_in.managed == Some(ms)`. Verify Valuation v2 `PortfolioNAV` (§5) to obtain $E_0$:
+   - **`ManagedVault`:** Requires `state_in.managed == Some(ms)`. Verify Valuation v1 `PortfolioNAV` (§5) to obtain $E_0$:
      - **Mode 1 (`OnChainSnapshot(state_input_ref)`):** $E_0 = \text{claim.net\_equity}$.
      - **Mode 2 (`StrategyNonceExternal(ms.strategy_nonce)`):** $E_0 = \text{state\_in.idle\_assets} + \text{claim.net\_equity}$ (**NEVER** subtract `ms.liabilities` a second time—external liabilities are already deducted inside `claim.net_equity = claim.gross_assets - claim.total_liabilities`).
    - **Strict Anchor Preservation (Anti-Salami Fix):** `sync_logic` MUST **NEVER** mutate `state.managed` (`state_out.managed == state_in.managed` verbatim — preserving `ms.strategy_nonce`, `ms.deployed_value`, `ms.liabilities`, `ms.nav_anchor_num`, `ms.nav_anchor_den`, and `ms.position_slots` strictly unchanged!), keeping the managed sub-block anchored to the last `CheckpointNAV` / `SetHealth(Healthy)` / `Recapitalize` / strategy action.
@@ -455,9 +455,9 @@ Returns the exact maximum `exact_shares` accepted by `SyncOp::Redeem` for a hold
 
 ---
 
-## 5. 1-Tx Composable Valuation v2 & Vault-of-Vaults Composition
+## 5. 1-Tx Composable Valuation v1 & Vault-of-Vaults Composition
 
-When `terms.accounting_profile == ManagedVault { valuation_validator, max_valuation_age_ms, max_nav_deviation_bps, allowed_adapters }`, `sync_logic` consumes live portfolio NAV in the **same single transaction** using Unified Valuation v2 ([wire.cddl §4](./vectors/wire.cddl), [CVS-MANAGED.md](./CVS-MANAGED.md)).
+When `terms.accounting_profile == ManagedVault { valuation_validator, max_valuation_age_ms, max_nav_deviation_bps, allowed_adapters }`, `sync_logic` consumes live portfolio NAV in the **same single transaction** using Unified Valuation v1 ([wire.cddl §4](./vectors/wire.cddl), [CVS-MANAGED.md](./CVS-MANAGED.md)).
 
 ### 5.1 Single-Pass `ValuationEnvelope` Decoding (Zero Evidence Re-Validation)
 

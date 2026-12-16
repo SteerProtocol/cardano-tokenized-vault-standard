@@ -3,7 +3,7 @@
 /// and dispatches all 5 `EpochAction` tags directly from raw redeemer `Data`:
 ///   0: SealEpoch       (Open -> Sealed; manager or admin/settler if manager == None)
 ///   1: BeginRealizing  (Sealed -> Realizing; manager)
-///   2: LockEpochReady  (Sealed | Realizing -> Ready; Valuation v2 Mode 1/3, CB, single-shot fee accrual,
+///   2: LockEpochReady  (Sealed | Realizing -> Ready; Valuation v1 Mode 1/3, CB, single-shot fee accrual,
 ///                       4-condition full-drain cap, locked (X_lock, Y_lock) & ManagedState anchor update)
 ///   3: CompleteEpoch   (Ready -> Open; full drain OR manager/admin drain-timeout OR permissionless post-TTL)
 ///   4: AbortEpoch      (Sealed | Realizing -> Open; manager/admin OR Insolvent/Closing(_, True)/post-TTL)

@@ -1,4 +1,4 @@
-// Unified Valuation v2 Preimage, Pull-Oracle Ed25519 Assembly/Verification & Mode-1 VoV Builders
+// Unified Valuation v1 Preimage, Pull-Oracle Ed25519 Assembly/Verification & Mode-1 VoV Builders
 // (CVS-MANAGED §4.5–§4.7, 1-to-1 with `oracle_preimage.ak`, `pull_oracle_valuation.ak`, `cvs_vault_pricer.ak`).
 // STRICT: Zero Node globals, zero WASM — pure JS (`@noble/curves/ed25519`) & Uint8Array.
 
@@ -89,7 +89,7 @@ export function computeNetworkDomain(networkMagic: number | bigint): Hash32 {
   return blake2b256Hex(concatBytes([NET_DOMAIN_PREFIX, u32be(magic)]));
 }
 
-/** Binary asset encoding for Valuation v2 signing preimages (`CVS-MANAGED §4.6.A`). */
+/** Binary asset encoding for Valuation v1 signing preimages (`CVS-MANAGED §4.6.A`). */
 export function encodeAssetForPreimage(asset: Asset): Uint8Array {
   if (asset.kind === "Ada") return new Uint8Array([0x00]);
   const policyBytes = hexToBytes(assertHex28(asset.policy, "Asset.policy"));

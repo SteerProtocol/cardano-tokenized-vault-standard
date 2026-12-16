@@ -4,7 +4,7 @@
 ///   0: CollectFees (ClaimUnderlying zero-oracle cash sweep OR DirectCustody ClaimFeeShares)
 ///   1: TopUpReserve
 ///   2: SetPause (bounded `PauseState`)
-///   3: SetHealth (with Valuation v2 re-anchor on recovery to Healthy)
+///   3: SetHealth (with Valuation v1 re-anchor on recovery to Healthy)
 ///   4: InsolventWipeoutRedeem (oracle-free wipeout & post-close dust burn on ALL vaults)
 ///   5: Recapitalize
 

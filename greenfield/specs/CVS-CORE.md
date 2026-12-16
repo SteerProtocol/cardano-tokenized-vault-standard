@@ -13,7 +13,7 @@
 Companion specifications:
 - [CVS-SYNC.md](./CVS-SYNC.md) — ERC-4626 synchronous operations (`Deposit`, `Mint`, `Withdraw`, `Redeem`) and hybrid-mode rules.
 - [CVS-ASYNC.md](./CVS-ASYNC.md) — ERC-7540 asynchronous `Request`, recovery, lean full-fill `Batch`, merged $O(N)$ `claim_script` / `DirectDelivery`, and opt-in Pro-Rata Epoch Realization.
-- [CVS-MANAGED.md](./CVS-MANAGED.md) — Hybrid custody, `strategy_nonce`, curator actions, and Unified Valuation v2 (all 3 composable modes).
+- [CVS-MANAGED.md](./CVS-MANAGED.md) — Hybrid custody, `strategy_nonce`, curator actions, and Unified Valuation v1 (all 3 composable modes).
 - [CVS-ECOSYSTEM.md](./CVS-ECOSYSTEM.md) — Per-curator Factory & Registry blueprint, CIP-68 / CIP-25 v2 / CIP-113 tokens, `@cvs/tx` (Blaze) & Conway Wallet-Effects verifier, and DB-backed `@cvs/indexer` OpenAPI `v1`.
 
 ### 1.1 Core Architectural Principles
@@ -128,7 +128,7 @@ Let `StateDatum` hold core fields `(idle_assets, economic_supply, storage_lovela
      so Tier-1 receipts (Liqwid `qTokens`, LP tokens, child vault shares) can NEVER be stolen or mutated outside an authorized `managed_logic` strategy action.
 3. **Net Equity ($E_{\text{total}}$) & Holder Equity ($E_{\text{hold}}$):**
    - **`DirectCustody`:** `managed == None` $\implies E_{\text{total}} = \text{idle\_assets} \ge 0$.
-   - **`ManagedVault`:** Using Unified Valuation v2 ([CVS-MANAGED.md §4](./CVS-MANAGED.md)), where `claim.net_equity == claim.gross_assets - claim.total_liabilities` identically across all 3 modes:
+   - **`ManagedVault`:** Using Unified Valuation v1 ([CVS-MANAGED.md §4](./CVS-MANAGED.md)), where `claim.net_equity == claim.gross_assets - claim.total_liabilities` identically across all 3 modes:
      - Mode 1 (`OnChainSnapshot`): $E_{\text{total}} = \text{claim.net\_equity}$.
      - Mode 2 (`StrategyNonceExternal`) & Mode 3 (`EpochAttested`): $E_{\text{total}} = \text{state.idle\_assets} + \text{claim.net\_equity}$ (external liabilities are ALREADY deducted inside `claim.net_equity` — NEVER double-subtract `ms.liabilities`!).
    - **Unified Fee Deduction:** Let `owed_fees` be `fs.owed_fees` when `state.fees == Some(fs)` else `0`. Holder-attributable equity is ALWAYS:
@@ -196,9 +196,9 @@ Executed strictly **before** pricing/settling user operations (`sync_logic`, Tie
 The protocol claims accumulated `owed_fees` in bulk via `admin_logic::CollectFees(claim)` or `managed_logic::CheckpointNAV(Some(claim))` (with `InlineDatum(state_input_ref)` on `fee_output`):
 - **`0: ClaimUnderlying(amount, fee_output)`:**
   - Requires `state.health ∈ {Healthy, Impaired, Closing(_, False)}` (rejected on `Insolvent` and `Closing(_, True)`!), `1 <= amount <= min(owed_fees, state.idle_assets)`, and `tx.mint[P] == empty`, `tx.mint[share_policy] == empty`.
-  - Sweeps `amount` underlying directly to `fee_recipient` (or valid non-aliasing PLB address if `underlying_cip113 == Some(_)`), updating `idle_assets' = idle_assets - amount`, `owed_fees' = owed_fees - amount`. Leaves $E_{\text{hold}}$ and $S$ **100% unchanged** — requires **zero Valuation v2** on both `DirectCustody` and `ManagedVault`!
+  - Sweeps `amount` underlying directly to `fee_recipient` (or valid non-aliasing PLB address if `underlying_cip113 == Some(_)`), updating `idle_assets' = idle_assets - amount`, `owed_fees' = owed_fees - amount`. Leaves $E_{\text{hold}}$ and $S$ **100% unchanged** — requires **zero Valuation v1** on both `DirectCustody` and `ManagedVault`!
 - **`1: ClaimFeeShares(amount, fee_output)`:**
-  - Requires **`state.health == Healthy`** strictly, `S_0 > 0`, `1 <= amount <= owed_fees`, live holder equity $E_{\text{hold}} = E_0 - \text{owed\_fees} > 0$ (verified via Valuation v2 on `ManagedVault`!), and `state.epoch == None || ep.phase != Ready`.
+  - Requires **`state.health == Healthy`** strictly, `S_0 > 0`, `1 <= amount <= owed_fees`, live holder equity $E_{\text{hold}} = E_0 - \text{owed\_fees} > 0$ (verified via Valuation v1 on `ManagedVault`!), and `state.epoch == None || ep.phase != Ready`.
   - Computes bulk minted shares and **`ceil`-settled** fee reduction on the exact ERC-4626 virtual-offset curve $(E_{\text{hold}} + V_a,\, S_0 + V_s)$ (mathematically guaranteeing zero holder dilution even post-drawdown, zero protocol arbitrage, and zero infinite `dt = 0` retry loop!):
     $$s_{\text{fee}} = \left\lfloor \frac{\text{amount} \cdot (S_0 + V_s)}{E_{\text{hold}} + V_a} \right\rfloor \ge 1, \qquad F_{\text{settled}} = \left\lceil \frac{s_{\text{fee}} \cdot (E_{\text{hold}} + V_a)}{S_0 + V_s} \right\rceil \le \text{amount}$$
   - Mints `s_fee` shares to `fee_output` (`InlineDatum(state_input_ref)`), sets `owed_fees' = owed_fees - F_settled`, `economic_supply' = S_0 + s_fee`, AND max-ratchets `(hwm_num', hwm_den')` to $(E_{\text{hold}}' + V_a,\, S' + V_s)$ if higher (preventing `dt = 0` phantom performance-fee loops; works even when `idle_assets == 0` on 100%-deployed managed vaults!).
@@ -241,7 +241,7 @@ Because `InsolventWipeoutRedeem` lives inside **`admin_logic`** (mandatory on **
 - **Permitted Health Branches:**
   1. `health == Insolvent` (oracle-free insolvent mode), OR
   2. `health == Closing(_, insolvent = True)` (oracle-free insolvent mode), OR
-  3. `health == Closing(close_after, insolvent = False)` (solvent dust-burn mode): requires `tx_lower >= close_after` AND `e_hold <= 0 || quote_redeem(e_hold, S, Va, Vs, 0, S).net == 0` (for `ManagedVault`, oracle-free `e_0 = idle_assets` is permitted ONLY when `deployed_value == 0 && liabilities == 0 && position_slots == [] && underlying_cip113 == None` and zero Tier-1 receipts; otherwise requires Valuation v2!).
+  3. `health == Closing(close_after, insolvent = False)` (solvent dust-burn mode): requires `tx_lower >= close_after` AND `e_hold <= 0 || quote_redeem(e_hold, S, Va, Vs, 0, S).net == 0` (for `ManagedVault`, oracle-free `e_0 = idle_assets` is permitted ONLY when `deployed_value == 0 && liabilities == 0 && position_slots == [] && underlying_cip113 == None` and zero Tier-1 receipts; otherwise requires Valuation v1!).
 - **Wipeout Formula, Outputs & Fee Preservation:** Zero fees ($f = 0$), zero virtual offsets, exact share burn `-exact_shares` (`1 <= exact_shares <= S`), Tier-1 receipt conservation, and CIP-113 companion delta `-a_out` (forbidding `Withdraw(Script(P))` when `a_out == 0`):
   - Let $\text{distributable\_idle} = \text{idle\_assets}$ in insolvent mode (`Insolvent` / `Closing(_, True)`, resetting `owed_fees' = 0, fee_mgmt_rem' = 0`), OR $\max(0,\; \text{idle\_assets} - \text{owed\_fees})$ in solvent `Closing(_, False)` mode (**preserving `fs.owed_fees`** intact and resetting `fee_mgmt_rem' = 0` only when `S' == 0`!):
   $$a_{\text{out}} = \left\lfloor \frac{\text{exact\_shares} \cdot \text{distributable\_idle}}{\text{state.economic\_supply}} \right\rfloor$$
@@ -266,7 +266,7 @@ Because `InsolventWipeoutRedeem` lives inside **`admin_logic`** (mandatory on **
 ### 7.1 `admin_logic::SetHealth` Transition Table (Tag `3`)
 Requires `state.epoch == None || ep.phase == Open (0)` (except `Healthy -> Impaired` in `Sealed`/`Realizing`, or `AbortEpoch` first):
 - `Healthy -> Impaired`: `admin` or `manager` (blocked during `ep.phase == Ready`; permissionless via `CheckpointNAV` circuit breaker).
-- `Impaired -> Healthy` / `Insolvent -> Healthy`: `admin`, requires `epoch == None || ep.phase == Open`, finite `tx_lower >= fs.last_fee_timestamp` (advances **`last_fee_timestamp' = tx_lower`** so downtime is NEVER billed retroactively!), and proves holder equity $E_0 - \text{owed\_fees} > 0$ (for `ManagedVault`, via fresh Valuation v2, atomically re-anchoring `deployed_value'`, `liabilities'`, and **`(nav_anchor_num', nav_anchor_den') = (E_0 - owed_fees + V_a, S_0 + V_s)`** so the circuit breaker never ping-pongs back to `Impaired`!).
+- `Impaired -> Healthy` / `Insolvent -> Healthy`: `admin`, requires `epoch == None || ep.phase == Open`, finite `tx_lower >= fs.last_fee_timestamp` (advances **`last_fee_timestamp' = tx_lower`** so downtime is NEVER billed retroactively!), and proves holder equity $E_0 - \text{owed\_fees} > 0$ (for `ManagedVault`, via fresh Valuation v1, atomically re-anchoring `deployed_value'`, `liabilities'`, and **`(nav_anchor_num', nav_anchor_den') = (E_0 - owed_fees + V_a, S_0 + V_s)`** so the circuit breaker never ping-pongs back to `Impaired`!).
 - `Healthy | Impaired | Insolvent -> Closing(close_after, insolvent)`: `admin` AND `epoch == None || ep.phase == Open` AND `close_after >= tx_upper + terms.max_request_ttl_ms`.
 - `Closing -> *`: **Forbidden** (irreversible once initiated).
 
@@ -279,9 +279,9 @@ Requires `state.epoch == None || ep.phase == Open (0)` (except `Healthy -> Impai
      - Requires **`state.epoch == None || ep.phase == Open (0)`** unconditionally, and enforces **`tx.mint[P] == empty && tx.mint[share_policy] == empty`** (zero share minting on config updates!).
      - Spends `ConfigDatum` (`config_in.out_ref == config_input_ref`) AND `StateDatum` atomically once `tx_lower >= pending.executable_after` (`0 <= tx_lower <= posix_ms_max`; permissionless or `auth`).
      - **Fee Sync & Anti-Retroactivity Invariant:** Whenever any of `(management_bps, performance_bps, fee_recipient, accounting_profile)` changes:
-       - If `(old.management_bps > 0 || old.performance_bps > 0) && state.fees != None`: enforce `tx_upper - tx_lower <= old.max_tx_validity_ms` when `old.management_bps > 0`, and accrue old management/performance fees into `owed_fees'` at `tx_lower` (requiring Valuation v2 on `ManagedVault` only when `state.health == Healthy && S > 0`; zero `fee_output`!).
+       - If `(old.management_bps > 0 || old.performance_bps > 0) && state.fees != None`: enforce `tx_upper - tx_lower <= old.max_tx_validity_ms` when `old.management_bps > 0`, and accrue old management/performance fees into `owed_fees'` at `tx_lower` (requiring Valuation v1 on `ManagedVault` only when `state.health == Healthy && S > 0`; zero `fee_output`!).
        - If `(old.management_bps == 0 && new.management_bps > 0) || (old.management_bps == 0 && old.performance_bps == 0 && new.performance_bps > 0)`: enforce `tx_upper - tx_lower <= new.max_tx_validity_ms` (when `new.management_bps > 0`), require `tx_lower >= fs.last_fee_timestamp`, and explicitly set **`last_fee_timestamp' = tx_lower`** (so enabling fees never bills retroactively or bricks!). If `new.management_bps == 0`, clear `fee_mgmt_rem' = 0`.
-       - If `old.performance_bps == 0 && new.performance_bps > 0 && S > 0`: resolve live $E_0$ (via Valuation v2 on `ManagedVault` even if old fees were `0`), require $E_{\text{pre}} > 0$ (`state.health == Healthy`), and set `(hwm_num', hwm_den') = (E_pre + V_a, S_pre + V_s)` (`valid_uqty_pos`).
+       - If `old.performance_bps == 0 && new.performance_bps > 0 && S > 0`: resolve live $E_0$ (via Valuation v1 on `ManagedVault` even if old fees were `0`), require $E_{\text{pre}} > 0$ (`state.health == Healthy`), and set `(hwm_num', hwm_den') = (E_pre + V_a, S_pre + V_s)` (`valid_uqty_pos`).
      - **Safety Preconditions:**
        - Switching `ManagedVault -> DirectCustody`: requires `ms.deployed_value == 0 && ms.liabilities == 0 && ms.position_slots == []` AND **`without_underlying_and_ada(V_state) == {(P, "STATE"): 1}`** (zero residual Tier-1 receipt tokens!), setting `state'.managed = None`.
        - Proposed `terms`/`governance` MUST satisfy all genesis safety invariants (§2.4: `max_nav_deviation_bps > 0 => admin == Some(_)`, valid modes).
@@ -299,7 +299,7 @@ Requires `state.epoch == None || ep.phase == Open (0)` (except `Healthy -> Impai
 - **`TopUpReserve(added_lovelace)`:** Permissionless; requires `added_lovelace >= governance.min_reserve_topup_lovelace` and `tx.mint[P] == empty` (and `tx.mint[share_policy] == empty`).
 - **`CollectFees(claim: FeeClaimMode)`:**
   - `ClaimUnderlying(amount, fee_output)`: sweeps `1 <= amount <= min(owed_fees, idle_assets)` underlying directly to `fee_recipient` with `InlineDatum(state_input_ref)` (zero oracle needed on BOTH `DirectCustody` and `ManagedVault`; enforces zero share mint; permissionless when `amount == min(owed_fees, idle_assets)`, or `manager`/`admin` for partial claims!).
-  - `ClaimFeeShares(amount, fee_output)`: on **`DirectCustody`** vaults (when `epoch == None || ep.phase != Ready`), accrues any pending time/HWM fees and mints `s_fee >= 1` shares (`ceil`-settled!) to `fee_recipient` with `InlineDatum(state_input_ref)`. On **`ManagedVault`**, `ClaimFeeShares` runs exclusively via `managed_logic::CheckpointNAV(Some(ClaimFeeShares(...)))` (which validates Valuation v2).
+  - `ClaimFeeShares(amount, fee_output)`: on **`DirectCustody`** vaults (when `epoch == None || ep.phase != Ready`), accrues any pending time/HWM fees and mints `s_fee >= 1` shares (`ceil`-settled!) to `fee_recipient` with `InlineDatum(state_input_ref)`. On **`ManagedVault`**, `ClaimFeeShares` runs exclusively via `managed_logic::CheckpointNAV(Some(ClaimFeeShares(...)))` (which validates Valuation v1).
 
 ---
 

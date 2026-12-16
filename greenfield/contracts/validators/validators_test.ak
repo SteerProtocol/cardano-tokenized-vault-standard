@@ -2861,7 +2861,7 @@ test admin_logic_closing_dust_burn_rejects_managed_offchain_bypass() fail {
         receiver_output: None,
       },
     }
-  // Attack: omits Valuation v2 PortfolioNAV even though deployed_value == 500_000!
+  // Attack: omits Valuation v1 PortfolioNAV even though deployed_value == 500_000!
   let tx =
     Transaction {
       ..transaction.placeholder,
@@ -3234,7 +3234,7 @@ test cip113_issuance_rejects_genesis_share_policy_mint() fail {
   )
 }
 
-// --- Findings #13, #15, #16, #18, #19: ExecuteUpdate perf crystallization, PV10 overlap, CIP-119 ref_script, FinalizeClose CIP-113 sweep, Valuation v2 ---
+// --- Findings #13, #15, #16, #18, #19: ExecuteUpdate perf crystallization, PV10 overlap, CIP-119 ref_script, FinalizeClose CIP-113 sweep, Valuation v1 ---
 
 test lifecycle_execute_update_crystallizes_perf_only_and_syncs_timestamp() {
   let seed = ref_out(#"01", 0)
@@ -3555,9 +3555,9 @@ test lifecycle_finalize_close_rejects_missing_cip68_ref_burn() fail {
   )
 }
 
-// --- Coverage: sync Mint/Withdraw, Valuation v2 Mode 1, Admin TopUp/SetPause/Recapitalize/SetHealth, RegistryGuard, ClaimScript, Publish Guards ---
+// --- Coverage: sync Mint/Withdraw, Valuation v1 Mode 1, Admin TopUp/SetPause/Recapitalize/SetHealth, RegistryGuard, ClaimScript, Publish Guards ---
 
-test sync_logic_mint_and_withdraw_with_managed_valuation_v2() {
+test sync_logic_mint_and_withdraw_with_managed_valuation_v1() {
   let seed = ref_out(#"01", 0)
   let st_ref = ref_out(#"02", 0)
   let cfg_ref = ref_out(#"03", 0)

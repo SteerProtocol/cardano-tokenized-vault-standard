@@ -1,7 +1,7 @@
 /// Isolated CVS-3 Mode 1 Deterministic Valuation Provider for SundaeSwap V4 CLMM Pools (Plutus V3).
 ///
 /// Parameterized strictly by `SundaeV4PoolConfig` (never `vault_id`) and supports BOTH
-/// CVS-WIRE-3 Unified Valuation v2 claim kinds in one withdraw-zero script:
+/// CVS-WIRE-3 Unified Valuation v1 claim kinds in one withdraw-zero script:
 /// - **Tag 0 (`AssetPrice`):** Deterministic orientation-safe `target_asset` <-> `underlying`
 ///   single-band CLMM quotes (`ConvertToShares`, `ConvertToAssets`, `PreviewRedeem`) with
 ///   unique `(tag, input)` queries.

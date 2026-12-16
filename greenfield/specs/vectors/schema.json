@@ -1593,7 +1593,7 @@
         },
         {
           "title": "ManagedVault",
-          "description": "Managed vault with Valuation v2 validator, freshness bound, NAV deviation circuit-breaker, and allowlisted adapters.",
+          "description": "Managed vault with Valuation v1 validator, freshness bound, NAV deviation circuit-breaker, and allowlisted adapters.",
           "type": "object",
           "x-plutus-constr": 1,
           "x-cbor-tag": 122,
@@ -3067,7 +3067,7 @@
     },
     "price_assertion": {
       "title": "PriceAssertion",
-      "description": "Unified Valuation v2 conversion/preview assertion (Constr 0..5).",
+      "description": "Unified Valuation v1 conversion/preview assertion (Constr 0..5).",
       "oneOf": [
         {
           "title": "ConvertToShares",
@@ -3321,7 +3321,7 @@
     },
     "valuation_claim": {
       "title": "ValuationClaim",
-      "description": "Unified Valuation v2 claim: Constr 0 = AssetPrice, Constr 1 = PortfolioNAV.",
+      "description": "Unified Valuation v1 claim: Constr 0 = AssetPrice, Constr 1 = PortfolioNAV.",
       "oneOf": [
         {
           "title": "AssetPrice",
@@ -3432,7 +3432,7 @@
     },
     "valuation_envelope": {
       "title": "ValuationEnvelope",
-      "description": "Unified Valuation v2 withdraw-zero redeemer envelope. Consumers decode ONLY [magic, wire_version, claims, _] and never run bounded-data checks over opaque provider evidence.",
+      "description": "Unified Valuation v1 withdraw-zero redeemer envelope. Consumers decode ONLY [magic, wire_version, claims, _] and never run bounded-data checks over opaque provider evidence.",
       "type": "object",
       "x-plutus-constr": 0,
       "x-cbor-tag": 121,

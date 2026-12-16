@@ -245,7 +245,7 @@ batch_logic_redeemer = #6.121([
 
 1. **Reference Inputs:**
    - `ConfigDatum` UTxO at `Script(config.modules.config_guard)` holding `1 (vault_id, "CONFIG")` (Role-Before-Datum check). Require `config.modules.batch_logic == Some(own_script_hash)`.
-   - Optional Valuation v2 provider reference inputs (when `accounting_profile == ManagedVault(...)` in Tier 1).
+   - Optional Valuation v1 provider reference inputs (when `accounting_profile == ManagedVault(...)` in Tier 1).
    - Optional CIP-113 `protocol_params` / `RegistryNode` / substandard reference inputs (when `underlying_cip113 == Some(_)` or `share_profile == Cip113Programmable(_)`).
 2. **Spent Inputs:**
    - Singleton `StateDatum` UTxO at `state_input_ref` holding `1 (vault_id, "STATE")` at `Address(Script(modules.state_guard), terms.stake_ref)`, spent with `DelegateToLogic(own_script_hash)`.
@@ -254,7 +254,7 @@ batch_logic_redeemer = #6.121([
    - When CIP-113 escrowed assets are settled: the exact 1-to-1 paired companion PLB escrow UTxOs at `Address(Script(pl_base), Some(Inline(Script(modules.request_guard))))` (co-validated by `request_guard.withdraw`, §3.4), and when `terms.underlying_cip113 == Some(u_ref)` with non-zero vault underlying delta, the vault's companion custody UTxO(s) at `Address(Script(u_ref.programmable_logic_base), Some(Inline(Script(vault_id))))` (co-validated by `vault_mint.withdraw`, [CVS-CORE.md §4.2](./CVS-CORE.md)).
 3. **Withdrawals:**
    - `Withdraw(Script(own_script_hash)) = 0`.
-   - When `accounting_profile == ManagedVault(...)` and Tier 1 (`state.epoch == None`): `Withdraw(Script(valuation_validator)) = 0` carrying a valid `ValuationEnvelope`. *(In Tier 2 `Ready` phase, Valuation v2 is NOT required; §7.3.)*
+   - When `accounting_profile == ManagedVault(...)` and Tier 1 (`state.epoch == None`): `Withdraw(Script(valuation_validator)) = 0` carrying a valid `ValuationEnvelope`. *(In Tier 2 `Ready` phase, Valuation v1 is NOT required; §7.3.)*
    - When CIP-113 shares are minted/burned ($\Delta S \neq 0$): `Withdraw(Script(sp.issuance_logic)) = 0` (NOT `transfer_validator` for mint/burn!).
    - When CIP-113 tokens are spent from PLB: `programmable_logic_global`, the token's `transfer_validator`, and the corresponding stake-credential withdraw script (`request_guard` and/or `vault_id`).
    - Optional `RoleAuth::WithdrawScript` withdrawal for settler authorization.
@@ -299,11 +299,11 @@ Before pricing any request, `batch_logic` MUST verify:
 
 ### 4.3 Step 1 — Valuation, Circuit Breaker & Verbatim Fee Accrual
 
-*(For Tier 2 `Ready` draining batches, management/performance fee accrual and Valuation v2 are **SKIPPED** here because they already executed once inside `LockEpochReady`; see §7.2–§7.3. The steps below apply to Tier 1 `batch_logic`.)*
+*(For Tier 2 `Ready` draining batches, management/performance fee accrual and Valuation v1 are **SKIPPED** here because they already executed once inside `LockEpochReady`; see §7.2–§7.3. The steps below apply to Tier 1 `batch_logic`.)*
 
 1. **Compute Pre-Fee Net Equity $E_0$ (Zero Double-Subtraction of `ms.liabilities`!):**
    - **`DirectCustody (0)`:** `state.managed == None`, $E_0 = \text{state.idle\_assets}$.
-   - **`ManagedVault (1)` (`state.managed == Some(ms)`):** Verify Valuation v2 `PortfolioNAV` claim (`claim.vault_id == vault_id`, `claim.denom_asset == terms.underlying`, `claim.net_equity == claim.gross_assets - claim.total_liabilities`, strict half-open validity containment, TTL $\le \text{max\_valuation\_age\_ms}$) per [CVS-MANAGED.md](./CVS-MANAGED.md) and [CVS-CORE.md §4.2](./CVS-CORE.md):
+   - **`ManagedVault (1)` (`state.managed == Some(ms)`):** Verify Valuation v1 `PortfolioNAV` claim (`claim.vault_id == vault_id`, `claim.denom_asset == terms.underlying`, `claim.net_equity == claim.gross_assets - claim.total_liabilities`, strict half-open validity containment, TTL $\le \text{max\_valuation\_age\_ms}$) per [CVS-MANAGED.md](./CVS-MANAGED.md) and [CVS-CORE.md §4.2](./CVS-CORE.md):
      - **Mode 1 (`OnChainSnapshot(state_input_ref)`):**
        $$E_0 = \text{claim.net\_equity}$$
      - **Mode 2 (`StrategyNonceExternal(ms.strategy_nonce)`):**
@@ -581,7 +581,7 @@ Validation steps (strictly $O(|I| + N)$, using dynamic `own_hash` from `Withdraw
 ### 6.2 Hybrid Sync + Async Interleaving & Composability
 
 - **Hybrid Vaults (`(modes & 0x3) != 0 && (modes & 0xC) != 0`):** Under Tier 1 (`state.epoch == None`), synchronous `sync_logic` transactions ([CVS-SYNC.md](./CVS-SYNC.md)) and asynchronous `batch_logic` transactions interleave freely on the singleton `StateDatum` sequence. Because pending requests live outside `State` and every `Batch` crystallizes fees and snapshots $(E_{\text{pre}}, S_{\text{pre}})$ atomically at execution time, sync and async flows share identical pricing fairness.
-- **No Blanket Withdrawal Bans:** Neither `request_guard`, `claim_script`, `batch_logic`, nor `epoch_logic` may assert `tx.withdrawals == []`. Multi-script transactions combining Valuation v2 providers, CIP-113 `issuance_logic` / `transfer_validator` hooks, `RoleAuth::WithdrawScript` multisigs/DAOs, and `batch_logic` / `claim_script` are natively supported, with cross-script double-satisfaction structurally eliminated by mandatory unique `InlineDatum` tagging (`own_out_ref`, `request_ref`, `claim_ref`; and `state_input_ref` on protocol `CollectFees` / `CheckpointNAV` payouts).
+- **No Blanket Withdrawal Bans:** Neither `request_guard`, `claim_script`, `batch_logic`, nor `epoch_logic` may assert `tx.withdrawals == []`. Multi-script transactions combining Valuation v1 providers, CIP-113 `issuance_logic` / `transfer_validator` hooks, `RoleAuth::WithdrawScript` multisigs/DAOs, and `batch_logic` / `claim_script` are natively supported, with cross-script double-satisfaction structurally eliminated by mandatory unique `InlineDatum` tagging (`own_out_ref`, `request_ref`, `claim_ref`; and `state_input_ref` on protocol `CollectFees` / `CheckpointNAV` payouts).
 
 ---
 
@@ -696,7 +696,7 @@ epoch_logic_redeemer = #6.121([
   - `ep.phase ∈ {Sealed (1), Realizing (2)}`, `state.health ∉ {Insolvent, Closing(_, True)}`.
   - When `state.health == Impaired` (or `Closing(_, False)`), require **`ep.total_sealed_deposits == 0`** *(if deposits were sealed before transitioning to `Impaired`, the curator/admin MUST `AbortEpoch` first!)*.
   - Finite half-open validity window `[tx_lower, tx_upper)`; if `terms.fees.management_bps > 0`, require `tx_upper - tx_lower <= terms.max_tx_validity_ms`.
-  - **Valuation v2 Binding (`ManagedVault`, `state.managed == Some(ms)`):** MUST include `Withdraw(Script(valuation_validator)) = 0` carrying a valid `PortfolioNAV` claim (`claim.vault_id == vault_id`, `claim.denom_asset == terms.underlying`, `claim.net_equity == claim.gross_assets - claim.total_liabilities`, freshness & `max_valuation_age_ms` enforced, true per-share virtual NAV `max_nav_deviation_bps` circuit breaker enforced against `(ms.nav_anchor_num, ms.nav_anchor_den)` per §4.3):
+  - **Valuation v1 Binding (`ManagedVault`, `state.managed == Some(ms)`):** MUST include `Withdraw(Script(valuation_validator)) = 0` carrying a valid `PortfolioNAV` claim (`claim.vault_id == vault_id`, `claim.denom_asset == terms.underlying`, `claim.net_equity == claim.gross_assets - claim.total_liabilities`, freshness & `max_valuation_age_ms` enforced, true per-share virtual NAV `max_nav_deviation_bps` circuit breaker enforced against `(ms.nav_anchor_num, ms.nav_anchor_den)` per §4.3):
     - **Mode 3 — `EpochAttested(ep.epoch_id, sealed_seq, ms.strategy_nonce)`** (where `Some(sealed_seq) = ep.sealed_sequence` — cryptographically binds the attestation to the exact post-unwind `ms.strategy_nonce`, preventing pre-unwind attestation replay!):
       $$E_0 = \text{state.idle\_assets} + \text{claim.net\_equity}, \qquad \text{ms}'.\text{deployed\_value} = \text{claim.gross\_assets}, \qquad \text{ms}'.\text{liabilities} = \text{claim.total\_liabilities}$$
     - **OR Mode 1 — `OnChainSnapshot(state_input_ref)`** *(explicitly permitted **even when `ms.position_slots != []`** whenever supported by `valuation_validator`!)*:
@@ -763,7 +763,7 @@ While `state.epoch == Some(ep)` and `ep.phase == Ready (3)`, `batch_logic` drain
    $$\text{ep.epoch\_id} \ge \text{req\_ep}$$
    *(Prevents re-settling a same-epoch remainder whose `epoch_id == Some(ep.epoch_id + 1)` inside epoch `ep.epoch_id`, while ensuring a remainder or delayed request is **never stranded** if it misses one epoch!)*
 2. **Zero Time/HWM Fee Accrual & Fixed Locked Anchor `(locked_epoch_x, locked_epoch_y)`:**
-   - Every `Ready`-phase `batch_logic` tx **SKIPS** management & performance fee accrual (and NO Valuation v2 withdrawal is required!): `state'.fees = None` when `state.fees == None`; when `state.fees == Some(fs)`, `fs.last_fee_timestamp`, `fs.fee_mgmt_rem`, `fs.hwm_num`, and `fs.hwm_den` are preserved unchanged from `LockEpochReady` — **EXCEPT** (a) entry and exit fees from the draining batch add directly into **`fs'.owed_fees = fs.owed_fees + F_in + F_out`** ($\le U$), (b) if $S_{\text{post}} == 0$, apply the full-exit accumulator reset **`fs'.fee_mgmt_rem = 0`** (preserving `fs'.owed_fees` for protocol `CollectFees(ClaimUnderlying)` sweep!), and (c) apply the re-entry HWM ratchet `(fs'.hwm_num, fs'.hwm_den) = (E_post + V_a, S_post + V_s)` **ONLY** when $S_0 == 0 \land S_{\text{post}} > 0 \land \text{ep.locked\_epoch\_y} == V_s$ (preventing 2x HWM corruption when redemptions drain to $0$ before deposits in the same `Ready` epoch).
+   - Every `Ready`-phase `batch_logic` tx **SKIPS** management & performance fee accrual (and NO Valuation v1 withdrawal is required!): `state'.fees = None` when `state.fees == None`; when `state.fees == Some(fs)`, `fs.last_fee_timestamp`, `fs.fee_mgmt_rem`, `fs.hwm_num`, and `fs.hwm_den` are preserved unchanged from `LockEpochReady` — **EXCEPT** (a) entry and exit fees from the draining batch add directly into **`fs'.owed_fees = fs.owed_fees + F_in + F_out`** ($\le U$), (b) if $S_{\text{post}} == 0$, apply the full-exit accumulator reset **`fs'.fee_mgmt_rem = 0`** (preserving `fs'.owed_fees` for protocol `CollectFees(ClaimUnderlying)` sweep!), and (c) apply the re-entry HWM ratchet `(fs'.hwm_num, fs'.hwm_den) = (E_post + V_a, S_post + V_s)` **ONLY** when $S_0 == 0 \land S_{\text{post}} > 0 \land \text{ep.locked\_epoch\_y} == V_s$ (preventing 2x HWM corruption when redemptions drain to $0$ before deposits in the same `Ready` epoch).
    - Every deposit and redemption in every draining batch prices strictly against `(X, Y) = (ep.locked_epoch_x, ep.locked_epoch_y)` (zero inter-batch price drift, zero rounding deadlock!).
    - Current pre-batch holder equity for `max_backing` and post-batch solvency (`E_post > 0 || (E_post == 0 && S_post == 0)`) is $E_{\text{pre}} = \text{state.idle\_assets} + \text{deployed}_0 - \text{liabilities}_0 - \text{owed\_fees}_0$ (where `deployed_0 = ms.deployed_value`, `liabilities_0 = ms.liabilities` when `state.managed == Some(ms)` else `0`, and `owed_fees_0 = fs.owed_fees` when `state.fees == Some(fs)` else `0`), while `state.managed` (`ms.nav_anchor_num`, `ms.nav_anchor_den`, `ms.deployed_value`, `ms.liabilities`, `ms.strategy_nonce`, `ms.position_slots`) and `(ep.locked_epoch_x, ep.locked_epoch_y)` remain strictly unchanged across all draining batches.
 3. **Deposits ($i \in D$):** Settled at 100% full fill (`filled_i = offered_i`, `rem_i = 0`, `entry.remainder_output == None`).

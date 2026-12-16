@@ -1,5 +1,5 @@
 /// Comprehensive positive & negative tests for `epoch_batch_logic` (`CVS-ASYNC §7.3–§7.4, §8`, v3.4):
-/// - ManagedVault Ready-phase mixed deposit + full redemption (zero Valuation v2, zero mgmt/perf accrual,
+/// - ManagedVault Ready-phase mixed deposit + full redemption (zero Valuation v1, zero mgmt/perf accrual,
 ///   locked (X_lock, Y_lock) pricing, F_in + F_out into owed_fees, ManagedState preserved verbatim)
 /// - Pro-rata partial fill split (complementary slippage ceil/max(1,floor), settler fee split,
 ///   anti-griefing carry_rem >= floor(carry * rem / offered), epoch_id = Some(ep_id + 1),
@@ -406,7 +406,7 @@ fn base_ms() -> ManagedState {
 }
 
 // ----------------------------------------------------------------------------
-// 1. Mixed Deposit + Full Redemption on ManagedVault (Zero Valuation v2, Zero Mgmt/Perf Accrual!)
+// 1. Mixed Deposit + Full Redemption on ManagedVault (Zero Valuation v1, Zero Mgmt/Perf Accrual!)
 // ----------------------------------------------------------------------------
 
 test batch_ready_managed_mixed_deposit_and_full_redemption_ok() {

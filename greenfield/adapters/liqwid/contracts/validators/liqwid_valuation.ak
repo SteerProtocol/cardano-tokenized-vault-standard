@@ -1,7 +1,7 @@
 /// Isolated CVS-3 Mode 1 Deterministic Valuation Provider for Liqwid V2 `qToken` Markets (Plutus V3).
 ///
 /// Parameterized strictly by `LiqwidMarketConfig` (never `vault_id`) and supports BOTH
-/// CVS-WIRE-3 Unified Valuation v2 claim kinds in one withdraw-zero script:
+/// CVS-WIRE-3 Unified Valuation v1 claim kinds in one withdraw-zero script:
 /// - **Tag 0 (`AssetPrice`):** Deterministic `qToken` quotes (`ConvertToShares`, `ConvertToAssets`,
 ///   `PreviewRedeem`) denominated in `config.underlying` with unique `(tag, input)` queries.
 /// - **Tag 1 (`PortfolioNAV`, `OnChainSnapshot(state_ref)`):** Deterministic 1-tx vault NAV for any

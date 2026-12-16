@@ -1,4 +1,4 @@
-# CVS-MANAGED: Managed Vault Accounting, Strategy Custody & Unified Valuation v2 Specification (CVS-WIRE-3)
+# CVS-MANAGED: Managed Vault Accounting, Strategy Custody & Unified Valuation v1 Specification (CVS-WIRE-3)
 
 **Status:** Normative Draft v3.4 (Unified `owed_fees` Final Pre-Implementation Baseline)  
 **Wire Version:** `CVS-WIRE-3` (`magic = 0x43545653`, `wire_version = 3`)  
@@ -8,13 +8,13 @@
 
 ## 1. Scope, Accounting Perimeter & Hybrid Custody
 
-`CVS-MANAGED` normatively specifies how a Cardano Vault Standard (CVS-3) vault configured with `terms.accounting_profile == ManagedVault(...)` deploys capital into external Cardano protocols (or off-chain/cross-chain venues), accounts for strategy cash flows without manipulable manual PnL, prevents UTxO custody collisions, enforces an anchored per-share NAV circuit breaker, and computes live Net Asset Value (NAV) via **Unified Valuation v2**.
+`CVS-MANAGED` normatively specifies how a Cardano Vault Standard (CVS-3) vault configured with `terms.accounting_profile == ManagedVault(...)` deploys capital into external Cardano protocols (or off-chain/cross-chain venues), accounts for strategy cash flows without manipulable manual PnL, prevents UTxO custody collisions, enforces an anchored per-share NAV circuit breaker, and computes live Net Asset Value (NAV) via **Unified Valuation v1**.
 
 A vault enables the managed profile in `ConfigDatum.terms.accounting_profile` ([wire.cddl §1](./vectors/wire.cddl)):
 
 ```text
 accounting_profile = Constr 1 [
-  valuation_validator   : hash28,     ; Withdraw-zero Unified Valuation v2 provider script
+  valuation_validator   : hash28,     ; Withdraw-zero Unified Valuation v1 provider script
   max_valuation_age_ms  : posix_ms,   ; Mandatory upper bound on claim.validity TTL
   max_nav_deviation_bps : bps,        ; 0 = disabled; >0 = per-share virtual NAV circuit breaker vs anchor
   allowed_adapters      : [* hash28]  ; 0..16 allowlisted strategy adapter withdraw-zero scripts
@@ -56,7 +56,7 @@ For a `ManagedVault`, `StateDatum` carries core fields `(idle_assets, economic_s
      - On strategy transitions (`Allocate`, `Unwind`, `Harvest`, `Rebalance`), every non-underlying, non-ADA asset policy on `StateDatum` **not** explicitly governed by the participating `adapter_hash` MUST remain strictly unchanged, and `1 (vault_id, "STATE")` is ALWAYS preserved.
 
 2. **Unified Net Equity Identity ($E \in \text{SQty}$) — Zero Double-Counting of Liabilities:**
-   Across **all three** Unified Valuation v2 modes (§4.4), every `PortfolioNAV` claim satisfies:
+   Across **all three** Unified Valuation v1 modes (§4.4), every `PortfolioNAV` claim satisfies:
    $$\text{claim.net\_equity} == \text{claim.gross\_assets} - \text{claim.total\_liabilities}$$
    and live equity $E$ is defined unambiguously with **zero double-counting of `ms.liabilities`**:
    - **Mode 1 (`OnChainSnapshot(state_ref)`):** `claim.gross_assets` is total vault gross (idle + Tier-1 receipts + Tier-2 slots, excluding `storage_lovelace`); `claim.total_liabilities` is all external liabilities:
@@ -232,7 +232,7 @@ Moves liquid underlying from `StateDatum.idle_assets` (or the CIP-113 companion 
 Returns capital from an external position or Tier-1 fungible receipt back into `StateDatum.idle_assets`, performs a partial slot unwind, or transitions a Tier-1 receipt (such as an async DEX LP token) into a tracked Tier-2 async withdraw order (`PositionSlot`) across **all** health states.
 
 > **Security Hardening (Elimination of Arbitrary `realized_pnl`):**  
-> `Unwind` takes **NO `realized_pnl` parameter**. It executes a strictly neutral cash-vs-book transfer (`idle_assets' = idle_assets + returned_assets`, `ms'.deployed_value = ms.deployed_value - returned_assets`, preserving anchored book equity $E' == E_{\text{prev}}$). This completely eliminates book-equity manipulation by a compromised manager or permissionless post-deadline recoverer. Objective mark-to-market P&L, circuit-breaker `Impaired` trips, and `Insolvent` transitions are settled exclusively by Unified Valuation v2 (`CheckpointNAV` or `LockEpochReady`).
+> `Unwind` takes **NO `realized_pnl` parameter**. It executes a strictly neutral cash-vs-book transfer (`idle_assets' = idle_assets + returned_assets`, `ms'.deployed_value = ms.deployed_value - returned_assets`, preserving anchored book equity $E' == E_{\text{prev}}$). This completely eliminates book-equity manipulation by a compromised manager or permissionless post-deadline recoverer. Objective mark-to-market P&L, circuit-breaker `Impaired` trips, and `Insolvent` transitions are settled exclusively by Unified Valuation v1 (`CheckpointNAV` or `LockEpochReady`).
 
 **Normative Rules:**
 1. **Health, Epoch Isolation & Adapter Binding:**
@@ -254,7 +254,7 @@ Returns capital from an external position or Tier-1 fungible receipt back into `
    $$\text{idle\_assets}' = \text{idle\_assets} + \text{returned\_assets}$$
    $$\text{ms}'.\text{deployed\_value} = \text{ms.deployed\_value} - \text{returned\_assets}$$
    $$\text{ms}'.\text{strategy\_nonce} = \text{ms.strategy\_nonce} + 1$$
-   - `ms'.deployed_value` is checked within signed `SQty` bounds ($[-(2^{128} - 1),\, 2^{128} - 1]$) and MUST NOT be clamped to `0` (if an unwind returns cash exceeding prior anchored gross due to realized profit, `ms'.deployed_value` temporarily goes negative until the next Valuation v2 mark reconciles actual external gross); `idle_assets' <= U` and `ms'.strategy_nonce <= U`.
+   - `ms'.deployed_value` is checked within signed `SQty` bounds ($[-(2^{128} - 1),\, 2^{128} - 1]$) and MUST NOT be clamped to `0` (if an unwind returns cash exceeding prior anchored gross due to realized profit, `ms'.deployed_value` temporarily goes negative until the next Valuation v1 mark reconciles actual external gross); `idle_assets' <= U` and `ms'.strategy_nonce <= U`.
    - Book equity is strictly preserved: $E' = \text{idle\_assets}' + \text{ms}'.\text{deployed\_value} - \text{ms}'.\text{liabilities} == E_{\text{prev}}$.
    - `(ms'.nav_anchor_num, ms'.nav_anchor_den) == (ms.nav_anchor_num, ms.nav_anchor_den)` (unchanged), `ms'.liabilities == ms.liabilities`, `state'.economic_supply == state.economic_supply`, `state'.fees == state.fees`, `state'.storage_lovelace == state.storage_lovelace`, `state'.health == state.health`.
    - Physical custody on `tx.outputs[so_ix]` (or CIP-113 companion custody UTxO) increases by exact `+returned_assets` of `terms.underlying`.
@@ -281,7 +281,7 @@ Realizes external yield (lending interest, liquidity mining rewards converted to
      $$\text{ms}'.\text{deployed\_value} = \text{ms.deployed\_value}$$
      Let `owed_fees` denote `fs.owed_fees` when `state.fees == Some(fs)` (else `0`), post-harvest holder cash equity be $E_{\text{pre}} = \text{idle\_assets}' - \text{owed\_fees}$, and $S_{\text{pre}} = \text{state.economic\_supply}$. Strictly when **`state.health == Healthy && ms.deployed_value == 0 && ms.liabilities == 0`** (100%-cash vault with zero stale book value) AND $(E_{\text{pre}} > 0 \lor (E_{\text{pre}} == 0 \land S_{\text{pre}} == 0))$, update the per-share NAV anchor (checked within `UQtyPos`):
      $$(\text{ms}'.\text{nav\_anchor\_num},\, \text{ms}'.\text{nav\_anchor\_den}) = (E_{\text{pre}} + V_a,\; S_{\text{pre}} + V_s)$$
-     *(Whenever `state.health != Healthy`, OR `ms.deployed_value != 0`, OR `ms.liabilities != 0`, OR $E_{\text{pre}} \le 0 \land S_{\text{pre}} > 0$, preserve `(ms'.nav_anchor_num, ms'.nav_anchor_den) == (ms.nav_anchor_num, ms.nav_anchor_den)` unchanged so stale `deployed_value` or an impaired-state harvest can never corrupt `nav_anchor` or bypass `max_nav_deviation_bps` — let `CheckpointNAV` re-anchor against live Valuation v2!)*
+     *(Whenever `state.health != Healthy`, OR `ms.deployed_value != 0`, OR `ms.liabilities != 0`, OR $E_{\text{pre}} \le 0 \land S_{\text{pre}} > 0$, preserve `(ms'.nav_anchor_num, ms'.nav_anchor_den) == (ms.nav_anchor_num, ms.nav_anchor_den)` unchanged so stale `deployed_value` or an impaired-state harvest can never corrupt `nav_anchor` or bypass `max_nav_deviation_bps` — let `CheckpointNAV` re-anchor against live Valuation v1!)*
    - **If `is_new_yield == False (0)`** (previously marked-up accrued yield converted from external position into liquid cash):
      $$\text{ms}'.\text{deployed\_value} = \text{ms.deployed\_value} - \text{harvested\_assets}$$
      `ms'.nav_anchor_num == ms.nav_anchor_num`, `ms'.nav_anchor_den == ms.nav_anchor_den` *(signed `SQty`, never clamped to `0`; anchored book equity and per-share NAV anchor remain strictly neutral with zero double-counting)*.
@@ -307,7 +307,7 @@ Atomically swaps Tier-1 fungible receipts on `StateDatum`, rolls an external pos
    - `state'.fees == state.fees`
    - `state'.storage_lovelace == state.storage_lovelace`
    - `state'.economic_supply == state.economic_supply`
-   - `ms'.deployed_value == ms.deployed_value`, `ms'.liabilities == ms.liabilities`, `(ms'.nav_anchor_num, ms'.nav_anchor_den) == (ms.nav_anchor_num, ms.nav_anchor_den)` (subsequent Valuation v2 mark updates NAV and anchor).
+   - `ms'.deployed_value == ms.deployed_value`, `ms'.liabilities == ms.liabilities`, `(ms'.nav_anchor_num, ms'.nav_anchor_den) == (ms.nav_anchor_num, ms.nav_anchor_den)` (subsequent Valuation v1 mark updates NAV and anchor).
    - `ms'.strategy_nonce == ms.strategy_nonce + 1 <= U`.
    - Value conservation and slippage bounds across external legs are enforced by the participating allowlisted adapter(s).
 5. **Zero-Mint Guard:** `tx.mint[vault_id] == empty` (and `tx.mint[share_policy] == empty` for CIP-113 shares).
@@ -316,7 +316,7 @@ Atomically swaps Tier-1 fungible receipts on `StateDatum`, rolls an external pos
 
 ### 3.6 Action `4`: `CheckpointNAV(fee_claim: option<fee_claim_mode>)`
 
-Synchronizes anchored book accounting (`ms.deployed_value`, `ms.liabilities`, `ms.nav_anchor_num`, `ms.nav_anchor_den`, `state.health`) with a fresh Unified Valuation v2 `PortfolioNAV` claim, enforces the true per-share virtual NAV circuit breaker (§3.7), accrues pending management/performance fees into `FeeState.owed_fees` per [CVS-CORE.md §5.1](./CVS-CORE.md), and optionally executes a bulk protocol fee claim (`ClaimUnderlying` or `ClaimFeeShares`, [CVS-CORE.md §5.2](./CVS-CORE.md)).
+Synchronizes anchored book accounting (`ms.deployed_value`, `ms.liabilities`, `ms.nav_anchor_num`, `ms.nav_anchor_den`, `state.health`) with a fresh Unified Valuation v1 `PortfolioNAV` claim, enforces the true per-share virtual NAV circuit breaker (§3.7), accrues pending management/performance fees into `FeeState.owed_fees` per [CVS-CORE.md §5.1](./CVS-CORE.md), and optionally executes a bulk protocol fee claim (`ClaimUnderlying` or `ClaimFeeShares`, [CVS-CORE.md §5.2](./CVS-CORE.md)).
 
 **Normative Rules:**
 1. **Epoch Isolation:** MUST be rejected whenever `state.epoch == Some(ep) && ep.phase == Ready (3)`.
@@ -412,9 +412,9 @@ To prevent compromised oracles, flash-manipulated feeds, chained user transactio
 
 ---
 
-## 4. Unified Valuation v2 (`ValuationEnvelope`, Withdraw-Zero)
+## 4. Unified Valuation v1 (`ValuationEnvelope`, Withdraw-Zero)
 
-Unified Valuation v2 replaces legacy ad-hoc oracle checks with a single composable withdraw-zero interface supporting **all three valuation paradigms** (`OnChainSnapshot` / `AssetPrice`, `StrategyNonceExternal`, and `EpochAttested`) under one uniform accounting scope.
+Unified Valuation v1 replaces legacy ad-hoc oracle checks with a single composable withdraw-zero interface supporting **all three valuation paradigms** (`OnChainSnapshot` / `AssetPrice`, `StrategyNonceExternal`, and `EpochAttested`) under one uniform accounting scope.
 
 ### 4.1 Wire Format & Single-Pass Consumer Rule
 
@@ -503,7 +503,7 @@ holds with exact algebraic identity (and when solvent and non-breaching/exempt, 
 
 ---
 
-### 4.5 Mode 1 — Deterministic On-Chain Valuation v2 (1-tx Sync & Async + Vault-of-Vaults)
+### 4.5 Mode 1 — Deterministic On-Chain Valuation v1 (1-tx Sync & Async + Vault-of-Vaults)
 
 Mode 1 values positions purely from on-chain Cardano reference inputs in a **single transaction** with zero off-chain oracle signers.
 

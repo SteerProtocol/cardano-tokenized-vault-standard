@@ -1,6 +1,6 @@
 /// Global Unparameterized Mode 1 Deterministic Vault-of-Vaults Valuation Provider (`CVS-MANAGED.md §4.5`).
 ///
-/// Supports BOTH Unified Valuation v2 claim kinds in one withdraw-zero script:
+/// Supports BOTH Unified Valuation v1 claim kinds in one withdraw-zero script:
 /// - **Case A (`AssetPrice`, Tag 0):** Prices any CVS-3 Child Vault A's fungible shares
 ///   (CIP-68 `(333)` or CIP-113 programmable) against read-only Child `CONFIG` + `STATE`
 ///   reference inputs across all 4 health states (`Healthy`, `Impaired`, `Insolvent`, `Closing`),

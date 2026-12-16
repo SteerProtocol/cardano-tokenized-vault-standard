@@ -304,10 +304,10 @@ describe("@cvs/schemas blueprint & pull_oracle_valuation applier", () => {
 });
 
 // ============================================================================
-// 2. Valuation v2 Preimages, WebCrypto Ed25519 & Mode 1 VoV Helpers
+// 2. Valuation v1 Preimages, WebCrypto Ed25519 & Mode 1 VoV Helpers
 // ============================================================================
 
-describe("Valuation v2 preimages, Ed25519 committee signing & Mode 1 VoV", () => {
+describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () => {
   it("computes exact networkDomain, Mode 2 (157B Ada) and Mode 3 (191B Ada) preimages", () => {
     const expected = blake2b256Hex(concatBytes([utf8ToBytes("CVS/NET/v3\0"), new Uint8Array([0, 0, 0, 1])]));
     assert.equal(computeNetworkDomain(1), expected);

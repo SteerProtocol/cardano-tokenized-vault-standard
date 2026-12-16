@@ -1,5 +1,5 @@
 /// Compact `unConstrData` projections, role/settler auth, `EpochState` codecs,
-/// Valuation v2 (Mode 1 & Mode 3 ONLY), and hardened 4-condition full-drain validation
+/// Valuation v1 (Mode 1 & Mode 3 ONLY), and hardened 4-condition full-drain validation
 /// shared by `epoch_logic` and `epoch_batch_logic` (`CVS-ASYNC §7`, v3.4).
 
 use aiken/builtin
@@ -485,7 +485,7 @@ fn find_unique_nav_claim(
   }
 }
 
-/// Resolve and validate a Valuation v2 `PortfolioNAV` claim strictly for `LockEpochReady` (`CVS-ASYNC §7.2`).
+/// Resolve and validate a Valuation v1 `PortfolioNAV` claim strictly for `LockEpochReady` (`CVS-ASYNC §7.2`).
 /// Accepts ONLY Mode 1 (`OnChainSnapshot(state_input_ref)`) OR Mode 3 (`EpochAttested(ep_id, sealed_seq, strategy_nonce)`).
 /// Explicitly REJECTS Mode 2 (`StrategyNonceExternal`)!
 /// Returns `(e_0, dep_next, liab_next)`.

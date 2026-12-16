@@ -21,7 +21,7 @@ npm install @cvs/tx @cvs/schemas @cvs/core
 - **Transaction Builders (`builders.ts`, `builders/managed.ts`, `builders/valuation.ts`, `builders/epoch.ts`, `builders/epoch-batch.ts`):**
   - Genesis & Factory: `buildPublishReferenceScriptTx`, `buildRegisterWithdrawScriptsTx`, `buildInitRegistryTx`, `buildInitializeVaultTx`, `buildUpdateRegistryTx`
   - Core Vault Flows: `buildSyncTx`, `buildSubmitRequestTx`, `buildSettleBatchTx`, `buildDeliverClaimsTx`, `buildRecoverRequestTx`, `buildRecoverRequestEscrowTx`
-  - Managed & Valuation v2: `buildAllocateTx`, `buildUnwindTx`, `buildHarvestTx`, `buildRebalanceTx`, `buildCheckpointNavTx`, `assembleSignedValuationEnvelope`, `verifySignedValuationEnvelope`, `signEd25519Raw`, `encodeMode2NavPreimage`, `encodeMode3NavPreimage`
+  - Managed & Valuation v1: `buildAllocateTx`, `buildUnwindTx`, `buildHarvestTx`, `buildRebalanceTx`, `buildCheckpointNavTx`, `assembleSignedValuationEnvelope`, `verifySignedValuationEnvelope`, `signEd25519Raw`, `encodeMode2NavPreimage`, `encodeMode3NavPreimage`
   - Tier-2 Pro-Rata Epochs: `buildSealEpochTx`, `buildBeginRealizingTx`, `buildLockEpochReadyTx`, `buildCompleteEpochTx`, `buildAbortEpochTx`, `buildEpochSettleBatchTx`
   - Admin & Lifecycle: `buildCollectFeesTx`, `buildSetPauseTx`, `buildSetHealthTx`, `buildProposeUpdateTx`, `buildExecuteUpdateTx`, `buildFinalizeCloseTx`
 - **Provider-Agnostic Adapter & Blaze Bridge (`adapter.ts`, `blaze.ts`):** `TxAdapter` interface, `BlazeTxAdapter`, `createBlazeCoreBridge`, `InMemoryMockTxAdapter`, `CARDANO_SLOT_CONFIGS`.

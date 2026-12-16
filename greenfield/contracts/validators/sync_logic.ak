@@ -2,7 +2,7 @@
 /// Implements `Deposit (0)`, `Mint (1)`, `Withdraw (2)`, `Redeem (3)` with:
 /// - Unified `owed_fees` (ZERO `fee_output` on user txs, pure share mint/burn!)
 /// - Full CIP-68 & CIP-113 programmable token support (underlying AND shares)
-/// - Valuation v2 (Mode 1 & Mode 2) + true per-share virtual NAV circuit breaker (immutable anchor)
+/// - Valuation v1 (Mode 1 & Mode 2) + true per-share virtual NAV circuit breaker (immutable anchor)
 /// - `Closing(_, False)` exit fee waiver (`effective_exit_bps = 0`) & pause auto-clear
 /// - Mandatory Tier-1 receipt conservation & `max_backing` on entry only
 

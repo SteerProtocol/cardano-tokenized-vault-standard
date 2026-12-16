@@ -1,7 +1,7 @@
 /// Parameterized M-of-N Ed25519 Pull-Oracle Valuation Provider (`CVS-MANAGED.md §4.6 & §4.7`).
 ///
 /// Supports Mode 2 (`StrategyNonceExternal`) and Mode 3 (`EpochAttested`) `PortfolioNAV`
-/// claims under Unified Valuation v2 (withdraw-zero). Never parameterized by `vault_id`
+/// claims under Unified Valuation v1 (withdraw-zero). Never parameterized by `vault_id`
 /// (100% acyclic), so a single deployed reference script serves unlimited vaults.
 ///
 /// Mandatory anti-testnet-replay protection: authenticates `1 (claim.vault_id, "CONFIG")`

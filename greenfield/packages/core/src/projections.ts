@@ -1,4 +1,4 @@
-// Opaque-body recovery & Valuation v2 projectors (CVS-ECOSYSTEM §5.2)
+// Opaque-body recovery & Valuation v1 projectors (CVS-ECOSYSTEM §5.2)
 // Decodes ONLY the outer envelope + header, keeping opaque `economic_body` / `evidence` untouched as raw CBOR!
 // STRICT: Zero Node globals, zero WASM.
 

@@ -9,8 +9,8 @@ A clean-slate, Cardano-native vault standard unifying **synchronous (ERC-4626)**
 - **Modular Plutus V3 Withdraw-Zero Topology (`18` Core Validators + `4` Isolated Reference Adapter Validators):**
   - Thin, unparameterized global spend guards (`state_guard`, `metadata_guard`, `factory.registry_guard`), multi-purpose guards (`config_guard`, `request_guard`, `claim_script` with `spend` + `withdraw`), and global withdraw-zero logic modules (`sync_logic`, `batch_logic`, `epoch_logic`, `epoch_batch_logic`, `managed_logic`, `admin_logic`, `lifecycle_logic`, `cvs_vault_pricer`), paired with tiny per-vault policies (`vault_mint` `2,474 B`, `cip113_issuance` `1,142 B`, `pull_oracle_valuation` `2,746 B`, `factory_mint` `4,423 B`).
   - All **22 compiled Plutus V3 validators** (`758` Aiken checks across core + Liqwid V2 + SundaeSwap V4) compile strictly below Cardano's `16,384 B` transaction size ceiling (and CI's `< 16,000 B` gate) under `aiken build --trace-level silent`.
-- **Unified Valuation v2 (3 Composable Modes):**
-  1. **Deterministic On-Chain Valuation v2** (`AssetPrice` & `PortfolioNAV` withdraw-zero, single-pass decode, Vault-of-Vaults via `cvs_vault_pricer.ak`, plus isolated protocol valuators),
+- **Unified Valuation v1 (3 Composable Modes):**
+  1. **Deterministic On-Chain Valuation v1** (`AssetPrice` & `PortfolioNAV` withdraw-zero, single-pass decode, Vault-of-Vaults via `cvs_vault_pricer.ak`, plus isolated protocol valuators),
   2. **Pull-Oracle Signed External NAV** (`pull_oracle_valuation.ak`, `strategy_nonce`-bound Ed25519 committee envelopes, authenticated `POST /v1/internal/nav-snapshots`), and
   3. **Epoch-Gated Attested NAV** (`epoch_logic.ak` + `epoch_batch_logic.ak`, fee-protected solvency bounds & Tier-2 pro-rata draining).
 - **First-Class Cardano Standards:** **CIP-68 `(100)`/`(333)`** share tokens by default, optional **CIP-25** metadata, optional **CIP-113** programmable share profile, unconditional **CIP-113 underlying asset** support, and **ADA staking** on vault state.
@@ -22,7 +22,7 @@ A clean-slate, Cardano-native vault standard unifying **synchronous (ERC-4626)**
 
 | Component | Path | Runtime Profile | Scope |
 |---|---|---|---|
-| **Core Plutus V3 Contracts** | [contracts/](./contracts/) | Aiken `v1.1.22` / Plutus V3 | `18` compiled validators (`54` handlers, `705` Aiken checks) covering Direct Custody, Sync (4626), Tier-1 Async (7540), Tier-2 Pro-Rata Epochs, Managed Vaults, Valuation v2, Claims, Recovery, Factory/Registry, CIP-68, CIP-113, Admin, and Lifecycle. See [contracts/BUDGETS.md](./contracts/BUDGETS.md). |
+| **Core Plutus V3 Contracts** | [contracts/](./contracts/) | Aiken `v1.1.22` / Plutus V3 | `18` compiled validators (`54` handlers, `705` Aiken checks) covering Direct Custody, Sync (4626), Tier-1 Async (7540), Tier-2 Pro-Rata Epochs, Managed Vaults, Valuation v1, Claims, Recovery, Factory/Registry, CIP-68, CIP-113, Admin, and Lifecycle. See [contracts/BUDGETS.md](./contracts/BUDGETS.md). |
 | **`@cvs/core`** | [packages/core/](./packages/core/) | Browser/Edge SDK (no server-only Node APIs) | 128-bit exact vault & Tier-2 pro-rata math, bounded `PlutusData` CBOR engine, `@noble/hashes` Blake2b/SHA-256/HMAC-SHA256/hex, `@scure/base` Bech32, and opaque-body recovery projectors. |
 | **`@cvs/schemas`** | [packages/schemas/](./packages/schemas/) | Browser/Edge SDK (no server-only Node APIs) | `CVS-WIRE-3` datum/redeemer codecs (Tags `0..7`), CIP-68 metadata codecs, and CIP-57 blueprint loader with `@lucid-evolution/uplc` WASM parameterization (`moduleSetFromBlueprint`). |
 | **`@cvs/client`** | [packages/client/](./packages/client/) | Browser/Edge SDK (no server-only Node APIs) | Typed OpenAPI v1 HTTP client (`CvsClient`) backed by `openapi-typescript` generated schemas, `expectedBasis` optimistic concurrency retries, local `@cvs/core` quote cross-verification, and `@noble/hashes` HMAC/Bearer `publishNavSnapshot`. |
@@ -79,12 +79,12 @@ If you bundle `@cvs/*` SDKs alongside WASM or Node-polyfill-backed Cardano libra
 |---|---|
 | [AUDIT_HANDOFF.md](./AUDIT_HANDOFF.md) | External security audit handoff: scope freeze, SHA-256 blueprint hashes & all 22 validator hashes/sizes, threat model & invariant checklist, reproducible verification commands, and repo-promotion checklist. |
 | [ROADMAP.md](./ROADMAP.md) | 18-item work-item registry, release trains, and cross-dependency DAG (`16/18` Done, `2/18` Code Complete pending funded Preview/Preprod credentials). |
-| [contracts/BUDGETS.md](./contracts/BUDGETS.md) | Silent-trace compiled script sizes and worst-case Plutus V3 ExUnits benchmarks across Core, Managed, Valuation v2, and Tier-2 Epoch flows. |
+| [contracts/BUDGETS.md](./contracts/BUDGETS.md) | Silent-trace compiled script sizes and worst-case Plutus V3 ExUnits benchmarks across Core, Managed, Valuation v1, and Tier-2 Epoch flows. |
 | [deployments/README.md](./deployments/README.md) | Preview, Preprod, Mainnet, CIP-113, and local Yaci DevKit deployment runbook for `cvs-deploy`. |
 | [specs/CVS-CORE.md](./specs/CVS-CORE.md) | Core accounting kernel, 128-bit integer bounds, fees, `Credential`/`RoleAuth` governance, ADA staking, insolvency/closure state machine, and withdraw-zero topology. |
-| [specs/CVS-SYNC.md](./specs/CVS-SYNC.md) | ERC-4626 synchronous `Deposit`/`Mint`/`Withdraw`/`Redeem`, hybrid-mode rules, `max*` bounds, and 1-tx Valuation v2 composition. |
+| [specs/CVS-SYNC.md](./specs/CVS-SYNC.md) | ERC-4626 synchronous `Deposit`/`Mint`/`Withdraw`/`Redeem`, hybrid-mode rules, `max*` bounds, and 1-tx Valuation v1 composition. |
 | [specs/CVS-ASYNC.md](./specs/CVS-ASYNC.md) | ERC-7540 opaque-body `Request` & recovery, lean full-fill `Batch` settlement, $O(N)$ `FundedClaim`/`DirectDelivery`, and Tier-2 Pro-Rata Epoch Realization. |
-| [specs/CVS-MANAGED.md](./specs/CVS-MANAGED.md) | Hybrid custody, `strategy_nonce`, curator `Allocate`/`Unwind`/`Harvest`/`Rebalance`, Unified Valuation v2 (all 3 modes), Vault-of-Vaults, and protocol adapter contracts. |
+| [specs/CVS-MANAGED.md](./specs/CVS-MANAGED.md) | Hybrid custody, `strategy_nonce`, curator `Allocate`/`Unwind`/`Harvest`/`Rebalance`, Unified Valuation v1 (all 3 modes), Vault-of-Vaults, and protocol adapter contracts. |
 | [specs/CVS-ECOSYSTEM.md](./specs/CVS-ECOSYSTEM.md) | Per-curator Factory & Registry blueprint, CIP-68/CIP-25/CIP-113 integration, `@cvs/tx` verifier, and `@cvs/indexer` OpenAPI `v1`. |
 | [specs/openapi/cvs-api-v1.yaml](./specs/openapi/cvs-api-v1.yaml) | Normative OpenAPI 3.1.0 contract (`11` paths, `76` schemas). |
 | [specs/vectors/wire.cddl](./specs/vectors/wire.cddl) | Single-source-of-truth CDDL for all `CVS-WIRE-3` datums, redeemers, and `ValuationEnvelope` v2. |

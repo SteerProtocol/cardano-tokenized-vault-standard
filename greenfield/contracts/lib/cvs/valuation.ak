@@ -1,4 +1,4 @@
-/// Unified Valuation v2 consumer helper (`CVS-CORE §4.2` + `CVS-MANAGED §3`).
+/// Unified Valuation v1 consumer helper (`CVS-CORE §4.2` + `CVS-MANAGED §3`).
 /// Decodes ONLY `[magic, wire_version, claims, _evidence]` — never inspects opaque evidence!
 
 use aiken/builtin

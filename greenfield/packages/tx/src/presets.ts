@@ -2,7 +2,7 @@
 // - validatePresetConfig     (1-to-1 mirror of `lib/cvs/config.ak::valid_config_bundle`)
 // - cvsPresets.syncVault     (Level 1 DirectCustody sync ERC-4626, CIP-68 or CIP-113)
 // - cvsPresets.asyncVault    (Level 1 lean full-fill ERC-7540, optional Tier-2 Epoch upgrade)
-// - cvsPresets.managedVault  (Level 2 ManagedVault + Valuation v2 + per-share virtual NAV CB)
+// - cvsPresets.managedVault  (Level 2 ManagedVault + Valuation v1 + per-share virtual NAV CB)
 // STRICT: Zero Node globals, zero WASM.
 
 import {
@@ -636,7 +636,7 @@ export const cvsPresets = {
     return { terms, modules, governance };
   },
 
-  /** Level 2 ManagedVault + Hybrid Custody + Unified Valuation v2 + Per-Share Virtual NAV Circuit Breaker. */
+  /** Level 2 ManagedVault + Hybrid Custody + Unified Valuation v1 + Per-Share Virtual NAV Circuit Breaker. */
   managedVault(
     p: BasePresetConfig & {
       readonly manager: RoleAuth;

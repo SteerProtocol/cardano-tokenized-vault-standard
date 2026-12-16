@@ -12,7 +12,7 @@ This document freezes the audit scope, deterministic Plutus V3 build artifacts, 
   1. **Core CVS-3 (`greenfield/contracts/`, `18` validators / `54` handlers / `705` checks):**
      - Guards & Policies: `vault_mint`, `state_guard`, `config_guard`, `request_guard`, `claim_script`, `metadata_guard`, `cip113_issuance`, `factory.factory_mint`, `factory.registry_guard`.
      - Core Logic Modules: `sync_logic`, `batch_logic`, `admin_logic`, `lifecycle_logic`.
-     - Managed Vaults & Valuation v2: `managed_logic`, `pull_oracle_valuation`, `cvs_vault_pricer`.
+     - Managed Vaults & Valuation v1: `managed_logic`, `pull_oracle_valuation`, `cvs_vault_pricer`.
      - Tier-2 Pro-Rata Epochs: `epoch_logic`, `epoch_batch_logic`.
   2. **Liqwid V2 `qToken` Reference Adapter (`greenfield/adapters/liqwid/contracts/`, `2` validators / `6` handlers / `31` checks):**
      - `liqwid_adapter` (custody & withdraw-zero adapter pinned to `expected_managed_logic`), `liqwid_valuation` (Mode 1 `AssetPrice` + `PortfolioNAV`).
@@ -100,7 +100,7 @@ Auditors should pay highest attention to the following cross-validator and off-c
    - Virtual-offset ERC-4626 rounding always favors the vault (deposits/mints round against user; withdrawals/redemptions round against user).
    - `LockEpochReady` enforces fee-protected solvency (`owed_fees_post + g <= idle_assets`) and Mode 1/3 valuation freshness + `strategy_nonce` binding.
    - `epoch_batch_logic` enforces exact pro-rata scaling (`floor(requested * fill_num / fill_den)`) and preserves remainder UTxOs (including CIP-113 4-output escrow splits).
-4. **Valuation v2 Freshness & External Dependency Invalidation (`pull_oracle_valuation`, `cvs_vault_pricer`, `@cvs/indexer`):**
+4. **Valuation v1 Freshness & External Dependency Invalidation (`pull_oracle_valuation`, `cvs_vault_pricer`, `@cvs/indexer`):**
    - Mode 2/3 `ValuationEnvelope` preimages are domain-separated (`CVS-VAL-v2`), bound to `vault_id`, `strategy_nonce`, `valid_from`/`valid_to`, and threshold Ed25519 committee keys.
    - `@cvs/indexer` tracks `nav_snapshot_deps` and `spent_nav_dep_utxos` rollback-safely so any external UTxO movement immediately invalidates cached snapshots.
    - `sundaeswap_v4_valuation` enforces orientation-safe CLMM math, cumulative multi-slot liquidation impact capped by reserves, `band_config_hash`/`fee_config_hash` pinning, and `uqty_max` cumulative overflow protection.

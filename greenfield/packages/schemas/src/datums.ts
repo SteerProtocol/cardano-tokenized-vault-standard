@@ -1259,7 +1259,7 @@ export function decodeClaimEscrowDatum(pd: PlutusData): ClaimEscrowDatum {
 }
 
 // ----------------------------------------------------------------------------
-// Valuation v2 Envelope
+// Valuation v1 Envelope
 // ----------------------------------------------------------------------------
 
 export function encodeValidityWindow(w: ValidityWindow): PlutusData {

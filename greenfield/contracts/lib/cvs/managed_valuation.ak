@@ -1,4 +1,4 @@
-/// Managed-vault Unified Valuation v2 consumer (`CVS-MANAGED §3.6, §4.4, §4.7`).
+/// Managed-vault Unified Valuation v1 consumer (`CVS-MANAGED §3.6, §4.4, §4.7`).
 /// Supports Mode 1 (`OnChainSnapshot`), Mode 2 (`StrategyNonceExternal`), AND
 /// Mode 3 (`EpochAttested`) whenever `state.epoch` is in `Sealed (1)` or `Realizing (2)`.
 /// Uses compact `builtin.un_constr_data` projection across `ValuationEnvelope`, `PortfolioNAV`,

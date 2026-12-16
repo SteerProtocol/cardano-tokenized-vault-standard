@@ -295,7 +295,7 @@ export interface ClaimEscrowDatum {
   readonly requestRef: OutputReference;
 }
 
-// Valuation v2 types
+// Valuation v1 types
 export interface ValidityWindow {
   readonly validFrom: bigint;
   readonly validTo: bigint;

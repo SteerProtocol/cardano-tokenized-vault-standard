@@ -1,7 +1,7 @@
 /// Global unparameterized Tier-2 Pro-Rata Epoch Batch Draining Module (`CVS-ASYNC §7.3–§7.4`, v3.4).
 /// Paired with `epoch_logic` (`modules.batch_logic == Some(own_hash) && modules.epoch_logic != None`):
 /// - Executes ONLY while `state.epoch == Some(ep)` with `ep.phase == EpochReady (3)`
-/// - Skips Valuation v2, NAV circuit breaker, and management/HWM fee accrual (done once in `LockEpochReady`)
+/// - Skips Valuation v1, NAV circuit breaker, and management/HWM fee accrual (done once in `LockEpochReady`)
 /// - Prices every deposit & redemption at locked `(ep.locked_epoch_x, ep.locked_epoch_y)` (zero inter-batch drift!)
 /// - Enforces strict `body.epoch_id == Some(req_ep)` with `req_ep <= ep.epoch_id`
 /// - Full-fill deposits (`100%`), pro-rata redemptions via `math.calc_partial_fill` (Sybil-proof floor-down cap)

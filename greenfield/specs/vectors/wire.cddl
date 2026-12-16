@@ -408,7 +408,7 @@ cvs_datum =
   / claim_escrow_datum
 
 ; ----------------------------------------------------------------------------
-; 4. Unified Valuation v2 (Withdraw-Zero Redeemer Envelope)
+; 4. Unified Valuation v1 (Withdraw-Zero Redeemer Envelope)
 ; ----------------------------------------------------------------------------
 ; Consumers decode ONLY [magic, wire_version, claims, _] and NEVER run
 ; bounded-data checks over opaque provider evidence!

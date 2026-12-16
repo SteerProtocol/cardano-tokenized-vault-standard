@@ -494,7 +494,7 @@ pub type ClaimEscrowDatum {
 }
 
 // ----------------------------------------------------------------------------
-// 4. Unified Valuation v2 (Withdraw-Zero Redeemer Envelope)
+// 4. Unified Valuation v1 (Withdraw-Zero Redeemer Envelope)
 // ----------------------------------------------------------------------------
 
 pub type PriceAssertion {
