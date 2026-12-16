@@ -4,7 +4,7 @@ This directory contains the unified technical whitepaper, custom vector figures,
 
 ## Publication Outputs
 
-- **[output/CVS-Whitepaper.pdf](./output/CVS-Whitepaper.pdf):** Typeset publication PDF (29 pages, 547 KiB, Charter + Helvetica Neue + STIX Two Math + Menlo, 8 embedded pure-vector plain-English figures, clickable Table of Contents and PDF bookmarks).
+- **[output/CVS-Whitepaper.pdf](./output/CVS-Whitepaper.pdf):** Typeset publication PDF (29 pages, 546 KiB, Charter + Helvetica Neue + STIX Two Math + Menlo, 8 embedded pure-vector plain-English figures, clickable Table of Contents and PDF bookmarks).
 - **[CVS-Whitepaper.md](./CVS-Whitepaper.md):** Canonical Markdown source (492 lines, ~12,080 words, 8 scannable tables, worked numerical walkthroughs, and 8 embedded vector SVG figures for native GitHub/Markdown viewing).
 
 ## Vector Figures (`figures/svg/` and `figures/pdf/`)

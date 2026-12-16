@@ -2,7 +2,7 @@
 title: "The Cardano Vault Standard (CVS-1, CVS-2, and CVS-3)"
 shorttitle: "CVS"
 subtitle: "A Unified Standard for Synchronous, Asynchronous, Epoch-Based, and Managed Tokenized Vaults on Cardano"
-version: "Draft 3.4 (CVS-WIRE-3)"
+version: "Version 1.0"
 date: "December 2026"
 authors: "Steer Protocol"
 lang: en-US

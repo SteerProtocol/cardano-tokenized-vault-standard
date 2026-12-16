@@ -57,7 +57,7 @@ $endif$
 \fancyhf{}
 \fancyhead[L]{\sffamily\scriptsize\color{Muted}THE CARDANO VAULT STANDARD (CVS-1, CVS-2, AND CVS-3)}
 \fancyhead[R]{\sffamily\scriptsize\color{Muted}TECHNICAL WHITEPAPER}
-\fancyfoot[L]{\sffamily\scriptsize\color{Muted}STEER PROTOCOL \textperiodcentered\ CVS-WIRE-3 \textperiodcentered\ $date$}
+\fancyfoot[L]{\sffamily\scriptsize\color{Muted}STEER PROTOCOL \textperiodcentered\ $version$ \textperiodcentered\ $date$}
 \fancyfoot[R]{\sffamily\scriptsize\color{Muted}Page \thepage\ of \pageref*{LastPage}}
 \renewcommand{\headrulewidth}{0.4pt}
 \renewcommand{\headrule}{\hbox to\headwidth{\color{Rule}\leaders\hrule height \headrulewidth\hfill}}
@@ -100,23 +100,6 @@ $endif$
 {\sffamily\large\color{Muted}\raggedright $subtitle$\par}
 \vspace{0.35in}
 {\sffamily\normalsize\color{Ink}\textbf{$authors$}\quad\textperiodcentered\quad $version$\quad\textperiodcentered\quad $date$\par}
-
-\vfill
-
-\noindent\colorbox{Soft}{\parbox{\dimexpr\textwidth-2\fboxsep\relax}{%
-\vspace{10pt}\hspace{10pt}\begin{minipage}{\dimexpr\textwidth-28pt\relax}
-{\sffamily\bfseries\small\color{Ink}UNIFIED PROTOCOL OVERVIEW}\par
-\vspace{5pt}
-{\sffamily\small\color{Muted}
-\textbf{Wire Protocol:} \texttt{CVS-WIRE-3} (\texttt{magic = 0x43545653}, \texttt{wire\_version = 3}, \texttt{cvs\_standard = "CVS-3"})\\[3pt]
-\textbf{Profiles Covered:} \textbf{CVS-1} (Synchronous ERC-4626), \textbf{CVS-2} (Asynchronous ERC-7540 \& Tier-2 Pro-Rata Epochs), and \textbf{CVS-3} (Managed Strategy Custody, Valuation v2 \& 1-tx Vault-of-Vaults)\\[3pt]
-\textbf{On-Chain Footprint:} 18 Core Plutus V3 Validators + 4 Isolated Adapter Validators (Liqwid V2 \& SundaeSwap V4), all compiling below 15,500 B under Plutus V3\\[3pt]
-\textbf{Token \& Safety Standards:} Native CIP-68 shares, full CIP-113 programmable assets, native ADA staking, unified fee accounting, and a 13-check pre-signing Conway CBOR verifier.
-}
-\end{minipage}\vspace{10pt}}}\par
-
-\vspace{0.24in}
-{\sffamily\footnotesize\color{Muted}Normative wire schemas (\texttt{wire.cddl}, \texttt{schema.json}, \texttt{cvs-api-v1.yaml}), exact BigInt math vectors, and audit handoff artifacts accompany this paper in the companion specification suite (Appendix A).}
 \end{titlepage}
 
 % ==================== TABLE OF CONTENTS ====================
