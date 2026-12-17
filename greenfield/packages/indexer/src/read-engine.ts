@@ -43,11 +43,9 @@ import {
 } from "@cvs/schemas";
 import { hexToBytes, decodePlutusData } from "@cvs/core";
 import {
-  encodeCardanoAddressHex,
   hexEq,
   refNftNameOf,
   slotToPosixMs,
-  type CardanoNetworkId,
 } from "@cvs/tx";
 import type {
   AccountingProfileDto,
@@ -477,7 +475,6 @@ function parseJsonStringRecord(
 }
 
 function buildConfigUtxoRefDto(
-  networkId: CardanoNetworkId,
   vault: VaultRow,
   configRow: VaultConfigRow,
 ): UtxoRefDto {
@@ -488,19 +485,9 @@ function buildConfigUtxoRefDto(
   if (vault.factory_policy !== null) {
     assets[`${vault.factory_policy.toLowerCase()}.${vid}`] = "1";
   }
-  let address: string | undefined;
-  try {
-    const cfg = decodeConfigDatum(decodePlutusData(hexToBytes(configRow.config_cbor)));
-    address = encodeCardanoAddressHex(networkId, {
-      paymentCredential: { type: "Script", hash: cfg.modules.configGuard.toLowerCase() },
-      stakeCredential: null,
-    });
-  } catch {
-    // omit address if config CBOR cannot be decoded
-  }
   return {
     utxoRef: formatOutRef(configRow.utxo_tx_id, configRow.utxo_index),
-    ...(address !== undefined ? { address } : {}),
+    ...(configRow.config_address_hex ? { address: configRow.config_address_hex } : {}),
     lovelace: configRow.storage_lovelace,
     assets,
     datumCbor: configRow.config_cbor,
@@ -508,7 +495,6 @@ function buildConfigUtxoRefDto(
 }
 
 function buildMetadataUtxoRefDto(
-  networkId: CardanoNetworkId,
   vault: VaultRow,
   configRow: VaultConfigRow,
   metadataRow: MetadataCip68Row | null,
@@ -517,14 +503,9 @@ function buildMetadataUtxoRefDto(
     return null;
   }
   const vid = vault.vault_id.toLowerCase();
-  let address: string | undefined;
   let assets: Record<string, string> | undefined;
   try {
     const cfg = decodeConfigDatum(decodePlutusData(hexToBytes(configRow.config_cbor)));
-    address = encodeCardanoAddressHex(networkId, {
-      paymentCredential: { type: "Script", hash: cfg.modules.metadataGuard.toLowerCase() },
-      stakeCredential: null,
-    });
     const refNftName = refNftNameOf(cfg.terms.shareProfile).toLowerCase();
     assets = { [`${vid}.${refNftName}`]: "1" };
   } catch {
@@ -532,7 +513,7 @@ function buildMetadataUtxoRefDto(
   }
   return {
     utxoRef: metadataRow.ref_utxo_ref,
-    ...(address !== undefined ? { address } : {}),
+    ...(metadataRow.metadata_address_hex ? { address: metadataRow.metadata_address_hex } : {}),
     ...(assets !== undefined ? { assets } : {}),
   };
 }
@@ -2098,13 +2079,11 @@ export class CvsReadEngine {
 
           context = {
             configUtxo: buildConfigUtxoRefDto(
-              this.ingestor.networkId,
               bundle.vault,
               bundle.configRow,
             ),
             stateUtxo: buildStateUtxoRefDto(bundle.vault, bundle.stateRow),
             metadataUtxo: buildMetadataUtxoRefDto(
-              this.ingestor.networkId,
               bundle.vault,
               bundle.configRow,
               bundle.metadataRow,
@@ -2780,7 +2759,6 @@ export class CvsReadEngine {
           factoryPolicy: vault.factory_policy,
           shareProfile: vault.share_profile_kind,
           configUtxo: buildConfigUtxoRefDto(
-            this.ingestor.networkId,
             bundle.vault,
             bundle.configRow,
           ),

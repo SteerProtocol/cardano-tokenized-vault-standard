@@ -16,7 +16,11 @@ import {
   type HexString,
   type OutputReference,
 } from "@cvs/core";
-import type { CvsBlueprintIndex } from "@cvs/schemas";
+import {
+  applyFactoryMint,
+  applyVaultMint,
+  type CvsBlueprintIndex,
+} from "@cvs/schemas";
 import {
   assetKey,
   decodeCardanoAddressHex,
@@ -263,6 +267,7 @@ export const VaultDeploymentRecordSchema = z
     underlyingCip113Protocol: Cip113ProtocolRecordSchema.nullable().optional(),
     configCbor: hexBytesSchema.optional(),
     vaultMintRef: GlobalRefScriptRecordSchema.optional(),
+    valuationValidatorRef: GlobalRefScriptRecordSchema.optional(),
     deployCheckpoint: DeployCheckpointSchema.optional(),
   })
   .strict();
@@ -591,6 +596,67 @@ export function verifyManifestAgainstBlueprint(
         );
       }
     }
+    if (manifest.factory.factoryMintRef) {
+      const fmr = manifest.factory.factoryMintRef;
+      if (fmr.scriptHash.toLowerCase() !== manifest.factory.factoryPolicy.toLowerCase()) {
+        issues.push(
+          `Factory factoryMintRef scriptHash mismatch: factoryMintRef=${fmr.scriptHash}, factoryPolicy=${manifest.factory.factoryPolicy}`,
+        );
+      }
+      if (blueprint.validators.has("factory.factory_mint")) {
+        try {
+          const applied = applyFactoryMint(
+            blueprint,
+            manifest.factory.seedOutRef,
+            manifest.factory.registryGuardHash,
+          );
+          if (applied.hash.toLowerCase() !== manifest.factory.factoryPolicy.toLowerCase()) {
+            issues.push(
+              `Factory factoryPolicy mismatch against blueprint factory_mint(seed, registryGuard): manifest=${manifest.factory.factoryPolicy}, blueprint=${applied.hash}`,
+            );
+          }
+          if (fmr.sizeBytes !== applied.sizeBytes) {
+            issues.push(
+              `Factory factoryMintRef sizeBytes mismatch: manifest=${fmr.sizeBytes}, blueprint=${applied.sizeBytes}`,
+            );
+          }
+        } catch (err) {
+          issues.push(
+            `Factory factoryMintRef blueprint check failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
+  }
+
+  for (const v of manifest.vaults) {
+    if (v.vaultMintRef) {
+      const vmr = v.vaultMintRef;
+      if (vmr.scriptHash.toLowerCase() !== v.vaultId.toLowerCase()) {
+        issues.push(
+          `Vault ${v.vaultId} vaultMintRef scriptHash mismatch: vaultMintRef=${vmr.scriptHash}, vaultId=${v.vaultId}`,
+        );
+      }
+      if (blueprint.validators.has("vault_mint.vault_mint")) {
+        try {
+          const applied = applyVaultMint(blueprint, v.seedOutRef);
+          if (applied.hash.toLowerCase() !== v.vaultId.toLowerCase()) {
+            issues.push(
+              `Vault ${v.vaultId} mismatch against blueprint vault_mint(seed): manifest=${v.vaultId}, blueprint=${applied.hash}`,
+            );
+          }
+          if (vmr.sizeBytes !== applied.sizeBytes) {
+            issues.push(
+              `Vault ${v.vaultId} vaultMintRef sizeBytes mismatch: manifest=${vmr.sizeBytes}, blueprint=${applied.sizeBytes}`,
+            );
+          }
+        } catch (err) {
+          issues.push(
+            `Vault ${v.vaultId} vaultMintRef blueprint check failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
   }
 
   const ok =
@@ -747,6 +813,15 @@ export async function verifyManifestOnChain(
         stakeCredential: null,
       },
     });
+    if (manifest.factory.factoryMintRef) {
+      queries.push({
+        ref: {
+          transactionId: manifest.factory.factoryMintRef.txHash,
+          outputIndex: manifest.factory.factoryMintRef.outputIndex,
+        },
+        address: holderAddress,
+      });
+    }
   }
 
   const configGuardHash = manifest.globalRefScripts.configGuard?.scriptHash;
@@ -795,6 +870,27 @@ export async function verifyManifestOnChain(
           queries.push({ ref: v.stateOutRef, address: decodedVault.address });
         }
       }
+    }
+    if (v.vaultMintRef) {
+      queries.push({
+        ref: { transactionId: v.vaultMintRef.txHash, outputIndex: v.vaultMintRef.outputIndex },
+        address: holderAddress,
+      });
+    }
+    if (v.valuationValidatorRef) {
+      queries.push({
+        ref: {
+          transactionId: v.valuationValidatorRef.txHash,
+          outputIndex: v.valuationValidatorRef.outputIndex,
+        },
+        address: holderAddress,
+      });
+    }
+    if (v.cip113IssuanceRef) {
+      queries.push({
+        ref: v.cip113IssuanceRef,
+        address: holderAddress,
+      });
     }
   }
 
@@ -908,6 +1004,23 @@ export async function verifyManifestOnChain(
         `Factory registry UTxO ${outRefKey(manifest.factory.registryOutRef)} missing or lacks REGISTRY beacon`,
       );
     }
+    if (manifest.factory.factoryMintRef) {
+      const fmr = manifest.factory.factoryMintRef;
+      const fmrRef: OutputReference = { transactionId: fmr.txHash, outputIndex: fmr.outputIndex };
+      const fmrUtxo = resolved.get(outRefKey(fmrRef));
+      if (!fmrUtxo) {
+        issues.push(
+          `Factory factoryMintRef UTxO ${outRefKey(fmrRef)} is spent or missing on-chain`,
+        );
+      } else {
+        const obs = fmrUtxo.referenceScriptHash?.toLowerCase() ?? null;
+        if (obs !== fmr.scriptHash.toLowerCase()) {
+          issues.push(
+            `Factory factoryMintRef at ${outRefKey(fmrRef)} has referenceScriptHash=${String(obs)}, expected ${fmr.scriptHash}`,
+          );
+        }
+      }
+    }
   }
 
   const vaultChecks: VaultOnChainCheck[] = [];
@@ -956,6 +1069,61 @@ export async function verifyManifestOnChain(
         }
         if (!stateLive) {
           issues.push(`Vault ${v.vaultId} state UTxO ${outRefKey(v.stateOutRef)} missing or lacks STATE beacon`);
+        }
+      }
+    }
+    if (v.vaultMintRef) {
+      const vmr = v.vaultMintRef;
+      const vmrRef: OutputReference = { transactionId: vmr.txHash, outputIndex: vmr.outputIndex };
+      const vmrUtxo = resolved.get(outRefKey(vmrRef));
+      if (!vmrUtxo) {
+        issues.push(
+          `Vault ${v.vaultId} vaultMintRef UTxO ${outRefKey(vmrRef)} is spent or missing on-chain`,
+        );
+      } else {
+        const obs = vmrUtxo.referenceScriptHash?.toLowerCase() ?? null;
+        if (obs !== vmr.scriptHash.toLowerCase()) {
+          issues.push(
+            `Vault ${v.vaultId} vaultMintRef at ${outRefKey(vmrRef)} has referenceScriptHash=${String(obs)}, expected ${vmr.scriptHash}`,
+          );
+        }
+      }
+    }
+    if (v.valuationValidatorRef) {
+      const vvr = v.valuationValidatorRef;
+      const vvrRef: OutputReference = { transactionId: vvr.txHash, outputIndex: vvr.outputIndex };
+      const vvrUtxo = resolved.get(outRefKey(vvrRef));
+      if (!vvrUtxo) {
+        issues.push(
+          `Vault ${v.vaultId} valuationValidatorRef UTxO ${outRefKey(vvrRef)} is spent or missing on-chain`,
+        );
+      } else {
+        const obs = vvrUtxo.referenceScriptHash?.toLowerCase() ?? null;
+        if (obs !== vvr.scriptHash.toLowerCase()) {
+          issues.push(
+            `Vault ${v.vaultId} valuationValidatorRef at ${outRefKey(vvrRef)} has referenceScriptHash=${String(obs)}, expected ${vvr.scriptHash}`,
+          );
+        }
+      }
+    }
+    if (v.cip113IssuanceRef) {
+      const cirUtxo = resolved.get(outRefKey(v.cip113IssuanceRef));
+      if (!cirUtxo) {
+        issues.push(
+          `Vault ${v.vaultId} cip113IssuanceRef UTxO ${outRefKey(v.cip113IssuanceRef)} is spent or missing on-chain`,
+        );
+      } else {
+        const obs = cirUtxo.referenceScriptHash?.toLowerCase() ?? null;
+        if (v.cip113IssuancePolicy) {
+          if (obs !== v.cip113IssuancePolicy.toLowerCase()) {
+            issues.push(
+              `Vault ${v.vaultId} cip113IssuanceRef at ${outRefKey(v.cip113IssuanceRef)} has referenceScriptHash=${String(obs)}, expected ${v.cip113IssuancePolicy}`,
+            );
+          }
+        } else if (obs === null) {
+          issues.push(
+            `Vault ${v.vaultId} cip113IssuanceRef at ${outRefKey(v.cip113IssuanceRef)} has no attached reference script`,
+          );
         }
       }
     }

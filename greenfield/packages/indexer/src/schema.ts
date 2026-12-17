@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS vault_configs (
   pending_update_json TEXT,
   storage_lovelace TEXT NOT NULL,
   config_cbor TEXT NOT NULL,
+  config_address_hex TEXT,
   is_current INTEGER NOT NULL DEFAULT 1,
   slot INTEGER NOT NULL,
   PRIMARY KEY (vault_id, config_version)
@@ -346,6 +347,7 @@ CREATE TABLE IF NOT EXISTS metadata_cip68 (
   url TEXT,
   raw_metadata_json TEXT,
   cip25_fallback_json TEXT,
+  metadata_address_hex TEXT,
   updated_slot INTEGER NOT NULL
 );
 
@@ -432,6 +434,7 @@ export interface VaultConfigRow {
   readonly pending_update_json: string | null;
   readonly storage_lovelace: string;
   readonly config_cbor: HexString;
+  readonly config_address_hex?: HexString | null;
   readonly is_current: number;
   readonly slot: number;
 }
@@ -598,6 +601,7 @@ export interface MetadataCip68Row {
   readonly url: string | null;
   readonly raw_metadata_json: string | null;
   readonly cip25_fallback_json: string | null;
+  readonly metadata_address_hex?: HexString | null;
   readonly updated_slot: number;
 }
 

@@ -392,7 +392,7 @@ export class ClaimDeliveryWorker {
       });
     } catch (err) {
       if (signal?.aborted) return;
-      if (batch.length === 1 && isBadInputsUtxoError(err)) {
+      if (isBadInputsUtxoError(err)) {
         results.push({
           kind: "skipped",
           ...(singleVaultId !== undefined ? { vaultId: singleVaultId } : {}),

@@ -1484,6 +1484,7 @@ export class CvsBlockIngestor {
     >();
     const guardSpendByInputRef = new Map<string, GuardRedeemer>();
     const valuationRedeemers: { scriptHash?: Hash28; rawHex: HexString }[] = [];
+    const withdrawRedeemerScripts = new Set<Hash28>();
 
     if (tx.redeemers) {
       for (const red of tx.redeemers) {
@@ -1523,6 +1524,9 @@ export class CvsBlockIngestor {
           }
         } else if (red.tag === "withdraw") {
           const withdrawHash = red.scriptHash?.toLowerCase();
+          if (withdrawHash !== undefined) {
+            withdrawRedeemerScripts.add(withdrawHash);
+          }
           if (pd !== null) {
             try {
               const bl = decodeBatchLogicRedeemer(pd);
@@ -1645,6 +1649,7 @@ export class CvsBlockIngestor {
               out.index,
               cfg,
               out.datumHex,
+              out.addressHex,
               templateVersion,
             );
           }
@@ -1658,6 +1663,7 @@ export class CvsBlockIngestor {
     // Pass 2a: StateDatum (Tag 1) — run first so continuingStateVaults & live
     // StateDatum.managed.positionSlots are complete before PositionSlots & Claims.
     // ------------------------------------------------------------------
+    const newlyOpenedPositionSlots = new Set<string>();
     for (const out of parsedOutputs) {
       if (out.constrTag === DATUM_TAGS.StateDatum && out.plutusData !== null && out.datumHex !== null) {
         try {
@@ -1680,6 +1686,7 @@ export class CvsBlockIngestor {
               out.datumHex,
               out.addressHex,
               serializeNonAdaAssets(out.assets),
+              newlyOpenedPositionSlots,
             );
           }
         } catch {
@@ -1765,6 +1772,7 @@ export class CvsBlockIngestor {
                 url: meta.url ?? null,
                 raw_metadata_json: JSON.stringify(rawMetaObj),
                 cip25_fallback_json: cip25Json,
+                metadata_address_hex: out.addressHex,
                 updated_slot: blockSlot,
               },
             );
@@ -1809,15 +1817,23 @@ export class CvsBlockIngestor {
               continue;
             }
             // Authorize PositionSlotDatum creation/transition:
+            // - Unforgeable adapter policy slot beacon NFT `(adapterHash, slotId) == 1` ALWAYS
+            //   authorizes creation/transition (e.g. 2-hop SundaeSwap scooper receipt fill),
+            //   even if an unbeaconed row existed previously.
             // - Existing slot UTxO transition: previous slot_utxo_ref must be spent in tx inputs.
-            // - First appearance (slot_utxo_ref === null): either STATE continues in the same tx
-            //   (1-hop direct allocation) OR the output carries the unforgeable adapter policy
-            //   slot beacon NFT `(adapterHash, slotId) == 1` (2-hop scooper receipt fill).
+            // - First appearance without slot beacon NFT (1-hop direct allocation): slot must have
+            //   been newly opened in THIS transaction's StateDatum transition AND (when redeemers
+            //   are provided) the adapter withdraw script must have executed in this tx. This blocks
+            //   unrelated STATE-continuing txs (e.g. sync_logic::Deposit) from poisoning open 2-hop slots.
             const hasAdapterSlotBeacon = (out.assets.get(assetKey(adapterHash, sid)) ?? 0n) === 1n;
+            const isNewlyOpened1Hop =
+              newlyOpenedPositionSlots.has(`${vid}:${sid}`) &&
+              ((tx.redeemers?.length ?? 0) === 0 || withdrawRedeemerScripts.has(adapterHash));
             const authorizedTransition =
-              existing.slot_utxo_ref !== null
+              hasAdapterSlotBeacon ||
+              (existing.slot_utxo_ref !== null
                 ? inputRefSet.has(existing.slot_utxo_ref)
-                : continuingStateVaults.has(vid) || hasAdapterSlotBeacon;
+                : isNewlyOpened1Hop);
             if (!authorizedTransition) {
               continue;
             }
@@ -2577,6 +2593,7 @@ export class CvsBlockIngestor {
     outIdx: number,
     cfg: ConfigDatum,
     datumHex: HexString,
+    configAddressHex: HexString,
     templateVersion: number | null,
   ): Promise<void> {
     const vid = cfg.vaultId.toLowerCase();
@@ -2640,6 +2657,7 @@ export class CvsBlockIngestor {
         pending_update_json: pendingJson,
         storage_lovelace: cfg.storageLovelace.toString(),
         config_cbor: datumHex,
+        config_address_hex: configAddressHex,
         is_current: 1,
         slot: blockSlot,
       });
@@ -2670,6 +2688,7 @@ export class CvsBlockIngestor {
           pending_update_json: pendingJson,
           storage_lovelace: cfg.storageLovelace.toString(),
           config_cbor: datumHex,
+          config_address_hex: configAddressHex,
           is_current: 1,
           slot: blockSlot,
         },
@@ -2708,6 +2727,7 @@ export class CvsBlockIngestor {
         pending_update_json: pendingJson,
         storage_lovelace: cfg.storageLovelace.toString(),
         config_cbor: datumHex,
+        config_address_hex: configAddressHex,
         is_current: 1,
         slot: blockSlot,
       });
@@ -2735,6 +2755,7 @@ export class CvsBlockIngestor {
     datumHex: HexString,
     stateAddressHex: HexString,
     stateAssetsJson: string,
+    newlyOpenedPositionSlots: Set<string>,
   ): Promise<void> {
     const vid = st.vaultId.toLowerCase();
     const seq = st.sequence.toString();
@@ -2802,6 +2823,9 @@ export class CvsBlockIngestor {
           "SELECT * FROM position_slots WHERE vault_id = ? AND slot_id = ?",
           [vid, sid],
         );
+        if (!existing || existing.status !== "open") {
+          newlyOpenedPositionSlots.add(`${vid}:${sid}`);
+        }
         await this.db.loggedUpsert(
           blockSlot,
           blockHash,

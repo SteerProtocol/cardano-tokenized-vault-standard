@@ -814,7 +814,7 @@ export function buildCheckpointNavTx(p: CheckpointNavTxParams): TxPlan {
     valuation: p.valuation, vaultId: config.vaultId, underlying: terms.underlying,
     idleAssets: state.idleAssets, stateInputRef: p.stateUtxo.ref, strategyNonce: ms.strategyNonce,
     valuationValidator: mp.valuationValidator, maxValuationAgeMs: mp.maxValuationAgeMs,
-    txLower, txUpper, withdrawals, refInputs, epoch: state.epoch, allowEpochAttested: true,
+    txLower, txUpper, withdrawals, refInputs, valuationValidatorRef: p.globalRefs?.valuationValidator, epoch: state.epoch, allowEpochAttested: true,
   });
 
   const e0 = nav.eTotal;

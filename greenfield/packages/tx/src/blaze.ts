@@ -1054,27 +1054,16 @@ export class BlazeTxAdapter implements TxAdapter {
       (this.blaze.wallet?.getCollateral || this.blaze.wallet?.getUnspentOutputs) &&
       this.core.fromBlazeUnspentOutput
     ) {
-      let rawCollateral: readonly unknown[] | null | undefined;
-      if (this.blaze.wallet?.getCollateral) {
-        try {
-          rawCollateral = await this.blaze.wallet.getCollateral();
-        } catch {
-          rawCollateral = undefined;
-        }
-      }
-      if ((!Array.isArray(rawCollateral) || rawCollateral.length === 0) && this.blaze.wallet?.getUnspentOutputs) {
-        try {
-          rawCollateral = await this.blaze.wallet.getUnspentOutputs();
-        } catch {
-          rawCollateral = undefined;
-        }
-      }
-      if (Array.isArray(rawCollateral) && rawCollateral.length > 0) {
+      const fromBlaze = this.core.fromBlazeUnspentOutput;
+      const selectPureAdaCollateral = (
+        rawItems: readonly unknown[] | null | undefined,
+      ): { readonly raw: unknown; readonly utxo: Utxo }[] => {
+        if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
         const seenCollateralKeys = new Set<string>();
         const decodedCandidates: { readonly raw: unknown; readonly utxo: Utxo }[] = [];
-        for (const rawItem of rawCollateral) {
+        for (const rawItem of rawItems) {
           try {
-            const utxo = this.core.fromBlazeUnspentOutput(rawItem);
+            const utxo = fromBlaze(rawItem);
             const key = outRefKey(utxo.ref);
             if (seenCollateralKeys.has(key)) continue;
             seenCollateralKeys.add(key);
@@ -1091,47 +1080,56 @@ export class BlazeTxAdapter implements TxAdapter {
             // ignore unparseable wallet collateral item
           }
         }
-        if (decodedCandidates.length > 0) {
-          const large = decodedCandidates
-            .filter((c) => c.utxo.value.lovelace >= 10_000_000n)
-            .sort((a, b) =>
-              a.utxo.value.lovelace < b.utxo.value.lovelace
-                ? -1
-                : a.utxo.value.lovelace > b.utxo.value.lovelace
-                  ? 1
-                  : 0,
-            );
-          let chosen: { readonly raw: unknown; readonly utxo: Utxo }[] = [];
-          if (large.length > 0) {
-            chosen = large.slice(0, 1);
-          } else {
-            const fallback = decodedCandidates
-              .filter((c) => c.utxo.value.lovelace < 10_000_000n)
-              .sort((a, b) =>
-                b.utxo.value.lovelace < a.utxo.value.lovelace
-                  ? -1
-                  : b.utxo.value.lovelace > a.utxo.value.lovelace
-                    ? 1
-                    : 0,
-              );
-            let acc = 0n;
-            const picked: { readonly raw: unknown; readonly utxo: Utxo }[] = [];
-            for (const c of fallback) {
-              if (picked.length >= 3) break;
-              picked.push(c);
-              acc += c.utxo.value.lovelace;
-              if (acc >= 10_000_000n) break;
-            }
-            if (acc >= 5_000_000n) {
-              chosen = picked;
-            }
-          }
-          if (chosen.length > 0) {
-            tx.provideCollateral(chosen.map((c) => c.raw));
-            for (const c of chosen) {
-              preseededCollateralUtxos.push(c.utxo);
-            }
-          }
+        if (decodedCandidates.length === 0) return [];
+        const large = decodedCandidates
+          .filter((c) => c.utxo.value.lovelace >= 10_000_000n)
+          .sort((a, b) =>
+            a.utxo.value.lovelace < b.utxo.value.lovelace
+              ? -1
+              : a.utxo.value.lovelace > b.utxo.value.lovelace
+                ? 1
+                : 0,
+          );
+        if (large.length > 0) return large.slice(0, 1);
+        const fallback = decodedCandidates
+          .filter((c) => c.utxo.value.lovelace < 10_000_000n)
+          .sort((a, b) =>
+            b.utxo.value.lovelace < a.utxo.value.lovelace
+              ? -1
+              : b.utxo.value.lovelace > a.utxo.value.lovelace
+                ? 1
+                : 0,
+          );
+        let acc = 0n;
+        const picked: { readonly raw: unknown; readonly utxo: Utxo }[] = [];
+        for (const c of fallback) {
+          if (picked.length >= 3) break;
+          picked.push(c);
+          acc += c.utxo.value.lovelace;
+          if (acc >= 10_000_000n) break;
+        }
+        return acc >= 5_000_000n ? picked : [];
+      };
+
+      let chosen: { readonly raw: unknown; readonly utxo: Utxo }[] = [];
+      if (this.blaze.wallet?.getCollateral) {
+        try {
+          chosen = selectPureAdaCollateral(await this.blaze.wallet.getCollateral());
+        } catch {
+          chosen = [];
+        }
+      }
+      if (chosen.length === 0 && this.blaze.wallet?.getUnspentOutputs) {
+        try {
+          chosen = selectPureAdaCollateral(await this.blaze.wallet.getUnspentOutputs());
+        } catch {
+          chosen = [];
+        }
+      }
+      if (chosen.length > 0) {
+        tx.provideCollateral(chosen.map((c) => c.raw));
+        for (const c of chosen) {
+          preseededCollateralUtxos.push(c.utxo);
         }
       }
     }
@@ -1274,7 +1272,16 @@ export class BlazeTxAdapter implements TxAdapter {
     }
 
     // 8. Withdrawals & Withdraw-Zero Redeemers
-    for (const w of plan.withdrawals) {
+    // Pre-sort strictly by Cardano Ledger `Ord RewardAccount` (Script before VerificationKey)
+    // so upstream `@blaze-cardano/tx` (which sorts by raw 28-byte hash) never lets a VK
+    // withdrawal shift a Script withdrawal's `Reward` redeemer index!
+    const canonicalPlanWithdrawals = [...plan.withdrawals].sort((a, b) =>
+      compareLedgerRewardAccount(
+        decodeRewardAccountHex(encodeRewardAccountHex(this.networkId, a.credential)),
+        decodeRewardAccountHex(encodeRewardAccountHex(this.networkId, b.credential)),
+      ),
+    );
+    for (const w of canonicalPlanWithdrawals) {
       const rewardHex = encodeRewardAccountHex(this.networkId, w.credential);
       const rewardAcc = this.core.rewardAccountFromHex(rewardHex);
       if (w.redeemer !== null) {
@@ -1477,7 +1484,7 @@ export class BlazeTxAdapter implements TxAdapter {
       }
     }
     const plannedWithdrawRedeemers = plan.withdrawals.filter((w) => w.redeemer !== null);
-    if (plannedWithdrawRedeemers.length > 0 && decoded.body.withdrawals.length > 0) {
+    if (plannedWithdrawRedeemers.length > 0) {
       const canonicalWithdrawals = [...decoded.body.withdrawals].sort((a, b) =>
         compareLedgerRewardAccount(
           decodeRewardAccountHex(a.rewardAccountHex),
@@ -1502,6 +1509,74 @@ export class BlazeTxAdapter implements TxAdapter {
         if (expectedIdx === undefined || actualHex !== expectedHex) {
           throw new Error(
             `BlazeTxAdapter: withdraw redeemer index mismatch for reward account ${rewardHex} at canonical index ${String(expectedIdx)} (possible upstream @blaze-cardano/tx withdrawal/cert sorting bug)`,
+          );
+        }
+      }
+    }
+    const plannedCertRedeemers: { readonly index: number; readonly redeemerHex: HexString }[] = [];
+    for (let i = 0; i < plan.certificates.length; i++) {
+      const c = plan.certificates[i]!;
+      if (c.kind === "UnregisterCredential" && c.redeemer !== null) {
+        plannedCertRedeemers.push({
+          index: i,
+          redeemerHex: encodePlutusDataHex(c.redeemer).toLowerCase(),
+        });
+      }
+    }
+    if (plannedCertRedeemers.length > 0) {
+      const certRedeemerByIdx = new Map<number, HexString>();
+      const seenCertIndices = new Set<number>();
+      for (const r of decoded.witnessSet.redeemers) {
+        if (r.tag === "cert") {
+          if (seenCertIndices.has(r.index)) {
+            throw new Error(
+              `BlazeTxAdapter: duplicate cert redeemer index ${r.index} (possible upstream @blaze-cardano/tx addDeregisterStake multi-cert bug)`,
+            );
+          }
+          seenCertIndices.add(r.index);
+          certRedeemerByIdx.set(r.index, encodePlutusDataHex(r.data).toLowerCase());
+        }
+      }
+      for (const expected of plannedCertRedeemers) {
+        const actualHex = certRedeemerByIdx.get(expected.index);
+        if (actualHex !== expected.redeemerHex) {
+          throw new Error(
+            `BlazeTxAdapter: cert redeemer index mismatch at certificate[${expected.index}] (possible upstream @blaze-cardano/tx addDeregisterStake multi/mixed-cert bug)`,
+          );
+        }
+      }
+    }
+    const plannedMintRedeemers = plan.mints
+      .filter((m) => m.redeemer !== null && Object.values(m.tokens).some((q) => q !== 0n))
+      .map((m) => ({
+        policy: m.policy.toLowerCase(),
+        redeemerHex: encodePlutusDataHex(m.redeemer!).toLowerCase(),
+      }));
+    if (plannedMintRedeemers.length > 0) {
+      const canonicalPolicies = [
+        ...new Set(
+          Object.keys(decoded.body.mint).map((k) => {
+            const dot = k.indexOf(".");
+            return (dot >= 0 ? k.slice(0, dot) : k).toLowerCase();
+          }),
+        ),
+      ].sort();
+      const canonicalPolicyIdx = new Map<string, number>();
+      for (let i = 0; i < canonicalPolicies.length; i++) {
+        canonicalPolicyIdx.set(canonicalPolicies[i]!, i);
+      }
+      const mintRedeemerByIdx = new Map<number, HexString>();
+      for (const r of decoded.witnessSet.redeemers) {
+        if (r.tag === "mint") {
+          mintRedeemerByIdx.set(r.index, encodePlutusDataHex(r.data).toLowerCase());
+        }
+      }
+      for (const expected of plannedMintRedeemers) {
+        const expectedIdx = canonicalPolicyIdx.get(expected.policy);
+        const actualHex = expectedIdx !== undefined ? mintRedeemerByIdx.get(expectedIdx) : undefined;
+        if (expectedIdx === undefined || actualHex !== expected.redeemerHex) {
+          throw new Error(
+            `BlazeTxAdapter: mint redeemer index mismatch for policy ${expected.policy} at canonical index ${String(expectedIdx)}`,
           );
         }
       }

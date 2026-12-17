@@ -206,10 +206,11 @@ export function buildConfigRefFromRead(read: VaultReadLike): OutputReference {
 export function buildConfigUtxoFromRead(config: ConfigDatum, read: VaultReadLike): Utxo {
   const ctxCfg = read.context?.configUtxo;
   const ref = buildConfigRefFromRead(read);
+  const snapCbor = read.snapshot?.config?.configCbor?.trim() ?? "";
+  const ctxCbor = ctxCfg?.datumCbor?.trim() ?? "";
+  const rawCbor = snapCbor.length > 0 ? snapCbor : ctxCbor;
   const decodedCfg =
-    typeof (read.snapshot?.config?.configCbor ?? ctxCfg?.datumCbor) === "string"
-      ? decodeConfigFromRead(read)
-      : config;
+    rawCbor.length > 0 ? decodeConfigDatum(decodePlutusData(hexToBytes(rawCbor))) : config;
   if (decodedCfg.vaultId.toLowerCase() !== config.vaultId.toLowerCase()) {
     throw new Error(
       `VaultReadResponse ConfigDatum vaultId (${decodedCfg.vaultId}) does not match ConfigDatum vaultId (${config.vaultId})`,

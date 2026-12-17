@@ -2130,7 +2130,7 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
         {
           ref: { transactionId: "42".repeat(32), outputIndex: 0 },
           address: payerAddr,
-          value: mkValue(15_000_000n),
+          value: mkValue(50_000_000n),
           datum: null,
           referenceScriptHash: null,
         },
@@ -2255,5 +2255,132 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
       registerWithdraw: true,
     });
     assert.equal(pubAlreadyReg.registerTxHash, undefined);
+
+    // 5. [Round 1-of-2] bootstrapFactory({ publishFactoryMintRef: true }) backfills factoryMintRef on idempotent re-run
+    const liveOutputs: Utxo[] = [
+      {
+        ref: { transactionId: "43".repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(120_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+      {
+        ref: { transactionId: "44".repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(120_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      },
+    ];
+    const spentKeys = new Set<string>();
+    const statefulAdapter: TxAdapter = {
+      name: "stateful-mock",
+      getProtocolParameters: () => adapter.getProtocolParameters(),
+      async getUtxosAt(addr: Address) {
+        return liveOutputs.filter(
+          (u) =>
+            !spentKeys.has(`${u.ref.transactionId.toLowerCase()}#${u.ref.outputIndex}`) &&
+            u.address.paymentCredential.type === addr.paymentCredential.type &&
+            u.address.paymentCredential.hash.toLowerCase() === addr.paymentCredential.hash.toLowerCase(),
+        );
+      },
+      buildAndEvaluate: (plan) => adapter.buildAndEvaluate(plan),
+      signTx: (ev) => adapter.signTx(ev),
+      async submitTx(signed) {
+        const txHash = await adapter.submitTx(signed);
+        for (const inp of signed.evaluated.sortedInputs) {
+          spentKeys.add(`${inp.ref.transactionId.toLowerCase()}#${inp.ref.outputIndex}`);
+        }
+        signed.evaluated.plan.outputs.forEach((o, idx) => {
+          liveOutputs.push({
+            ref: { transactionId: txHash, outputIndex: idx },
+            address: o.address,
+            value: o.value,
+            datum: o.datum,
+            referenceScriptHash: o.referenceScriptHash,
+          });
+        });
+        return txHash;
+      },
+    };
+    const backfillDeployer = new CvsDeployer({
+      adapter: statefulAdapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: kp.vkh,
+      holderAddress: holderAddr,
+      manifest: deployer.getManifest(),
+    });
+    // First bootstrap WITHOUT factoryMintRef
+    const initialFacRes = await backfillDeployer.bootstrapFactory({ publishFactoryMintRef: false });
+    assert.equal(initialFacRes.skipped, false);
+    assert.equal(initialFacRes.factoryMintRef, undefined);
+    // Re-run WITH publishFactoryMintRef: true -> MUST backfill factoryMintRef on the existing live factory!
+    const backfillRes = await backfillDeployer.bootstrapFactory({ publishFactoryMintRef: true });
+    assert.equal(backfillRes.skipped, false, "Backfilling missing factoryMintRef must report skipped=false");
+    assert.equal(backfillRes.txHash, initialFacRes.txHash, "Must reuse existing factory initTxHash");
+    assert.ok(backfillRes.factoryMintRef, "Backfill must publish and return factoryMintRef");
+    assert.equal(
+      backfillRes.factoryMintRef.scriptHash.toLowerCase(),
+      backfillRes.factoryPolicy.toLowerCase(),
+    );
+    // Third call WITH publishFactoryMintRef: true -> MUST skip cleanly and preserve factoryMintRef!
+    const secondSkipRes = await backfillDeployer.bootstrapFactory({ publishFactoryMintRef: true });
+    assert.equal(secondSkipRes.skipped, true);
+    assert.deepEqual(secondSkipRes.factoryMintRef, backfillRes.factoryMintRef);
+
+    // 6. [Round 1-of-2] verifyManifestAgainstBlueprint + verifyManifestOnChain verify factoryMintRef, vaultMintRef, and valuationValidatorRef
+    const blueprintRaw = readFileSync(BLUEPRINT_URL, "utf8");
+    const curManifest = backfillDeployer.getManifest();
+    const bpOk = verifyManifestAgainstBlueprint(curManifest, BLUEPRINT, blueprintRaw);
+    assert.equal(bpOk.ok, true, `Expected blueprint verification ok, got issues: ${bpOk.issues.join("; ")}`);
+    const chainCur = await verifyManifestOnChain(curManifest, statefulAdapter);
+    assert.equal(
+      chainCur.issues.some((i) => i.includes("factoryMintRef")),
+      false,
+      `Live factoryMintRef must pass on-chain verification, got: ${chainCur.issues.join("; ")}`,
+    );
+
+    // Tamper factoryMintRef txHash -> verifyManifestOnChain MUST fail closed!
+    const badFactoryRefManifest = parseManifest({
+      ...curManifest,
+      factory: {
+        ...curManifest.factory!,
+        factoryMintRef: {
+          ...curManifest.factory!.factoryMintRef!,
+          txHash: "ff".repeat(32),
+        },
+      },
+    });
+    const badFactoryChain = await verifyManifestOnChain(badFactoryRefManifest, statefulAdapter);
+    assert.equal(badFactoryChain.ok, false);
+    assert.ok(badFactoryChain.issues.some((i) => i.includes("factoryMintRef")));
+
+    // VaultDeploymentRecordSchema accepts valuationValidatorRef AND verifyManifestOnChain detects missing UTxO
+    const withValRefManifest = parseManifest({
+      ...curManifest,
+      vaults: curManifest.vaults.map((v, i) =>
+        i === 0
+          ? {
+              ...v,
+              valuationValidatorRef: {
+                scriptHash: pricerVal.hash,
+                txHash: "ee".repeat(32),
+                outputIndex: 0,
+                sizeBytes: pricerVal.sizeBytes,
+                lovelace: "44599880",
+              },
+            }
+          : v,
+      ),
+    });
+    const missingValRefChain = await verifyManifestOnChain(withValRefManifest, statefulAdapter);
+    assert.equal(missingValRefChain.ok, false);
+    assert.ok(missingValRefChain.issues.some((i) => i.includes("valuationValidatorRef")));
   });
 });

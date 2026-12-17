@@ -36,7 +36,7 @@ import {
   type TxAdapter,
 } from "@cvs/tx";
 import type { KeeperWalletConfig } from "../types.ts";
-import { PendingSpendTracker, isTransientProviderError, outRefKey } from "../utils.ts";
+import { PendingSpendTracker, outRefKey } from "../utils.ts";
 import type { KeeperCliConfig, KeeperNetwork } from "./config.ts";
 
 export interface LiveKeeperAdapterHandle {
@@ -81,6 +81,9 @@ function isTimeoutError(err: unknown): boolean {
   return err instanceof Error && err.message.includes("timed out after");
 }
 
+const OGMIOS_TRANSPORT_RESET_RE =
+  /timed\s+out|websocket|connection\s+closed|socket\s+hang\s+up|econnreset|econnrefused|etimedout|epipe|enotfound|ehostunreach|enetunreach|server\s+is\s+not\s+ready/i;
+
 function isSocketOpen(socket: InteractionContext["socket"] | undefined | null): boolean {
   if (!socket) return false;
   const openState = typeof socket.OPEN === "number" ? socket.OPEN : 1;
@@ -88,7 +91,19 @@ function isSocketOpen(socket: InteractionContext["socket"] | undefined | null): 
 }
 
 function shouldResetOgmiosConnection(err: unknown): boolean {
-  return isTimeoutError(err) || isTransientProviderError(err);
+  if (isTimeoutError(err)) return true;
+  if (typeof err === "object" && err !== null) {
+    const ext = err as { code?: unknown; cause?: unknown; message?: unknown; name?: unknown };
+    if (ext.code === -32000) return true;
+    if (ext.name === "ServerNotReady") return true;
+    if (typeof ext.code === "string" && OGMIOS_TRANSPORT_RESET_RE.test(ext.code)) return true;
+    if (typeof ext.message === "string" && OGMIOS_TRANSPORT_RESET_RE.test(ext.message)) return true;
+    if (ext.cause !== undefined && ext.cause !== null && ext.cause !== err) {
+      return shouldResetOgmiosConnection(ext.cause);
+    }
+  }
+  if (typeof err === "string") return OGMIOS_TRANSPORT_RESET_RE.test(err);
+  return false;
 }
 
 function blockfrostNetworkName(network: KeeperNetwork): NetworkName {
@@ -436,7 +451,10 @@ async function createOgmiosKupmiosBridge(
   let closed = false;
   let contextPromise: Promise<InteractionContext> | null = null;
 
-  async function ensureContext(): Promise<InteractionContext> {
+  async function ensureContext(allowReconnect = true): Promise<{
+    readonly ctx: InteractionContext;
+    readonly promise: Promise<InteractionContext>;
+  }> {
     if (closed) {
       throw new Error("Ogmios Kupmios bridge is closed");
     }
@@ -502,13 +520,18 @@ async function createOgmiosKupmiosBridge(
         contextPromise = null;
       }
       closeSocketQuietly(ctx.socket);
+      if (allowReconnect) {
+        return ensureContext(false);
+      }
       throw new Error("Ogmios Kupmios bridge socket is not open");
     }
-    return ctx;
+    return { ctx, promise: activePromise };
   }
 
-  function resetContext(ctx: InteractionContext): void {
-    contextPromise = null;
+  function resetContext(ctx: InteractionContext, activePromise: Promise<InteractionContext>): void {
+    if (contextPromise === activePromise) {
+      contextPromise = null;
+    }
     closeSocketQuietly(ctx.socket);
   }
 
@@ -518,7 +541,7 @@ async function createOgmiosKupmiosBridge(
     url: ogmiosUrl,
 
     async queryLedgerStateProtocolParameters() {
-      const ctx = await ensureContext();
+      const { ctx, promise } = await ensureContext();
       try {
         return await withTimeout(
           LedgerStateQuery.protocolParameters(ctx),
@@ -526,13 +549,13 @@ async function createOgmiosKupmiosBridge(
           "Ogmios queryLedgerStateProtocolParameters",
         );
       } catch (err) {
-        if (shouldResetOgmiosConnection(err)) resetContext(ctx);
+        if (shouldResetOgmiosConnection(err)) resetContext(ctx, promise);
         throw err;
       }
     },
 
     async submitTransaction(tx) {
-      const ctx = await ensureContext();
+      const { ctx, promise } = await ensureContext();
       try {
         const id = await withTimeout(
           TransactionSubmission.submitTransaction(ctx, tx.cbor),
@@ -541,13 +564,13 @@ async function createOgmiosKupmiosBridge(
         );
         return { transaction: { id } };
       } catch (err) {
-        if (shouldResetOgmiosConnection(err)) resetContext(ctx);
+        if (shouldResetOgmiosConnection(err)) resetContext(ctx, promise);
         throw err;
       }
     },
 
     async evaluateTransaction(tx, _additionalUtxos) {
-      const ctx = await ensureContext();
+      const { ctx, promise } = await ensureContext();
       // Do NOT forward Kupmios's `additionalUtxos` (avoids Ogmios v6 error 3002 caused by
       // `@blaze-cardano/query`'s `!utxosToDrop.includes(utxo)` reference-equality bug).
       try {
@@ -557,7 +580,7 @@ async function createOgmiosKupmiosBridge(
           "Ogmios evaluateTransaction",
         );
       } catch (err) {
-        if (shouldResetOgmiosConnection(err)) resetContext(ctx);
+        if (shouldResetOgmiosConnection(err)) resetContext(ctx, promise);
         throw err;
       }
     },

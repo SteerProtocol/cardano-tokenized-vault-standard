@@ -3795,6 +3795,12 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
                     data: pdConstr(1, []),
                     exUnits: { mem: 100n, steps: 100n },
                   },
+                  {
+                    tag: "cert",
+                    index: 0,
+                    data: pdConstr(0, []),
+                    exUnits: { mem: 100n, steps: 100n },
+                  },
                 ],
               },
               isValid: true,
@@ -3970,5 +3976,240 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
       "buildFinalizeCloseTx must include globalRefs.factoryMint when factoryPolicy != null",
     );
     assert.deepEqual(closePlan.providedScripts, ["aa".repeat(16)]);
+  });
+
+  it("Round 1-of-2 regressions: mixed VK+Script withdrawal sort, rejected getCollateral fallback, empty configCbor fallback, and globalRefs.factoryMint", async () => {
+    // 1. Empty configCbor string falls back cleanly to encodeConfigDatum(config)
+    const bp = loadCvsBlueprint(
+      readFileSync(new URL("../../../contracts/plutus.json", import.meta.url), "utf8"),
+    );
+    const mods = moduleSetFromBlueprint(bp);
+    const seedRef: OutputReference = { transactionId: "a2".repeat(32), outputIndex: 1 };
+    const vid = applyVaultMint(bp, seedRef).hash;
+    const cfg: ConfigDatum = {
+      magic: CVS_MAGIC_HEX,
+      wireVersion: 3,
+      vaultId: vid,
+      factoryPolicy: null,
+      seed: seedRef,
+      configVersion: 1n,
+      terms: {
+        networkDomain: "00".repeat(32),
+        underlying: { kind: "Ada" },
+        underlyingCip113: null,
+        shareProfile: { kind: "Cip68Default", label: bytesToHex(utf8ToBytes("svADA")) },
+        accountingProfile: { kind: "DirectCustody" },
+        stakeRef: null,
+        virtualShares: 1_000n,
+        virtualAssets: 1n,
+        maxBacking: null,
+        fees: { entryBps: 0n, exitBps: 0n, managementBps: 0n, performanceBps: 0n, feeRecipient: VK_USER_ADDR },
+        settlers: { kind: "OpenAnySettler" },
+        executionModes: 15,
+        maxBatch: 8,
+        maxRequestTtlMs: 3_600_000n,
+        maxTxValidityMs: 300_000n,
+        epochDrainTimeoutMs: 0n,
+        minPartialRemainder: 0n,
+        descriptorHash: null,
+      },
+      modules: mods,
+      governance: {
+        admin: { kind: "Key", vkh: VKH_USER },
+        pauseAuthority: null,
+        manager: null,
+        metadataAuthority: null,
+        timelockDelayMs: 0n,
+        maxPauseDurationMs: 86_400_000n,
+        minReserveTopupLovelace: 2_000_000n,
+      },
+      pendingUpdate: null,
+      storageLovelace: 2_000_000n,
+    };
+    const emptyCfgUtxo = buildConfigUtxoFromRead(cfg, {
+      snapshot: { config: { configCbor: "   " } },
+      context: { configUtxo: { utxoRef: `${"c2".repeat(32)}#0`, lovelace: "2000000" } },
+    });
+    assert.ok(emptyCfgUtxo.datum !== null, "empty configCbor must fall back to encodeConfigDatum(cfg)");
+
+    // 2. BlazeTxAdapter sorts withdrawals by Cardano Ledger Ord RewardAccount (Script < VerificationKey even when VK hash < Script hash)
+    //    AND falls back to wallet.getUnspentOutputs() when wallet.getCollateral() returns only non-eligible UTxOs.
+    const addedWithdrawals: string[] = [];
+    let providedCollateralIds: string[] = [];
+    const badCollateralUtxo = {
+      input: () => ({ transactionId: () => "b1".repeat(32), index: () => 0n }),
+      output: () => ({
+        address: () => ({ toBytes: () => encodeCardanoAddressHex(0, VK_USER_ADDR) }),
+        amount: () => ({ coin: () => 5_000_000n, multiasset: () => new Map([["x", 1n]]) }),
+        scriptRef: () => undefined,
+      }),
+    };
+    const goodWalletUtxo = {
+      input: () => ({ transactionId: () => "b2".repeat(32), index: () => 0n }),
+      output: () => ({
+        address: () => ({ toBytes: () => encodeCardanoAddressHex(0, VK_USER_ADDR) }),
+        amount: () => ({ coin: () => 12_000_000n, multiasset: () => undefined }),
+        scriptRef: () => undefined,
+      }),
+    };
+    const basePlan: TxPlan = {
+      intent: "mixed_withdrawal_and_collateral_fallback",
+      inputs: [
+        {
+          ref: { transactionId: "a1".repeat(32), outputIndex: 0 },
+          address: VK_USER_ADDR,
+          value: mkValue(5_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+      ],
+      referenceInputs: [],
+      outputs: [{ address: VK_USER_ADDR, value: mkValue(2_000_000n), datum: null, referenceScriptHash: null }],
+      mints: [],
+      // Deliberately put VerificationKey ("00"...) BEFORE Script ("ff"...) to prove canonical sort!
+      withdrawals: [
+        { credential: { type: "VerificationKey", hash: "00".repeat(28) }, lovelace: 0n, redeemer: null },
+        { credential: { type: "Script", hash: "ff".repeat(28) }, lovelace: 0n, redeemer: pdConstr(0, []) },
+      ],
+      spendRedeemers: [],
+      certificates: [],
+      requiredSigners: [],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      collateralInputs: [],
+      collateralReturn: null,
+      totalCollateral: null,
+      feeLovelace: 200_000n,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    };
+    const fakeTxBuilder = {
+      addInput() { return this; },
+      addReferenceInput() { return this; },
+      addOutput() { return this; },
+      payLovelace() { return this; },
+      payAssets() { return this; },
+      addMint() { return this; },
+      addWithdrawal(rewardAccount: unknown) {
+        addedWithdrawals.push(String(rewardAccount));
+        return this;
+      },
+      addRegisterStake() { return this; },
+      addDeregisterStake() { return this; },
+      addRequiredSigner() { return this; },
+      provideScript() { return this; },
+      provideCollateral(utxos: readonly { input(): { transactionId(): string } }[]) {
+        providedCollateralIds = utxos.map((u) => u.input().transactionId());
+        return this;
+      },
+      setValidFrom() { return this; },
+      setValidUntil() { return this; },
+      async complete() {
+        const mockAdapter = new InMemoryMockTxAdapter({
+          utxos: basePlan.inputs,
+          networkId: 0,
+        });
+        const ev = await mockAdapter.buildAndEvaluate(basePlan);
+        return { toCbor: () => ev.txHex };
+      },
+    };
+    const fakeBlaze = {
+      provider: {
+        async getParameters() {
+          return {
+            minFeeCoefficient: 44,
+            minFeeConstant: 155381,
+            coinsPerUtxoByte: 4310,
+            maxTxSize: 16384,
+            maxExecutionUnitsPerTransaction: { memory: 14_000_000, steps: 10_000_000_000 },
+          };
+        },
+        async getUnspentOutputs() { return []; },
+        async resolveUnspentOutputs() { return []; },
+      },
+      wallet: {
+        async getCollateral() { return [badCollateralUtxo]; },
+        async getUnspentOutputs() { return [badCollateralUtxo, goodWalletUtxo]; },
+      },
+      newTransaction() { return fakeTxBuilder; },
+      async signTransaction(tx: unknown) { return tx; },
+      async submitTransaction() { return "00".repeat(32); },
+    };
+    const fakeCore: BlazeCoreModuleLike = {
+      Address: { fromBytes: (hex) => ({ toBytes: () => hex }) },
+      RewardAccount: (bech32) => bech32,
+      PlutusData: { fromCbor: (hex) => ({ toCbor: () => hex }) },
+      PolicyId: (hex) => hex,
+      AssetName: (hex) => hex,
+      AssetId: (hex) => hex,
+      Ed25519KeyHashHex: (hex) => hex,
+      TransactionId: (hex) => hex,
+      Value: class {
+        c: bigint;
+        m?: Map<unknown, bigint>;
+        constructor(c: bigint, m?: Map<unknown, bigint>) {
+          this.c = c;
+          this.m = m;
+        }
+      },
+      TransactionInput: class {
+        t: unknown;
+        i: bigint;
+        constructor(t: unknown, i: bigint) {
+          this.t = t;
+          this.i = i;
+        }
+      },
+      TransactionOutput: class {
+        a: unknown;
+        v: unknown;
+        constructor(a: unknown, v: unknown) {
+          this.a = a;
+          this.v = v;
+        }
+        setDatum() {}
+        setScriptRef() {}
+      },
+      TransactionUnspentOutput: class {
+        i: unknown;
+        o: unknown;
+        constructor(i: unknown, o: unknown) {
+          this.i = i;
+          this.o = o;
+        }
+      },
+      Datum: { newInlineData: (d) => d },
+      Script: { newPlutusV3Script: (s) => s },
+      PlutusV3Script: class {
+        s: string;
+        constructor(s: string) {
+          this.s = s;
+        }
+      },
+      Credential: { fromCore: (c) => c },
+    };
+    const blazeAdapter = new BlazeTxAdapter({
+      blaze: fakeBlaze as unknown as BlazeInstanceLike,
+      core: createBlazeCoreBridge(fakeCore),
+      networkId: 0,
+      slotConfig: CARDANO_SLOT_CONFIGS.preview,
+    });
+    await blazeAdapter.buildAndEvaluate(basePlan);
+    // Script reward account (header 0xf0 -> "stake_test17...") must come BEFORE VerificationKey (header 0xe0 -> "stake_test1u...")
+    assert.equal(addedWithdrawals.length, 2);
+    assert.ok(
+      addedWithdrawals[0]!.startsWith("stake_test17"),
+      `Expected Script withdrawal first (Ord RewardAccount), got ${addedWithdrawals[0]}`,
+    );
+    assert.ok(
+      addedWithdrawals[1]!.startsWith("stake_test1u"),
+      `Expected VerificationKey withdrawal second, got ${addedWithdrawals[1]}`,
+    );
+    assert.deepEqual(
+      providedCollateralIds,
+      ["b2".repeat(32)],
+      "When getCollateral() returns only non-eligible UTxOs, must fall back to wallet.getUnspentOutputs()",
+    );
   });
 });

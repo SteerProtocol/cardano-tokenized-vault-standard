@@ -416,7 +416,7 @@ export class ExpiryRecoveryWorker {
       });
     } catch (err) {
       if (signal?.aborted) return;
-      if (chunk.length === 1 && isBadInputsUtxoError(err)) {
+      if (isBadInputsUtxoError(err)) {
         results.push({ kind: "skipped", itemCount: 0, reason: "contention_retry" });
         return;
       }

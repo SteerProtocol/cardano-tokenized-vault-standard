@@ -396,7 +396,7 @@ export function buildLockEpochReadyTx(p: LockEpochReadyTxParams): TxPlan {
       valuation: p.valuation, vaultId: config.vaultId, underlying: terms.underlying,
       idleAssets: state.idleAssets, stateInputRef: p.stateUtxo.ref, strategyNonce: ms.strategyNonce,
       valuationValidator: mp.valuationValidator, maxValuationAgeMs: mp.maxValuationAgeMs,
-      txLower, txUpper, withdrawals, refInputs, epoch: ep, allowEpochAttested: true,
+      txLower, txUpper, withdrawals, refInputs, valuationValidatorRef: p.globalRefs?.valuationValidator, epoch: ep, allowEpochAttested: true,
     });
     if (nav.basis.kind !== "EpochAttested" && nav.basis.kind !== "OnChainSnapshot") {
       throw new Error(`Epoch.LockEpochReady requires Mode 3 (EpochAttested) or Mode 1 (OnChainSnapshot) valuation, got ${nav.basis.kind}`);

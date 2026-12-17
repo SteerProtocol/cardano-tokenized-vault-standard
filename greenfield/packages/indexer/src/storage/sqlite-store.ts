@@ -73,6 +73,18 @@ export class SqliteIndexerStore extends BaseIndexerStore {
     if (!claimCols.some((c) => c.name === "raw_datum_cbor")) {
       this.sqlite.exec("ALTER TABLE claims ADD COLUMN raw_datum_cbor TEXT");
     }
+    const configCols = this.sqlite
+      .prepare("PRAGMA table_info(vault_configs)")
+      .all() as { name: string }[];
+    if (!configCols.some((c) => c.name === "config_address_hex")) {
+      this.sqlite.exec("ALTER TABLE vault_configs ADD COLUMN config_address_hex TEXT");
+    }
+    const metaCols = this.sqlite
+      .prepare("PRAGMA table_info(metadata_cip68)")
+      .all() as { name: string }[];
+    if (!metaCols.some((c) => c.name === "metadata_address_hex")) {
+      this.sqlite.exec("ALTER TABLE metadata_cip68 ADD COLUMN metadata_address_hex TEXT");
+    }
   }
 
   get dbPath(): string {

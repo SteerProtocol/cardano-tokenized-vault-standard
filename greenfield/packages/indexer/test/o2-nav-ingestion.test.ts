@@ -38,6 +38,7 @@ import {
   CARDANO_SLOT_CONFIGS,
   assembleSignedValuationEnvelope,
   computeNetworkDomain,
+  encodeCardanoAddressHex,
   signEd25519Raw,
   slotToPosixMs,
   type PortfolioNavClaim,
@@ -1748,11 +1749,62 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
         .get(VAULT_MANAGED, slotId) as { slot_utxo_ref: string | null };
       assert.equal(rowAfterSpoof.slot_utxo_ref, null, "Spoofed receipt without slot beacon NFT must be ignored");
 
+      // Block 3b: Unrelated STATE-continuing tx (e.g. sync_logic::Deposit, no adapter withdraw, slot already open)
+      // attaching a spoofed beaconless PositionSlotDatum MUST BE REJECTED so it cannot poison a 2-hop open slot!
+      const stUnrelatedDeposit: StateDatum = {
+        ...stWithSlot,
+        sequence: 10n,
+        idleAssets: 1_010_000_000n,
+        economicSupply: 3_010_000_000n,
+      };
+      await ingestor.applyBlock({
+        slot: slot0 + 25,
+        blockHash: "d5".repeat(32),
+        height: 4,
+        transactions: [
+          {
+            txId: "25".repeat(32),
+            inputs: [`${"11".repeat(32)}#0`],
+            redeemers: [
+              {
+                tag: "withdraw",
+                index: 0,
+                scriptHash: MODULES.syncLogic!,
+                dataCbor: "d87980",
+              },
+            ],
+            outputs: [
+              {
+                address: scriptAddr(MODULES.stateGuard),
+                value: {
+                  lovelace: 1_013_000_000n,
+                  assets: { [`${VAULT_MANAGED}.${TOKEN_STATE_HEX}`]: 1n },
+                },
+                inlineDatumCbor: bytesToHex(encodePlutusData(encodeStateDatum(stUnrelatedDeposit))),
+              },
+              {
+                address: scriptAddr(adapterHash),
+                value: { lovelace: 2_000_000n, assets: {} },
+                inlineDatumCbor: slotDatumCbor,
+              },
+            ],
+          },
+        ],
+      });
+      const rowAfterStateSpoof = db.sqlite
+        .prepare("SELECT slot_utxo_ref FROM position_slots WHERE vault_id = ? AND slot_id = ?")
+        .get(VAULT_MANAGED, slotId) as { slot_utxo_ref: string | null };
+      assert.equal(
+        rowAfterStateSpoof.slot_utxo_ref,
+        null,
+        "Unrelated STATE-continuing tx without adapter withdraw or beacon must NOT poison open 2-hop slot_utxo_ref",
+      );
+
       // Block 4: Legitimate SundaeSwap scooper receipt WITH unforgeable (adapterHash, slotId) = 1 beacon (no STATE spend!) -> INDEXED!
       await ingestor.applyBlock({
         slot: slot0 + 30,
         blockHash: "d3".repeat(32),
-        height: 4,
+        height: 5,
         transactions: [
           {
             txId: "33".repeat(32),
@@ -1776,15 +1828,53 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
         "Scooper receipt carrying unforgeable adapter slot beacon NFT must populate slot_utxo_ref",
       );
 
+      // [Round 1-of-2] Staked CONFIG UTxO persists real config_address_hex (never fabricated stakeCredential: null)
+      const stakedStakeHash = "ee".repeat(28);
+      const stakedConfigAddr: Address = {
+        paymentCredential: { type: "Script", hash: MODULES.configGuard },
+        stakeCredential: { type: "Inline", credential: { type: "VerificationKey", hash: stakedStakeHash } },
+      };
+      const expectedStakedConfigHex = encodeCardanoAddressHex(0, stakedConfigAddr);
+      await ingestor.applyBlock({
+        slot: slot0 + 35,
+        blockHash: "d6".repeat(32),
+        height: 6,
+        transactions: [
+          {
+            txId: "35".repeat(32),
+            inputs: [`${"a0".repeat(32)}#0`],
+            outputs: [
+              {
+                address: stakedConfigAddr,
+                value: {
+                  lovelace: 3_000_000n,
+                  assets: {
+                    [`${VAULT_MANAGED}.${TOKEN_CONFIG_HEX}`]: 1n,
+                    [`${FACTORY_POLICY}.${VAULT_MANAGED}`]: 1n,
+                  },
+                },
+                inlineDatumCbor: read1.context!.configUtxo.datumCbor!,
+              },
+            ],
+          },
+        ],
+      });
+      const readAfterStaked = await client.readVault(VAULT_MANAGED, { include: ["context"] });
+      assert.equal(
+        readAfterStaked.context?.configUtxo.address,
+        expectedStakedConfigHex,
+        "context.configUtxo.address must preserve the actual staked CONFIG UTxO address",
+      );
+
       // [P2-L2] pruneFinalizedCheckpoints removes superseded is_checkpoint=1 rows
       await db.pruneFinalizedCheckpoints(1);
-      await ingestor.applyBlock({ slot: slot0 + 40, blockHash: "d4".repeat(32), height: 5, transactions: [] });
+      await ingestor.applyBlock({ slot: slot0 + 40, blockHash: "d4".repeat(32), height: 7, transactions: [] });
       await db.pruneFinalizedCheckpoints(1);
       const checkpoints = db.sqlite
         .prepare("SELECT slot FROM block_cursors WHERE is_checkpoint = 1")
         .all() as { slot: number }[];
       assert.equal(checkpoints.length, 1, "Superseded finalized checkpoints must be pruned");
-      assert.equal(checkpoints[0]!.slot, slot0 + 30);
+      assert.equal(checkpoints[0]!.slot, slot0 + 35);
     } finally {
       await db.close();
     }

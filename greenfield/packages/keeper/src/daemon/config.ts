@@ -100,6 +100,9 @@ const GlobalRefsRecordSchema = z
     cip113ProtocolParams: OutRefStringSchema.optional(),
     cip113RegistryNode: OutRefStringSchema.optional(),
     vaultMint: OutRefStringSchema.optional(),
+    factoryMint: OutRefStringSchema.optional(),
+    valuationValidator: OutRefStringSchema.optional(),
+    cip113Issuance: OutRefStringSchema.optional(),
   })
   .strict();
 

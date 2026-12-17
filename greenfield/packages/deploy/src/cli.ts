@@ -65,6 +65,7 @@ interface InitFactoryCliOptions extends HolderCliOptions {
   readonly metadataUri?: string;
   readonly enableEpoch?: boolean;
   readonly enableManaged?: boolean;
+  readonly publishFactoryMintRef?: boolean;
 }
 
 interface DeployVaultCliOptions extends HolderCliOptions {
@@ -522,6 +523,11 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       .option("--metadata-uri <uri>", "Optional factory registry metadata URI")
       .option("--enable-epoch", "Enable Tier-2 pro-rata Epoch settlement module in factory template", false)
       .option("--enable-managed", "Enable Level-2 ManagedVault module in factory template", false)
+      .option(
+        "--publish-factory-mint-ref",
+        "Publish parameterized factory_mint(seed, registryGuard) as a reference script and record factoryMintRef in manifest",
+        false,
+      )
       .allowExcessArguments(false)
       .action(async (_opts, cmd: Command) => {
         const opts = cmd.optsWithGlobals<InitFactoryCliOptions>();
@@ -530,6 +536,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
             ...(opts.metadataUri !== undefined ? { metadataUri: opts.metadataUri } : {}),
             ...(opts.enableEpoch ? { enableEpoch: true } : {}),
             ...(opts.enableManaged ? { enableManaged: true } : {}),
+            ...(opts.publishFactoryMintRef ? { publishFactoryMintRef: true } : {}),
           });
           if (ctx.asJson) {
             stdout(JSON.stringify(res, bigIntReplacer, 2));

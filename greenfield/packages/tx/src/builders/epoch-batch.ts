@@ -563,5 +563,8 @@ export function buildEpochSettleBatchTx(p: SettleBatchParams): TxPlan {
     spendRedeemers,
     requiredSigners,
     validityRange: { validFrom: txLower, validTo: txUpper },
+    ...(p.providedScripts && p.providedScripts.length > 0
+      ? { providedScripts: [...p.providedScripts] }
+      : {}),
   };
 }

@@ -5951,4 +5951,97 @@ describe("@cvs/keeper", () => {
     assert.equal(recContention[0]?.kind, "skipped");
     assert.equal(recContention[0]?.reason, "contention_retry");
   });
+
+  it("Round 1-of-2 regressions: formatError edge cases & post-eval submitTx BadInputsUTxO contention_retry", async () => {
+    // 1. formatError never throws on hostile objects ({ toJSON: () => undefined }, Object.create(null))
+    const errWithUndefinedToJson = Object.assign(new Error("boom"), {
+      data: { toJSON: () => undefined },
+    });
+    assert.ok(formatError(errWithUndefinedToJson).includes("boom"));
+
+    const nullProto = Object.create(null) as Record<string, unknown>;
+    nullProto["msg"] = "raw";
+    assert.doesNotThrow(() => formatError(nullProto));
+
+    // 2. Post-evaluation submitTx BadInputsUTxO on multi-item ClaimDeliveryWorker returns contention_retry
+    const keeperKp = await createMockEd25519Keypair();
+    const keeperAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
+      stakeCredential: null,
+    };
+    const cfg = makeCip68AdaConfig(H_VID_2);
+    const wallet: KeeperWalletConfig = {
+      signerAddress: keeperAddr,
+      settlerRewardAddress: keeperAddr,
+      userCredentials: [keeperAddr.paymentCredential],
+      auth: { kind: "Key", vkh: keeperKp.vkh },
+      networkId: 0,
+      slotConfig: SLOT_CFG,
+    };
+    const claimA: ClaimDto = {
+      claimRef: `${"c1".repeat(32)}#0`,
+      vaultId: H_VID_2,
+      requestRef: `${"b1".repeat(32)}#0`,
+      stateRef: `${"a1".repeat(32)}#0`,
+      status: "unclaimed",
+      assetPolicy: null,
+      assetName: null,
+      economicQuantity: "1000000",
+      receiver: encodeCardanoAddressHex(0, keeperAddr),
+      carriedLovelace: "3000000",
+      createdSlot: 100,
+      utxoValue: { lovelace: "4000000" },
+      cip113EscrowUtxo: null,
+    };
+    const claimB: ClaimDto = {
+      ...claimA,
+      claimRef: `${"c2".repeat(32)}#0`,
+      requestRef: `${"b2".repeat(32)}#0`,
+    };
+    const mockAdapter = new InMemoryMockTxAdapter({
+      utxos: [
+        {
+          ref: { transactionId: "f9".repeat(32), outputIndex: 0 },
+          address: keeperAddr,
+          value: mkValue(50_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+      ],
+      keypairs: [keeperKp],
+      networkId: 0,
+    });
+    const submitContentionAdapter: TxAdapter = {
+      name: "submit-contention-mock",
+      getProtocolParameters: () => mockAdapter.getProtocolParameters(),
+      buildAndEvaluate: (p) => mockAdapter.buildAndEvaluate(p),
+      signTx: (e) => mockAdapter.signTx(e),
+      submitTx: async () => {
+        throw Object.assign(new Error("BadInputsUTxO"), { code: 3117 });
+      },
+      getUtxosAt: (a) => mockAdapter.getUtxosAt(a),
+    };
+    const multiClaimClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            items: [claimA, claimB],
+            nextCursor: null,
+            tip: { slot: 109_230_400, blockHash: "aa".repeat(32) },
+          }),
+          { status: 200 },
+        ),
+    });
+    const claimWorker = new ClaimDeliveryWorker({
+      client: multiClaimClient,
+      adapter: submitContentionAdapter,
+      wallet,
+      nowMs: () => NOW_MS,
+    });
+    const results = await claimWorker.run([{ vaultId: H_VID_2, config: cfg }]);
+    assert.equal(results.length, 1);
+    assert.equal(results[0]?.kind, "skipped");
+    assert.equal(results[0]?.reason, "contention_retry");
+  });
 });

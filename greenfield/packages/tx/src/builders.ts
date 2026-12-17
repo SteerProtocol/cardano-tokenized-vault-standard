@@ -631,6 +631,7 @@ export function resolvePortfolioNavFromValuation(params: {
   readonly txUpper: bigint;
   readonly withdrawals: PlannedWithdrawal[];
   readonly refInputs: (OutputReference | undefined)[];
+  readonly valuationValidatorRef?: OutputReference;
   readonly epoch?: EpochState | null;
   readonly allowEpochAttested?: boolean;
 }): ResolvedPortfolioNav {
@@ -736,7 +737,8 @@ export function resolvePortfolioNavFromValuation(params: {
     lovelace: 0n,
     redeemer: encodeValuationEnvelope(env),
   });
-  if (valuation.refScript) params.refInputs.push(valuation.refScript);
+  const effectiveValRef = valuation.refScript ?? params.valuationValidatorRef;
+  if (effectiveValRef) params.refInputs.push(effectiveValRef);
   if (valuation.oracleRefs) {
     for (const r of valuation.oracleRefs) params.refInputs.push(r);
   }
@@ -925,7 +927,7 @@ export function wireCip113PlbSpend(spec: Cip113WiringSpec): void {
     const sCtx = spec.cip113?.share;
     spec.refInputs.push(
       sCtx?.issuanceMintRef,
-      sCtx?.issuanceLogicRef,
+      sCtx?.issuanceLogicRef ?? spec.globalRefs?.cip113Issuance,
       sCtx?.protocolParamsRef ?? spec.globalRefs?.cip113ProtocolParams,
       sCtx?.registryNodeRef ?? spec.globalRefs?.cip113RegistryNode,
     );
@@ -1209,6 +1211,7 @@ export function buildInitializeVaultTx(p: InitializeVaultParams): TxPlan {
   const requiredSigners: Hash28[] = [];
   const refInputs: (OutputReference | undefined)[] = [
     p.factoryRegistration?.registryRef,
+    p.factoryRegistration ? p.globalRefs?.factoryMint : undefined,
     p.globalRefs?.configGuard,
     p.globalRefs?.vaultMint,
   ];
@@ -1353,7 +1356,7 @@ export function buildInitializeVaultTx(p: InitializeVaultParams): TxPlan {
         redeemer: p.cip113?.share?.issuanceLogicRedeemer ?? cip113IssuanceLogicRedeemer(),
       });
       refInputs.push(
-        p.cip113?.share?.issuanceLogicRef,
+        p.cip113?.share?.issuanceLogicRef ?? p.globalRefs?.cip113Issuance,
         p.cip113?.share?.protocolParamsRef ?? p.globalRefs?.cip113ProtocolParams,
         p.cip113?.share?.registryNodeRef ?? p.globalRefs?.cip113RegistryNode,
       );
@@ -1533,6 +1536,7 @@ export function buildSyncTx(p: SyncTxParams): TxPlan {
         txUpper,
         withdrawals,
         refInputs,
+        valuationValidatorRef: p.globalRefs?.valuationValidator,
       });
       e0 = nav.eTotal;
     } else if (p.liveE0 !== undefined) {
@@ -2386,6 +2390,7 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
         txUpper,
         withdrawals,
         refInputs,
+        valuationValidatorRef: p.globalRefs?.valuationValidator,
       });
       e0 = nav.eTotal;
     } else if (p.liveE0 !== undefined) {
@@ -3597,6 +3602,7 @@ export function buildInsolventWipeoutRedeemTx(params: InsolventWipeoutRedeemPara
           txUpper,
           withdrawals,
           refInputs,
+          valuationValidatorRef: params.globalRefs?.valuationValidator,
         }).eTotal;
       }
     }
@@ -4033,6 +4039,7 @@ export function buildSetHealthTx(params: SetHealthParams): TxPlan {
           txUpper,
           withdrawals,
           refInputs,
+          valuationValidatorRef: params.globalRefs?.valuationValidator,
         });
         eTotal = nav.eTotal;
         totalLiabilities = nav.totalLiabilities;
@@ -4408,6 +4415,7 @@ export function buildExecuteUpdateTx(p: ExecuteUpdateParams): TxPlan {
       txUpper,
       withdrawals,
       refInputs,
+      valuationValidatorRef: p.globalRefs?.valuationValidator,
     }).eTotal;
   } else {
     e0 = state.idleAssets;

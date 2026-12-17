@@ -1,0 +1,2019 @@
+{
+  "id": "25b2d6da-44df-4121-90b8-2053049249f7",
+  "prevId": "2cddc406-fcee-41a8-9900-311f70918f11",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.block_cursors": {
+      "name": "block_cursors",
+      "schema": "",
+      "columns": {
+        "slot": {
+          "name": "slot",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "block_hash": {
+          "name": "block_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "block_height": {
+          "name": "block_height",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_checkpoint": {
+          "name": "is_checkpoint",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.cip113_custody_utxos": {
+      "name": "cip113_custody_utxos",
+      "schema": "",
+      "columns": {
+        "utxo_ref": {
+          "name": "utxo_ref",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "paired_ref": {
+          "name": "paired_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "programmable_logic_base": {
+          "name": "programmable_logic_base",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "stake_script_hash": {
+          "name": "stake_script_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "asset_policy": {
+          "name": "asset_policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "asset_name": {
+          "name": "asset_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "quantity": {
+          "name": "quantity",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "lovelace": {
+          "name": "lovelace",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_slot": {
+          "name": "created_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "spent_slot": {
+          "name": "spent_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_cip113_custody_vault_role_status": {
+          "name": "idx_cip113_custody_vault_role_status",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "role",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cip113_custody_paired": {
+          "name": "idx_cip113_custody_paired",
+          "columns": [
+            {
+              "expression": "paired_ref",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "cip113_custody_utxos_role_check": {
+          "name": "cip113_custody_utxos_role_check",
+          "value": "\"cip113_custody_utxos\".\"role\" IN ('vault_custody', 'request_escrow', 'claim_escrow')"
+        },
+        "cip113_custody_utxos_status_check": {
+          "name": "cip113_custody_utxos_status_check",
+          "value": "\"cip113_custody_utxos\".\"status\" IN ('unspent', 'spent')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.claims": {
+      "name": "claims",
+      "schema": "",
+      "columns": {
+        "claim_ref": {
+          "name": "claim_ref",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "request_ref": {
+          "name": "request_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state_ref": {
+          "name": "state_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "asset_policy": {
+          "name": "asset_policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asset_name": {
+          "name": "asset_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "economic_quantity": {
+          "name": "economic_quantity",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "receiver": {
+          "name": "receiver",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "carried_lovelace": {
+          "name": "carried_lovelace",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_slot": {
+          "name": "created_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "delivered_slot": {
+          "name": "delivered_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delivered_tx_id": {
+          "name": "delivered_tx_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "utxo_value_json": {
+          "name": "utxo_value_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raw_datum_cbor": {
+          "name": "raw_datum_cbor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_claims_vault_status": {
+          "name": "idx_claims_vault_status",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_claims_vault_receiver": {
+          "name": "idx_claims_vault_receiver",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "receiver",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "claims_status_check": {
+          "name": "claims_status_check",
+          "value": "\"claims\".\"status\" IN ('unclaimed', 'delivered')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.factory_registries": {
+      "name": "factory_registries",
+      "schema": "",
+      "columns": {
+        "factory_policy": {
+          "name": "factory_policy",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "utxo_tx_id": {
+          "name": "utxo_tx_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "utxo_index": {
+          "name": "utxo_index",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "admin_json": {
+          "name": "admin_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deployer_json": {
+          "name": "deployer_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_templates_json": {
+          "name": "approved_templates_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "metadata_uri": {
+          "name": "metadata_uri",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "registry_cbor": {
+          "name": "registry_cbor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_slot": {
+          "name": "created_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_slot": {
+          "name": "updated_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.metadata_cip68": {
+      "name": "metadata_cip68",
+      "schema": "",
+      "columns": {
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "ref_utxo_ref": {
+          "name": "ref_utxo_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ticker": {
+          "name": "ticker",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "decimals": {
+          "name": "decimals",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "logo": {
+          "name": "logo",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "image": {
+          "name": "image",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "url": {
+          "name": "url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raw_metadata_json": {
+          "name": "raw_metadata_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cip25_fallback_json": {
+          "name": "cip25_fallback_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "metadata_address_hex": {
+          "name": "metadata_address_hex",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_slot": {
+          "name": "updated_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "metadata_cip68_status_check": {
+          "name": "metadata_cip68_status_check",
+          "value": "\"metadata_cip68\".\"status\" IN ('active', 'burned')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.nav_snapshot_deps": {
+      "name": "nav_snapshot_deps",
+      "schema": "",
+      "columns": {
+        "snapshot_id": {
+          "name": "snapshot_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "utxo_ref": {
+          "name": "utxo_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_nav_snapshot_deps_utxo": {
+          "name": "idx_nav_snapshot_deps_utxo",
+          "columns": [
+            {
+              "expression": "utxo_ref",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "nav_snapshot_deps_snapshot_id_utxo_ref_pk": {
+          "name": "nav_snapshot_deps_snapshot_id_utxo_ref_pk",
+          "columns": [
+            "snapshot_id",
+            "utxo_ref"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.nav_snapshots": {
+      "name": "nav_snapshots",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "byDefault",
+            "name": "nav_snapshots_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "basis_kind": {
+          "name": "basis_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "basis_key": {
+          "name": "basis_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "strategy_nonce": {
+          "name": "strategy_nonce",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "as_of_slot": {
+          "name": "as_of_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "valid_from": {
+          "name": "valid_from",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "valid_to": {
+          "name": "valid_to",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "gross_assets": {
+          "name": "gross_assets",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "total_liabilities": {
+          "name": "total_liabilities",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "net_equity": {
+          "name": "net_equity",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idle_assets": {
+          "name": "idle_assets",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "economic_supply": {
+          "name": "economic_supply",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provenance": {
+          "name": "provenance",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "positions_json": {
+          "name": "positions_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "envelope_cbor": {
+          "name": "envelope_cbor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "invalidated_slot": {
+          "name": "invalidated_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_nav_snapshots_vault_nonce": {
+          "name": "idx_nav_snapshots_vault_nonce",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "strategy_nonce",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_nav_snapshots_slot": {
+          "name": "idx_nav_snapshots_slot",
+          "columns": [
+            {
+              "expression": "as_of_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_nav_snapshots_vault_slot": {
+          "name": "idx_nav_snapshots_vault_slot",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "as_of_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_nav_snapshots_vault_inv_slot": {
+          "name": "idx_nav_snapshots_vault_inv_slot",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "invalidated_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "as_of_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_nav_snapshots_vault_basis": {
+          "name": "idx_nav_snapshots_vault_basis",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "basis_kind",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "basis_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "nav_snapshots_basis_kind_check": {
+          "name": "nav_snapshots_basis_kind_check",
+          "value": "\"nav_snapshots\".\"basis_kind\" IN ('onchain_snapshot', 'strategy_nonce_external', 'epoch_attested')"
+        },
+        "nav_snapshots_provenance_check": {
+          "name": "nav_snapshots_provenance_check",
+          "value": "\"nav_snapshots\".\"provenance\" IN ('direct', 'onchain_valuation', 'pull_oracle', 'epoch_attested')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.position_slots": {
+      "name": "position_slots",
+      "schema": "",
+      "columns": {
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slot_id": {
+          "name": "slot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "adapter_hash": {
+          "name": "adapter_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deployed_principal": {
+          "name": "deployed_principal",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deadline_posix_ms": {
+          "name": "deadline_posix_ms",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "slot_utxo_ref": {
+          "name": "slot_utxo_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "adapter_state_cbor": {
+          "name": "adapter_state_cbor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "opened_slot": {
+          "name": "opened_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "closed_slot": {
+          "name": "closed_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_position_slots_utxo": {
+          "name": "idx_position_slots_utxo",
+          "columns": [
+            {
+              "expression": "slot_utxo_ref",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "position_slots_vault_id_slot_id_pk": {
+          "name": "position_slots_vault_id_slot_id_pk",
+          "columns": [
+            "vault_id",
+            "slot_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "position_slots_status_check": {
+          "name": "position_slots_status_check",
+          "value": "\"position_slots\".\"status\" IN ('open', 'closed')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.requests": {
+      "name": "requests",
+      "schema": "",
+      "columns": {
+        "request_ref": {
+          "name": "request_ref",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "parent_request_ref": {
+          "name": "parent_request_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "controller_json": {
+          "name": "controller_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "refund_address": {
+          "name": "refund_address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deadline_posix_ms": {
+          "name": "deadline_posix_ms",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "body_valid": {
+          "name": "body_valid",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "value_valid": {
+          "name": "value_valid",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "utxo_value_json": {
+          "name": "utxo_value_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "config_version": {
+          "name": "config_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "offered": {
+          "name": "offered",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "minimum_output": {
+          "name": "minimum_output",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receiver": {
+          "name": "receiver",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delivery_mode": {
+          "name": "delivery_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "carry_lovelace": {
+          "name": "carry_lovelace",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "settler_fee": {
+          "name": "settler_fee",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "allow_partial_fill": {
+          "name": "allow_partial_fill",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "epoch_id": {
+          "name": "epoch_id",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_slot": {
+          "name": "created_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resolved_slot": {
+          "name": "resolved_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "resolved_tx_id": {
+          "name": "resolved_tx_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raw_datum_cbor": {
+          "name": "raw_datum_cbor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_requests_vault_status": {
+          "name": "idx_requests_vault_status",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_requests_vault_controller": {
+          "name": "idx_requests_vault_controller",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "controller_json",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_requests_vault_receiver": {
+          "name": "idx_requests_vault_receiver",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "receiver",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_requests_vault_epoch": {
+          "name": "idx_requests_vault_epoch",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "epoch_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_requests_parent": {
+          "name": "idx_requests_parent",
+          "columns": [
+            {
+              "expression": "parent_request_ref",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "requests_status_check": {
+          "name": "requests_status_check",
+          "value": "\"requests\".\"status\" IN ('open', 'settled', 'cancelled', 'expired_refunded')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.rollback_log": {
+      "name": "rollback_log",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "byDefault",
+            "name": "rollback_log_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "block_slot": {
+          "name": "block_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "block_hash": {
+          "name": "block_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "table_name": {
+          "name": "table_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "row_pk": {
+          "name": "row_pk",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "op": {
+          "name": "op",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prev_row_json": {
+          "name": "prev_row_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_rollback_log_block_slot": {
+          "name": "idx_rollback_log_block_slot",
+          "columns": [
+            {
+              "expression": "block_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "rollback_log_op_check": {
+          "name": "rollback_log_op_check",
+          "value": "\"rollback_log\".\"op\" IN ('INSERT', 'UPDATE', 'DELETE')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.share_holders": {
+      "name": "share_holders",
+      "schema": "",
+      "columns": {
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "holder_credential": {
+          "name": "holder_credential",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "balance": {
+          "name": "balance",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_slot": {
+          "name": "updated_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "share_holders_vault_id_holder_credential_pk": {
+          "name": "share_holders_vault_id_holder_credential_pk",
+          "columns": [
+            "vault_id",
+            "holder_credential"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.share_utxos": {
+      "name": "share_utxos",
+      "schema": "",
+      "columns": {
+        "utxo_ref": {
+          "name": "utxo_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "holder_credential": {
+          "name": "holder_credential",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "share_policy": {
+          "name": "share_policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "share_asset_name": {
+          "name": "share_asset_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "quantity": {
+          "name": "quantity",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "address_bech32": {
+          "name": "address_bech32",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_slot": {
+          "name": "created_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "spent_slot": {
+          "name": "spent_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_share_utxos_vault_holder": {
+          "name": "idx_share_utxos_vault_holder",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "holder_credential",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_share_utxos_spent": {
+          "name": "idx_share_utxos_spent",
+          "columns": [
+            {
+              "expression": "spent_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "share_utxos_utxo_ref_vault_id_pk": {
+          "name": "share_utxos_utxo_ref_vault_id_pk",
+          "columns": [
+            "utxo_ref",
+            "vault_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.spent_nav_dep_utxos": {
+      "name": "spent_nav_dep_utxos",
+      "schema": "",
+      "columns": {
+        "utxo_ref": {
+          "name": "utxo_ref",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "spent_slot": {
+          "name": "spent_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_spent_nav_dep_utxos_slot": {
+          "name": "idx_spent_nav_dep_utxos_slot",
+          "columns": [
+            {
+              "expression": "spent_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.vault_configs": {
+      "name": "vault_configs",
+      "schema": "",
+      "columns": {
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "config_version": {
+          "name": "config_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "utxo_tx_id": {
+          "name": "utxo_tx_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "utxo_index": {
+          "name": "utxo_index",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "terms_json": {
+          "name": "terms_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "modules_json": {
+          "name": "modules_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "governance_json": {
+          "name": "governance_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pending_update_json": {
+          "name": "pending_update_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "storage_lovelace": {
+          "name": "storage_lovelace",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "config_cbor": {
+          "name": "config_cbor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "config_address_hex": {
+          "name": "config_address_hex",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "is_current": {
+          "name": "is_current",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "slot": {
+          "name": "slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_vault_configs_current": {
+          "name": "idx_vault_configs_current",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "is_current",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_vault_configs_utxo": {
+          "name": "idx_vault_configs_utxo",
+          "columns": [
+            {
+              "expression": "utxo_tx_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "utxo_index",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "vault_configs_vault_id_config_version_pk": {
+          "name": "vault_configs_vault_id_config_version_pk",
+          "columns": [
+            "vault_id",
+            "config_version"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.vault_states": {
+      "name": "vault_states",
+      "schema": "",
+      "columns": {
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sequence": {
+          "name": "sequence",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "config_version": {
+          "name": "config_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "utxo_tx_id": {
+          "name": "utxo_tx_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "utxo_index": {
+          "name": "utxo_index",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idle_assets": {
+          "name": "idle_assets",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "economic_supply": {
+          "name": "economic_supply",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "storage_lovelace": {
+          "name": "storage_lovelace",
+          "type": "numeric(39, 0)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "health_kind": {
+          "name": "health_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "close_after": {
+          "name": "close_after",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "health_insolvent": {
+          "name": "health_insolvent",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pause_flags": {
+          "name": "pause_flags",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pause_expires_at": {
+          "name": "pause_expires_at",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "fees_json": {
+          "name": "fees_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "managed_json": {
+          "name": "managed_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "epoch_json": {
+          "name": "epoch_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state_cbor": {
+          "name": "state_cbor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state_address_hex": {
+          "name": "state_address_hex",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state_assets_json": {
+          "name": "state_assets_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "is_current": {
+          "name": "is_current",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "slot": {
+          "name": "slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_vault_states_current": {
+          "name": "idx_vault_states_current",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "is_current",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_vault_states_utxo": {
+          "name": "idx_vault_states_utxo",
+          "columns": [
+            {
+              "expression": "utxo_tx_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "utxo_index",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "vault_states_vault_id_sequence_pk": {
+          "name": "vault_states_vault_id_sequence_pk",
+          "columns": [
+            "vault_id",
+            "sequence"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.vaults": {
+      "name": "vaults",
+      "schema": "",
+      "columns": {
+        "vault_id": {
+          "name": "vault_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "factory_policy": {
+          "name": "factory_policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "template_version": {
+          "name": "template_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "seed_tx_id": {
+          "name": "seed_tx_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "seed_index": {
+          "name": "seed_index",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "underlying_policy": {
+          "name": "underlying_policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "underlying_name": {
+          "name": "underlying_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "underlying_cip113_json": {
+          "name": "underlying_cip113_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "share_profile_kind": {
+          "name": "share_profile_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "share_asset_policy": {
+          "name": "share_asset_policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "share_asset_name": {
+          "name": "share_asset_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ref_nft_name": {
+          "name": "ref_nft_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "accounting_profile_kind": {
+          "name": "accounting_profile_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "execution_modes": {
+          "name": "execution_modes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_slot": {
+          "name": "created_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_slot": {
+          "name": "updated_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "closed_slot": {
+          "name": "closed_slot",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_vaults_factory_policy": {
+          "name": "idx_vaults_factory_policy",
+          "columns": [
+            {
+              "expression": "factory_policy",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_vaults_underlying": {
+          "name": "idx_vaults_underlying",
+          "columns": [
+            {
+              "expression": "underlying_policy",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "underlying_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_vaults_share_asset": {
+          "name": "idx_vaults_share_asset",
+          "columns": [
+            {
+              "expression": "share_asset_policy",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "share_asset_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "vaults_status_check": {
+          "name": "vaults_status_check",
+          "value": "\"vaults\".\"status\" IN ('active', 'closed')"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

@@ -735,7 +735,7 @@ export function dedupHashes(hashes: readonly (Hash28 | null | undefined)[]): Has
 
 function summarizeErrorData(data: unknown): string | null {
   if (data === undefined || data === null) return null;
-  let text: string;
+  let text: string | undefined;
   if (typeof data === "string") {
     text = data;
   } else {
@@ -745,7 +745,7 @@ function summarizeErrorData(data: unknown): string | null {
       return null;
     }
   }
-  if (text.length === 0) return null;
+  if (typeof text !== "string" || text.length === 0) return null;
   return text.length > 400 ? `${text.slice(0, 400)}...` : text;
 }
 
@@ -772,7 +772,11 @@ export function formatError(err: unknown): string {
     const summarized = summarizeErrorData(err);
     if (summarized !== null) return summarized;
   }
-  return String(err);
+  try {
+    return String(err);
+  } catch {
+    return "[unprintable error]";
+  }
 }
 
 export const DEFAULT_PENDING_SPEND_TTL_MS = 90_000;
@@ -1552,15 +1556,11 @@ export function parseManagedValuationFromRead(
   );
   if (!snapped) return { ok: false, reason: "valuation_window_expired" };
 
-  const ctxValRef =
-    readRes.context?.referenceScripts["valuationValidator"] ??
-    readRes.context?.referenceScripts["cvsVaultPricer"];
+  const ctxValRef = readRes.context?.referenceScripts["valuationValidator"];
   const valRefScript =
     vault.valuationRefScript ??
     vault.globalRefs?.valuationValidator ??
-    (typeof ctxValRef === "string" && ctxValRef.length > 0
-      ? parseOutRef(ctxValRef)
-      : vault.globalRefs?.cvsVaultPricer);
+    (typeof ctxValRef === "string" && ctxValRef.length > 0 ? parseOutRef(ctxValRef) : undefined);
 
   return {
     ok: true,

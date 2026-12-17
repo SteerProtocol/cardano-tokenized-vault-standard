@@ -35,21 +35,7 @@ import {
   type KeeperOpsServerHandle,
   type VaultCircuitSnapshot,
 } from "./daemon/ops.ts";
-import { formatError as formatKeeperError } from "./utils.ts";
-
-function formatError(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (
-    typeof err === "object" &&
-    err !== null &&
-    "message" in err &&
-    typeof (err as { message?: unknown }).message === "string" &&
-    (err as { message: string }).message.length > 0
-  ) {
-    return (err as { message: string }).message;
-  }
-  return formatKeeperError(err);
-}
+import { formatError } from "./utils.ts";
 
 export interface KeeperSignalTarget {
   on(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;

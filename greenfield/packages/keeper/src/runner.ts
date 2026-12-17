@@ -664,9 +664,21 @@ export class KeeperRunner {
           delete cleanedRefs.valuationValidator;
         }
       }
+      const prevValHash =
+        vault.config.terms.accountingProfile.kind === "ManagedVault"
+          ? vault.config.terms.accountingProfile.valuationValidator.toLowerCase()
+          : null;
+      const nextValHash =
+        decoded.terms.accountingProfile.kind === "ManagedVault"
+          ? decoded.terms.accountingProfile.valuationValidator.toLowerCase()
+          : null;
       const nextGlobalRefs = mergeGlobalRefs(cleanedRefs, readRes.context?.referenceScripts);
+      const { valuationRefScript: existingValRefScript, ...vaultRest } = vault;
       this.vaults[vaultIndex] = {
-        ...vault,
+        ...vaultRest,
+        ...(prevValHash === nextValHash && existingValRefScript !== undefined
+          ? { valuationRefScript: existingValRefScript }
+          : {}),
         config: decoded,
         ...(nextGlobalRefs !== undefined ? { globalRefs: nextGlobalRefs } : {}),
       };

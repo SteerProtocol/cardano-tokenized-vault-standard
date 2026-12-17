@@ -1107,33 +1107,60 @@ export class CvsDeployer {
         { ref: existing.registryOutRef, address: regAddr },
       ]);
       const liveUtxo = liveMap.get(outRefKey(existing.registryOutRef));
-      if (hasRegistryBeacon(liveUtxo)) {
-        return {
-          skipped: true,
-          txHash: existing.initTxHash,
-          factoryPolicy: existing.factoryPolicy,
-          registryOutRef: existing.registryOutRef,
-          manifest: this.manifest,
-        };
+      let activeRegistryOutRef: OutputReference | null = hasRegistryBeacon(liveUtxo)
+        ? existing.registryOutRef
+        : null;
+      let registryOutRefMoved = false;
+
+      if (activeRegistryOutRef === null) {
+        // Registry UTxO may have been updated (moved to a newer outRef); scan registryGuard address before bootstrapping a duplicate!
+        const liveAtGuard = await this.adapter.getUtxosAt(regAddr);
+        const movedUtxo = liveAtGuard.find((u) => hasRegistryBeacon(u));
+        if (movedUtxo) {
+          activeRegistryOutRef = movedUtxo.ref;
+          registryOutRefMoved = true;
+        }
       }
 
-      // Registry UTxO may have been updated (moved to a newer outRef); scan registryGuard address before bootstrapping a duplicate!
-      const liveAtGuard = await this.adapter.getUtxosAt(regAddr);
-      const movedUtxo = liveAtGuard.find((u) => hasRegistryBeacon(u));
-      if (movedUtxo) {
-        this.manifest = parseManifest({
-          ...this.manifest,
-          factory: {
-            ...existing,
-            registryOutRef: movedUtxo.ref,
-          },
-        });
-        this.checkpoint();
+      if (activeRegistryOutRef !== null) {
+        let factoryMintRef = existing.factoryMintRef;
+        let publishedMintRef = false;
+        if (opts.publishFactoryMintRef && !factoryMintRef) {
+          const factoryScript = applyFactoryMint(
+            this.blueprint,
+            existing.seedOutRef,
+            existing.registryGuardHash,
+          );
+          if (factoryScript.hash.toLowerCase() !== existing.factoryPolicy.toLowerCase()) {
+            throw new Error(
+              `BootstrapFactory: blueprint factory_mint(seed, registryGuard) hash ${factoryScript.hash} does not match manifest factoryPolicy ${existing.factoryPolicy}`,
+            );
+          }
+          const pubFactoryMint = await this.publishAndRegisterScript({
+            label: `factory_mint(${existing.factoryPolicy.slice(0, 12)})`,
+            compiledCodeHex: factoryScript.compiledCodeHex,
+            expectedScriptHash: existing.factoryPolicy,
+          });
+          factoryMintRef = pubFactoryMint.refScript;
+          publishedMintRef = true;
+        }
+        if (registryOutRefMoved || publishedMintRef) {
+          this.manifest = parseManifest({
+            ...this.manifest,
+            factory: {
+              ...existing,
+              registryOutRef: activeRegistryOutRef,
+              ...(factoryMintRef ? { factoryMintRef } : {}),
+            },
+          });
+          this.checkpoint();
+        }
         return {
-          skipped: true,
+          skipped: !publishedMintRef,
           txHash: existing.initTxHash,
           factoryPolicy: existing.factoryPolicy,
-          registryOutRef: movedUtxo.ref,
+          registryOutRef: activeRegistryOutRef,
+          ...(factoryMintRef ? { factoryMintRef } : {}),
           manifest: this.manifest,
         };
       }
