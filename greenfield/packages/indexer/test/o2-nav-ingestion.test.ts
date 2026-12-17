@@ -1866,15 +1866,102 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
         "context.configUtxo.address must preserve the actual staked CONFIG UTxO address",
       );
 
+      // [Round 2-of-2] Closing and re-opening the same slot_id in a 1-hop tx (with spend-only redeemers)
+      // must reset stale slot_utxo_ref and accept the new 1-hop PositionSlotDatum output!
+      const stClosedSlot: StateDatum = {
+        ...stUnrelatedDeposit,
+        sequence: 11n,
+        managed: {
+          ...stUnrelatedDeposit.managed!,
+          strategyNonce: 9n,
+          positionSlots: [],
+        },
+      };
+      await ingestor.applyBlock({
+        slot: slot0 + 36,
+        blockHash: "d7".repeat(32),
+        height: 7,
+        transactions: [
+          {
+            txId: "36".repeat(32),
+            inputs: [`${"25".repeat(32)}#0`, `${"33".repeat(32)}#0`],
+            outputs: [
+              {
+                address: scriptAddr(MODULES.stateGuard),
+                value: {
+                  lovelace: 1_013_000_000n,
+                  assets: { [`${VAULT_MANAGED}.${TOKEN_STATE_HEX}`]: 1n },
+                },
+                inlineDatumCbor: bytesToHex(encodePlutusData(encodeStateDatum(stClosedSlot))),
+              },
+            ],
+          },
+        ],
+      });
+      const stReopenedSlot: StateDatum = {
+        ...stClosedSlot,
+        sequence: 12n,
+        managed: {
+          ...stClosedSlot.managed!,
+          strategyNonce: 10n,
+          positionSlots: [
+            {
+              slotId,
+              adapterHash,
+              deployedPrincipal: 15_000_000n,
+              deadlinePosixMs: null,
+            },
+          ],
+        },
+      };
+      await ingestor.applyBlock({
+        slot: slot0 + 37,
+        blockHash: "d8".repeat(32),
+        height: 8,
+        transactions: [
+          {
+            txId: "37".repeat(32),
+            inputs: [`${"36".repeat(32)}#0`],
+            // Spend-only redeemer (no withdraw redeemers) — must NOT falsely reject freshly opened 1-hop slot
+            redeemers: [{ tag: "spend", index: 0, dataCbor: "d87980" }],
+            outputs: [
+              {
+                address: scriptAddr(MODULES.stateGuard),
+                value: {
+                  lovelace: 998_000_000n,
+                  assets: { [`${VAULT_MANAGED}.${TOKEN_STATE_HEX}`]: 1n },
+                },
+                inlineDatumCbor: bytesToHex(encodePlutusData(encodeStateDatum(stReopenedSlot))),
+              },
+              {
+                address: scriptAddr(adapterHash),
+                value: { lovelace: 2_000_000n, assets: {} },
+                inlineDatumCbor: slotDatumCbor,
+              },
+            ],
+          },
+        ],
+      });
+      const rowAfterReopen = db.sqlite
+        .prepare("SELECT status, slot_utxo_ref, opened_slot FROM position_slots WHERE vault_id = ? AND slot_id = ?")
+        .get(VAULT_MANAGED, slotId) as { status: string; slot_utxo_ref: string | null; opened_slot: number };
+      assert.equal(rowAfterReopen.status, "open");
+      assert.equal(
+        rowAfterReopen.slot_utxo_ref,
+        `${"37".repeat(32)}#1`,
+        "Re-opened 1-hop slot must reset stale slot_utxo_ref and accept the new PositionSlotDatum output",
+      );
+      assert.equal(rowAfterReopen.opened_slot, slot0 + 37);
+
       // [P2-L2] pruneFinalizedCheckpoints removes superseded is_checkpoint=1 rows
       await db.pruneFinalizedCheckpoints(1);
-      await ingestor.applyBlock({ slot: slot0 + 40, blockHash: "d4".repeat(32), height: 7, transactions: [] });
+      await ingestor.applyBlock({ slot: slot0 + 40, blockHash: "d4".repeat(32), height: 9, transactions: [] });
       await db.pruneFinalizedCheckpoints(1);
       const checkpoints = db.sqlite
         .prepare("SELECT slot FROM block_cursors WHERE is_checkpoint = 1")
         .all() as { slot: number }[];
       assert.equal(checkpoints.length, 1, "Superseded finalized checkpoints must be pruned");
-      assert.equal(checkpoints[0]!.slot, slot0 + 35);
+      assert.equal(checkpoints[0]!.slot, slot0 + 37);
     } finally {
       await db.close();
     }

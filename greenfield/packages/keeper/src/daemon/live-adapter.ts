@@ -90,16 +90,18 @@ function isSocketOpen(socket: InteractionContext["socket"] | undefined | null): 
   return socket.readyState === openState;
 }
 
-function shouldResetOgmiosConnection(err: unknown): boolean {
+function shouldResetOgmiosConnection(err: unknown, seen = new Set<unknown>()): boolean {
   if (isTimeoutError(err)) return true;
   if (typeof err === "object" && err !== null) {
+    if (seen.has(err)) return false;
+    seen.add(err);
     const ext = err as { code?: unknown; cause?: unknown; message?: unknown; name?: unknown };
     if (ext.code === -32000) return true;
     if (ext.name === "ServerNotReady") return true;
     if (typeof ext.code === "string" && OGMIOS_TRANSPORT_RESET_RE.test(ext.code)) return true;
     if (typeof ext.message === "string" && OGMIOS_TRANSPORT_RESET_RE.test(ext.message)) return true;
-    if (ext.cause !== undefined && ext.cause !== null && ext.cause !== err) {
-      return shouldResetOgmiosConnection(ext.cause);
+    if (ext.cause !== undefined && ext.cause !== null) {
+      return shouldResetOgmiosConnection(ext.cause, seen);
     }
   }
   if (typeof err === "string") return OGMIOS_TRANSPORT_RESET_RE.test(err);

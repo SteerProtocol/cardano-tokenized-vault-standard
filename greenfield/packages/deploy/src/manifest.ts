@@ -625,6 +625,8 @@ export function verifyManifestAgainstBlueprint(
             `Factory factoryMintRef blueprint check failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+      } else {
+        issues.push("Blueprint missing validator factory.factory_mint required to verify factoryMintRef");
       }
     }
   }
@@ -655,6 +657,10 @@ export function verifyManifestAgainstBlueprint(
             `Vault ${v.vaultId} vaultMintRef blueprint check failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+      } else {
+        issues.push(
+          `Blueprint missing validator vault_mint.vault_mint required to verify vault ${v.vaultId} vaultMintRef`,
+        );
       }
     }
   }

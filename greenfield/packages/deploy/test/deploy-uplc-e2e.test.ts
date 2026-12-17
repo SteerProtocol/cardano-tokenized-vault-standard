@@ -2382,5 +2382,27 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
     const missingValRefChain = await verifyManifestOnChain(withValRefManifest, statefulAdapter);
     assert.equal(missingValRefChain.ok, false);
     assert.ok(missingValRefChain.issues.some((i) => i.includes("valuationValidatorRef")));
+
+    // [Round 2-of-2] verifyManifestAgainstBlueprint fails closed if factory.factory_mint is absent
+    const trimmedValidators = new Map(BLUEPRINT.validators);
+    trimmedValidators.delete("factory.factory_mint");
+    const trimmedBp = { ...BLUEPRINT, validators: trimmedValidators };
+    const trimmedBpRes = verifyManifestAgainstBlueprint(curManifest, trimmedBp);
+    assert.equal(trimmedBpRes.ok, false);
+    assert.ok(trimmedBpRes.issues.some((i) => i.includes("factory.factory_mint")));
+
+    // [Round 2-of-2] If existing factoryMintRef UTxO is spent on-chain, bootstrapFactory({ publishFactoryMintRef: true }) re-publishes it
+    spentKeys.add(`${backfillRes.factoryMintRef.txHash.toLowerCase()}#${backfillRes.factoryMintRef.outputIndex}`);
+    liveOutputs.push({
+      ref: { transactionId: "45".repeat(32), outputIndex: 0 },
+      address: payerAddr,
+      value: mkValue(120_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    });
+    const republishRes = await backfillDeployer.bootstrapFactory({ publishFactoryMintRef: true });
+    assert.equal(republishRes.skipped, false, "Spent factoryMintRef must be re-published");
+    assert.ok(republishRes.factoryMintRef);
+    assert.notEqual(republishRes.factoryMintRef.txHash, backfillRes.factoryMintRef.txHash);
   });
 });

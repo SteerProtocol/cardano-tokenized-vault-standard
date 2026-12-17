@@ -1125,6 +1125,22 @@ export class CvsDeployer {
       if (activeRegistryOutRef !== null) {
         let factoryMintRef = existing.factoryMintRef;
         let publishedMintRef = false;
+        if (opts.publishFactoryMintRef && factoryMintRef) {
+          const fmrRef: OutputReference = {
+            transactionId: factoryMintRef.txHash,
+            outputIndex: factoryMintRef.outputIndex,
+          };
+          const fmrLiveMap = await resolveUtxosByOutRef(this.adapter, [
+            { ref: fmrRef, address: this.holderAddress },
+          ]);
+          const fmrUtxo = fmrLiveMap.get(outRefKey(fmrRef));
+          if (
+            !fmrUtxo ||
+            fmrUtxo.referenceScriptHash?.toLowerCase() !== existing.factoryPolicy.toLowerCase()
+          ) {
+            factoryMintRef = undefined;
+          }
+        }
         if (opts.publishFactoryMintRef && !factoryMintRef) {
           const factoryScript = applyFactoryMint(
             this.blueprint,

@@ -27,7 +27,7 @@ import {
   type InteractionContext,
   type ServerHealth,
 } from "@cardano-ogmios/client";
-import type { Address, Hash28, Hash32, HexString } from "@cvs/core";
+import type { Address, Hash28, Hash32, HexString, OutputReference } from "@cvs/core";
 import {
   BlazeTxAdapter,
   CARDANO_SLOT_CONFIGS,
@@ -40,11 +40,14 @@ import {
   type CardanoNetworkId,
   type ExUnits,
   type SlotConfig,
+  type Utxo,
 } from "@cvs/tx";
 import {
   DeploymentNetworkSchema,
   networkIdForDeploymentNetwork,
+  outRefKey,
   type DeploymentNetwork,
+  type OutRefQueryCapableAdapter,
 } from "./manifest.ts";
 
 // ----------------------------------------------------------------------------
@@ -956,6 +959,106 @@ function buildAwaitConfirmation(
   };
 }
 
+function attachLiveOutRefResolver(
+  adapter: BlazeTxAdapter,
+  provider: Provider,
+  core: BlazeCoreBridge,
+  config: LiveDeployEnvConfig,
+): void {
+  const usingKupmios = Boolean(config.kupoUrl && config.ogmiosUrl);
+  const target = adapter as BlazeTxAdapter & OutRefQueryCapableAdapter;
+
+  if (usingKupmios && core.fromBlazeUnspentOutput) {
+    const fromBlaze = core.fromBlazeUnspentOutput;
+    target.getUtxosByOutRef = async (refs: readonly OutputReference[]): Promise<readonly Utxo[]> => {
+      const unique = new Map<string, OutputReference>();
+      for (const r of refs) unique.set(outRefKey(r), r);
+      const found: Utxo[] = [];
+      // Query per OutRef because `@blaze-cardano/query`'s `Kupmios.resolveUnspentOutputs` throws
+      // `"Inconsistent transaction inputs"` for the entire batch if even one ref is spent.
+      await Promise.all(
+        [...unique.values()].map(async (ref) => {
+          try {
+            const raw = await provider.resolveUnspentOutputs([
+              core.makeTxInput(ref) as Core.TransactionInput,
+            ]);
+            for (const item of raw) {
+              found.push(fromBlaze(item));
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/inconsistent transaction inputs/i.test(msg)) {
+              return;
+            }
+            throw err;
+          }
+        }),
+      );
+      return found;
+    };
+    return;
+  }
+
+  if (config.blockfrostProjectId) {
+    const bfUrl = config.blockfrostUrl
+      ? normalizeBlockfrostUrl(config.blockfrostUrl)
+      : `https://${blockfrostNetworkName(config.network)}.blockfrost.io/api/v0/`;
+    const projectId = config.blockfrostProjectId;
+    target.getUtxosByOutRef = async (refs: readonly OutputReference[]): Promise<readonly Utxo[]> => {
+      const wantedKeys = new Set<string>();
+      const txIds = new Set<string>();
+      for (const r of refs) {
+        wantedKeys.add(outRefKey(r));
+        txIds.add(r.transactionId.toLowerCase());
+      }
+      // Resolve live unspent addresses via `/txs/{hash}/utxos` checking `consumed_by_tx === null`
+      // (Blaze's `Blockfrost.resolveUnspentOutputs` does NOT filter out spent outputs!), then
+      // fetch authoritative live UTxOs via `adapter.getUtxosAt` so spent UTxOs are never returned.
+      const liveAddresses = new Map<string, Address>();
+      await Promise.all(
+        [...txIds].map(async (txId) => {
+          const resp = await withTimeout(
+            fetch(`${bfUrl}txs/${txId}/utxos`, { headers: { project_id: projectId } }),
+            DEFAULT_RPC_TIMEOUT_MS,
+            `Blockfrost txs/${txId}/utxos`,
+          );
+          if (resp.status === 404) return;
+          if (!resp.ok) {
+            throw new Error(`Blockfrost txs/${txId}/utxos failed with HTTP ${resp.status}`);
+          }
+          const body = (await resp.json()) as {
+            readonly outputs?: readonly {
+              readonly output_index?: number;
+              readonly address?: string;
+              readonly consumed_by_tx?: string | null;
+            }[];
+          };
+          for (const o of body.outputs ?? []) {
+            if (typeof o.output_index !== "number" || typeof o.address !== "string") continue;
+            if (o.consumed_by_tx !== null && o.consumed_by_tx !== undefined) continue;
+            const k = `${txId}#${o.output_index}`;
+            if (!wantedKeys.has(k)) continue;
+            const decoded = decodeCardanoAddressHex(Core.Address.fromBech32(o.address).toBytes());
+            liveAddresses.set(o.address, decoded.address);
+          }
+        }),
+      );
+      const found: Utxo[] = [];
+      await Promise.all(
+        [...liveAddresses.values()].map(async (addr) => {
+          const utxos = await adapter.getUtxosAt(addr);
+          for (const u of utxos) {
+            if (wantedKeys.has(outRefKey(u.ref))) {
+              found.push(u);
+            }
+          }
+        }),
+      );
+      return found;
+    };
+  }
+}
+
 /**
  * Instantiate a read-only live `@blaze-cardano/sdk` `BlazeTxAdapter` backed by Blockfrost or Kupmios
  * using a keyless `ColdWallet` (requires ZERO private keys or seed phrases; suitable for `verify --on-chain`).
@@ -1013,6 +1116,7 @@ export async function createReadOnlyLiveBlazeAdapter(
           }
         : {}),
     });
+    attachLiveOutRefResolver(adapter, provider, core, config);
 
     return {
       adapter,
@@ -1150,6 +1254,7 @@ export async function createLiveBlazeTxAdapter(
           }
         : {}),
     });
+    attachLiveOutRefResolver(adapter, provider, core, config);
 
     return {
       adapter,

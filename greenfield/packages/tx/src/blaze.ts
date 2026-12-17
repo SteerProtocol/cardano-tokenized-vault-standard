@@ -1210,8 +1210,16 @@ export class BlazeTxAdapter implements TxAdapter {
       }
     }
 
-    // 6. Mints & Mint Redeemers (normalize case-aliased names and skip empty all-zero asset maps)
-    for (const m of plan.mints) {
+    // 6. Mints & Mint Redeemers — pre-sort by canonical lowercase policy ID before calling `tx.addMint`
+    // (defends against upstream `@blaze-cardano/tx` `addMint` NativeScript/Plutus mixed redeemer-shift bug)
+    // and normalize case-aliased names / skip empty all-zero asset maps.
+    const sortedMints = [...plan.mints].sort((a, b) => {
+      const pa = a.policy.toLowerCase();
+      const pb = b.policy.toLowerCase();
+      return pa < pb ? -1 : pa > pb ? 1 : 0;
+    });
+    const activePlutusMintRedeemers: { readonly policy: Hash28; readonly redeemerHex: HexString }[] = [];
+    for (const m of sortedMints) {
       const normalizedTotals = new Map<string, bigint>();
       for (const [nameHex, qty] of Object.entries(m.tokens)) {
         const lowerName = nameHex.toLowerCase();
@@ -1224,9 +1232,14 @@ export class BlazeTxAdapter implements TxAdapter {
         }
       }
       if (assetMap.size === 0) continue;
-      const policy = this.core.policyIdFromHex(m.policy.toLowerCase());
+      const policyLower = m.policy.toLowerCase();
+      const policy = this.core.policyIdFromHex(policyLower);
       if (m.redeemer !== null) {
         tx.addMint(policy, assetMap, this.toBlazeDatum(m.redeemer));
+        activePlutusMintRedeemers.push({
+          policy: policyLower,
+          redeemerHex: encodePlutusDataHex(m.redeemer).toLowerCase(),
+        });
       } else {
         tx.addMint(policy, assetMap);
       }
@@ -1546,13 +1559,7 @@ export class BlazeTxAdapter implements TxAdapter {
         }
       }
     }
-    const plannedMintRedeemers = plan.mints
-      .filter((m) => m.redeemer !== null && Object.values(m.tokens).some((q) => q !== 0n))
-      .map((m) => ({
-        policy: m.policy.toLowerCase(),
-        redeemerHex: encodePlutusDataHex(m.redeemer!).toLowerCase(),
-      }));
-    if (plannedMintRedeemers.length > 0) {
+    if (activePlutusMintRedeemers.length > 0) {
       const canonicalPolicies = [
         ...new Set(
           Object.keys(decoded.body.mint).map((k) => {
@@ -1571,7 +1578,7 @@ export class BlazeTxAdapter implements TxAdapter {
           mintRedeemerByIdx.set(r.index, encodePlutusDataHex(r.data).toLowerCase());
         }
       }
-      for (const expected of plannedMintRedeemers) {
+      for (const expected of activePlutusMintRedeemers) {
         const expectedIdx = canonicalPolicyIdx.get(expected.policy);
         const actualHex = expectedIdx !== undefined ? mintRedeemerByIdx.get(expectedIdx) : undefined;
         if (expectedIdx === undefined || actualHex !== expected.redeemerHex) {

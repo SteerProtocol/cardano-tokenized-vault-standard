@@ -1485,6 +1485,7 @@ export class CvsBlockIngestor {
     const guardSpendByInputRef = new Map<string, GuardRedeemer>();
     const valuationRedeemers: { scriptHash?: Hash28; rawHex: HexString }[] = [];
     const withdrawRedeemerScripts = new Set<Hash28>();
+    let hasUnresolvedWithdrawRedeemer = false;
 
     if (tx.redeemers) {
       for (const red of tx.redeemers) {
@@ -1526,6 +1527,8 @@ export class CvsBlockIngestor {
           const withdrawHash = red.scriptHash?.toLowerCase();
           if (withdrawHash !== undefined) {
             withdrawRedeemerScripts.add(withdrawHash);
+          } else {
+            hasUnresolvedWithdrawRedeemer = true;
           }
           if (pd !== null) {
             try {
@@ -1826,9 +1829,12 @@ export class CvsBlockIngestor {
             //   are provided) the adapter withdraw script must have executed in this tx. This blocks
             //   unrelated STATE-continuing txs (e.g. sync_logic::Deposit) from poisoning open 2-hop slots.
             const hasAdapterSlotBeacon = (out.assets.get(assetKey(adapterHash, sid)) ?? 0n) === 1n;
+            const withdrawCheckPasses =
+              withdrawRedeemerScripts.size === 0 ||
+              hasUnresolvedWithdrawRedeemer ||
+              withdrawRedeemerScripts.has(adapterHash);
             const isNewlyOpened1Hop =
-              newlyOpenedPositionSlots.has(`${vid}:${sid}`) &&
-              ((tx.redeemers?.length ?? 0) === 0 || withdrawRedeemerScripts.has(adapterHash));
+              newlyOpenedPositionSlots.has(`${vid}:${sid}`) && withdrawCheckPasses;
             const authorizedTransition =
               hasAdapterSlotBeacon ||
               (existing.slot_utxo_ref !== null
@@ -2823,7 +2829,9 @@ export class CvsBlockIngestor {
           "SELECT * FROM position_slots WHERE vault_id = ? AND slot_id = ?",
           [vid, sid],
         );
-        if (!existing || existing.status !== "open") {
+        const isFreshOpen =
+          !existing || existing.status !== "open" || !hexEq(existing.adapter_hash, ps.adapterHash);
+        if (isFreshOpen) {
           newlyOpenedPositionSlots.add(`${vid}:${sid}`);
         }
         await this.db.loggedUpsert(
@@ -2837,10 +2845,10 @@ export class CvsBlockIngestor {
             adapter_hash: ps.adapterHash.toLowerCase(),
             deployed_principal: ps.deployedPrincipal.toString(),
             deadline_posix_ms: ps.deadlinePosixMs !== null ? clampSafeInt(ps.deadlinePosixMs) : null,
-            slot_utxo_ref: existing?.slot_utxo_ref ?? null,
-            adapter_state_cbor: existing?.adapter_state_cbor ?? null,
+            slot_utxo_ref: isFreshOpen ? null : existing.slot_utxo_ref,
+            adapter_state_cbor: isFreshOpen ? null : existing.adapter_state_cbor,
             status: "open",
-            opened_slot: existing?.opened_slot ?? blockSlot,
+            opened_slot: isFreshOpen ? blockSlot : existing.opened_slot,
             closed_slot: null,
           },
         );

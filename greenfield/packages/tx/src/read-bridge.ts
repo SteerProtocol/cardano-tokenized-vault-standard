@@ -170,8 +170,10 @@ function normalizeAssetKey(rawKey: string): string {
 
 /** Decode `ConfigDatum` from `snapshot.config.configCbor` or `context.configUtxo.datumCbor`. */
 export function decodeConfigFromRead(read: VaultReadLike): ConfigDatum {
-  const cbor = read.snapshot?.config?.configCbor ?? read.context?.configUtxo?.datumCbor;
-  if (typeof cbor !== "string" || cbor.length === 0) {
+  const snapCbor = typeof read.snapshot?.config?.configCbor === "string" ? read.snapshot.config.configCbor.trim() : "";
+  const ctxCbor = typeof read.context?.configUtxo?.datumCbor === "string" ? read.context.configUtxo.datumCbor.trim() : "";
+  const cbor = snapCbor.length > 0 ? snapCbor : ctxCbor;
+  if (cbor.length === 0) {
     throw new Error(
       "Vault read response is missing config CBOR (expected snapshot.config.configCbor or context.configUtxo.datumCbor)",
     );
@@ -181,8 +183,10 @@ export function decodeConfigFromRead(read: VaultReadLike): ConfigDatum {
 
 /** Decode `StateDatum` from `snapshot.state.stateCbor` or `context.stateUtxo.datumCbor`. */
 export function decodeStateFromRead(read: VaultReadLike): StateDatum {
-  const cbor = read.snapshot?.state?.stateCbor ?? read.context?.stateUtxo?.datumCbor;
-  if (typeof cbor !== "string" || cbor.length === 0) {
+  const snapCbor = typeof read.snapshot?.state?.stateCbor === "string" ? read.snapshot.state.stateCbor.trim() : "";
+  const ctxCbor = typeof read.context?.stateUtxo?.datumCbor === "string" ? read.context.stateUtxo.datumCbor.trim() : "";
+  const cbor = snapCbor.length > 0 ? snapCbor : ctxCbor;
+  if (cbor.length === 0) {
     throw new Error(
       "Vault read response is missing state CBOR (expected snapshot.state.stateCbor or context.stateUtxo.datumCbor)",
     );
