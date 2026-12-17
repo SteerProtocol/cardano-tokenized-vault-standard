@@ -16,7 +16,9 @@ import {
   TOKEN_CONFIG_HEX,
   TOKEN_STATE_HEX,
   bytesToHex,
+  decodePlutusData,
   encodePlutusData,
+  hexToBytes,
   pdList,
   type Address,
   type ConfigDatum,
@@ -1563,6 +1565,79 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
       assert.ok(prevAppliedAt !== null);
       ingestor.setChainTip({ slot: invSlot + 20, blockHash: "b5".repeat(32), height: 6 });
       assert.equal(ingestor.getLastBlockAppliedAtMs(), prevAppliedAt, "setChainTip must not reset lastBlockAppliedAtMs");
+
+      // 8. Stage 1 R2 [A2]: Definite-length CBOR re-encoding of an already-invalidated envelope must NOT resurrect it
+      const defLenReencodedEnv = bytesToHex(
+        encodePlutusData(decodePlutusData(hexToBytes(payload.envelopeCbor))),
+      );
+      // Rewrite top-level Constr indefinite array (9f...ff) into equivalent definite-length array (84...)
+      // ValuationEnvelope is Constr 0 [magic, wireVersion, claims, evidence] -> 4 fields: d8 79 9f ... ff -> d8 79 84 ...
+      assert.ok(defLenReencodedEnv.startsWith("d8799f") && defLenReencodedEnv.endsWith("ff"));
+      const definiteVariantHex = `d87984${defLenReencodedEnv.slice(6, -2)}`;
+      assert.notEqual(definiteVariantHex, payload.envelopeCbor.toLowerCase());
+      await ingestor.applyBlock({
+        slot: invSlot + 30,
+        blockHash: "b6".repeat(32),
+        height: 7,
+        transactions: [
+          {
+            txId: "e6".repeat(32),
+            inputs: [`${"f6".repeat(32)}#0`],
+            outputs: [],
+            redeemers: [{ tag: "withdraw", scriptHash: VAL_VALIDATOR, dataCbor: definiteVariantHex }],
+          },
+        ],
+      });
+      const navAfterDefiniteReplay = await client.getNav(VAULT_MANAGED);
+      assert.equal(
+        navAfterDefiniteReplay.staleness.isStale,
+        true,
+        "Definite-length CBOR re-encoding of invalidated envelope must be canonicalized and deduplicated",
+      );
+
+      // 9. Stage 1 R2 [A1]: Active-standby same-slot fork (block_hash change) & rollback-to-origin trigger cache rebuild
+      const replicaB = new CvsBlockIngestor({ db, networkId: 0 });
+      await replicaB.ensureInitialized();
+      const tipBeforeFork = await db.getLatestCursor();
+      assert.ok(tipBeforeFork !== null);
+      // Simulate Replica A rolling back tip slot and writing a winning fork at the SAME slot with a different block_hash
+      const liveSnapRow = db.sqlite
+        .prepare("SELECT MAX(id) AS id FROM nav_snapshots WHERE invalidated_slot IS NULL")
+        .get() as { id: number | null };
+      assert.ok(liveSnapRow.id !== null);
+      const forkDepRef = `${"c9".repeat(32)}#0`;
+      await ingestor.rollbackToSlot(tipBeforeFork.slot - 1);
+      await db.upsertBlockCursor(tipBeforeFork.slot, "f9".repeat(32), 7, false);
+      await db.loggedInsert(tipBeforeFork.slot, "f9".repeat(32), "nav_snapshot_deps", {
+        snapshot_id: liveSnapRow.id,
+        utxo_ref: forkDepRef,
+      });
+      assert.equal(replicaB.getActiveNavDepUtxos().has(forkDepRef), false);
+      await replicaB.applyBlock({
+        slot: tipBeforeFork.slot + 10,
+        blockHash: "fa".repeat(32),
+        height: 8,
+        transactions: [],
+      });
+      assert.equal(
+        replicaB.getActiveNavDepUtxos().has(forkDepRef),
+        true,
+        "Same-slot fork with different block_hash must trigger rebuildCachesFromDb()",
+      );
+      // Simulate Replica A rolling back all the way to origin (block_cursors empty)
+      await ingestor.rollbackToSlot(0);
+      assert.equal(await db.getLatestCursor(), null);
+      await replicaB.applyBlock({
+        slot: 1,
+        blockHash: "fb".repeat(32),
+        height: 1,
+        transactions: [],
+      });
+      assert.equal(
+        replicaB.getActiveNavDepUtxos().has(forkDepRef),
+        false,
+        "Rollback-to-origin by another replica must trigger rebuildCachesFromDb()",
+      );
     } finally {
       await db.close();
     }

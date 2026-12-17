@@ -480,7 +480,7 @@ export class CvsBlockIngestor {
   private valuationValidatorToVaults = new Map<Hash28, Set<Hash28>>();
   private activeNavDepUtxos = new Set<string>();
   private activeTrackedUtxos = new Set<string>();
-  private lastSyncedCursorSlot: number | null = null;
+  private lastSyncedCursor: { readonly slot: number; readonly blockHash: Hash32 } | null = null;
   private observedChainTip: ChainTip | null = null;
   private lastBlockAppliedAtMs: number | null = null;
   private upstreamConnectedProvider: (() => boolean) | undefined;
@@ -818,7 +818,10 @@ export class CvsBlockIngestor {
         nextHistoricalGuards,
         nextActiveNavDepUtxos,
         nextActiveTrackedUtxos,
-        nextLastSyncedCursorSlot: latestCursor?.slot ?? null,
+        nextLastSyncedCursor:
+          latestCursor !== null
+            ? { slot: latestCursor.slot, blockHash: latestCursor.block_hash.toLowerCase() }
+            : null,
       };
     });
 
@@ -829,7 +832,7 @@ export class CvsBlockIngestor {
     this.historicalGuards = snapshot.nextHistoricalGuards;
     this.activeNavDepUtxos = snapshot.nextActiveNavDepUtxos;
     this.activeTrackedUtxos = snapshot.nextActiveTrackedUtxos;
-    this.lastSyncedCursorSlot = snapshot.nextLastSyncedCursorSlot;
+    this.lastSyncedCursor = snapshot.nextLastSyncedCursor;
     this.initialized = true;
   }
 
@@ -921,9 +924,15 @@ export class CvsBlockIngestor {
           `Non-monotonic block slot ${block.slot}: must be strictly greater than latest indexed slot ${latest.slot}`,
         );
       }
-      // Active-standby PG handoff safety: if another replica advanced the DB cursor since our
-      // in-memory caches (incl. activeTrackedUtxos & activeNavDepUtxos) were built, rebuild first.
-      if (latest !== null && latest.slot !== this.lastSyncedCursorSlot) {
+      // Active-standby PG handoff safety: if another replica advanced, forked at the same slot,
+      // or rolled back to origin since our in-memory caches were built, rebuild caches first.
+      const cursorChanged =
+        latest === null
+          ? this.lastSyncedCursor !== null
+          : this.lastSyncedCursor === null ||
+            latest.slot !== this.lastSyncedCursor.slot ||
+            latest.block_hash.toLowerCase() !== this.lastSyncedCursor.blockHash;
+      if (cursorChanged) {
         await this.rebuildCachesFromDb();
       }
       const ctx = this.writeTxStorage.getStore();
@@ -937,7 +946,7 @@ export class CvsBlockIngestor {
       }
       const updateTip = () => {
         this.lastBlockAppliedAtMs = Date.now();
-        this.lastSyncedCursorSlot = block.slot;
+        this.lastSyncedCursor = { slot: block.slot, blockHash };
         if (this.observedChainTip === null || block.slot >= this.observedChainTip.slot) {
           this.observedChainTip = {
             slot: block.slot,
@@ -2436,7 +2445,15 @@ export class CvsBlockIngestor {
 
           // Avoid duplicating/shadowing an existing O2 or on-chain snapshot (live OR invalidated)
           // while preserving distinct claims (different basis_kind/basis_key) inside one multi-claim envelope.
-          const normalizedEnvCbor = vr.rawHex.toLowerCase();
+          // Canonicalize PlutusData CBOR so definite-length re-encodings match canonical O2 envelopes.
+          let normalizedEnvCbor = vr.rawHex.toLowerCase();
+          try {
+            normalizedEnvCbor = bytesToHex(
+              encodePlutusData(decodePlutusData(hexToBytes(vr.rawHex))),
+            ).toLowerCase();
+          } catch {
+            // Keep lowercase rawHex fallback if envelope bytes cannot be re-encoded
+          }
           const existingNav = await this.db.queryOne<{ id: number }>(
             `SELECT id FROM nav_snapshots
              WHERE vault_id = ? AND basis_kind = ? AND basis_key = ? AND envelope_cbor = ?

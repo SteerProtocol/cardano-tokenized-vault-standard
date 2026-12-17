@@ -677,18 +677,42 @@ export class CvsClient {
     const signals: AbortSignal[] = [];
     if (this.defaultSignal !== undefined) signals.push(this.defaultSignal);
     if (callSignal !== undefined) signals.push(callSignal);
-    if (this.timeoutMs > 0 && typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-      signals.push(AbortSignal.timeout(this.timeoutMs));
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    if (this.timeoutMs > 0) {
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+        signals.push(AbortSignal.timeout(this.timeoutMs));
+      } else if (typeof AbortController !== "undefined") {
+        const timeoutCtrl = new AbortController();
+        timeoutTimer = setTimeout(() => {
+          const err = new Error(`The operation was aborted due to timeout (${this.timeoutMs}ms)`);
+          err.name = "TimeoutError";
+          timeoutCtrl.abort(err);
+        }, this.timeoutMs);
+        signals.push(timeoutCtrl.signal);
+      }
     }
+    const clearTimeoutTimer = (): void => {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+    };
     if (signals.length === 0) return {};
-    if (signals.length === 1) return { signal: signals[0] };
+    if (signals.length === 1) {
+      return timeoutTimer !== undefined
+        ? { signal: signals[0], cleanup: clearTimeoutTimer }
+        : { signal: signals[0] };
+    }
     if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
-      return { signal: AbortSignal.any(signals) };
+      return timeoutTimer !== undefined
+        ? { signal: AbortSignal.any(signals), cleanup: clearTimeoutTimer }
+        : { signal: AbortSignal.any(signals) };
     }
     // Fallback composition for runtimes lacking AbortSignal.any: preserve every live signal
     const controller = new AbortController();
     const listeners: { readonly sig: AbortSignal; readonly fn: () => void }[] = [];
     const cleanup = (): void => {
+      clearTimeoutTimer();
       for (const entry of listeners) {
         entry.sig.removeEventListener("abort", entry.fn);
       }
@@ -696,6 +720,7 @@ export class CvsClient {
     };
     for (const sig of signals) {
       if (sig.aborted) {
+        cleanup();
         controller.abort(sig.reason);
         return { signal: controller.signal };
       }

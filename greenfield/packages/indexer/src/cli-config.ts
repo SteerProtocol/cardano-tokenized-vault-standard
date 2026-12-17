@@ -257,7 +257,10 @@ export const IndexerCliConfigSchema = z
     OGMIOS_IN_FLIGHT: intEnvSchema(1, 500, 100),
     OGMIOS_RECONNECT_MAX_MS: intEnvSchema(100, 600_000, 30_000),
     OGMIOS_CONNECT_TIMEOUT_MS: intEnvSchema(100, 300_000, 15_000),
-    OGMIOS_STALE_TIMEOUT_MS: optionalIntEnvSchema(0, 3_600_000),
+    OGMIOS_STALE_TIMEOUT_MS: optionalIntEnvSchema(0, 3_600_000).refine(
+      (v) => v === undefined || v === 0 || v >= 1_000,
+      "OGMIOS_STALE_TIMEOUT_MS must be 0 (disable) or an integer between 1000 and 3600000",
+    ),
     CVS_NETWORK: z.preprocess(
       (v) => emptyToUndefined(v) ?? "preview",
       z.enum(["preview", "preprod", "mainnet", "custom"]),
@@ -385,7 +388,7 @@ Environment variables:
   OGMIOS_IN_FLIGHT                ChainSync pipelined nextBlock depth 1..500 (default: 100)
   OGMIOS_RECONNECT_MAX_MS         Max reconnect backoff in ms (default: 30000)
   OGMIOS_CONNECT_TIMEOUT_MS       ChainSync connect + resume timeout in ms (default: 15000)
-  OGMIOS_STALE_TIMEOUT_MS         ChainSync stale-connection watchdog timeout in ms (default: 180000 when OGMIOS_URL is set)
+  OGMIOS_STALE_TIMEOUT_MS         ChainSync stale-connection watchdog timeout in ms, 1000..3600000 or 0 to disable (default: 180000 when OGMIOS_URL is set)
   CVS_NETWORK                     preview | preprod | mainnet | custom (default: preview)
   HOST                            HTTP listen host (default: 0.0.0.0)
   PORT                            HTTP listen port 0..65535 (default: 8080)

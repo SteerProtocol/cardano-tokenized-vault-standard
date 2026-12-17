@@ -2057,4 +2057,69 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
     assert.equal(attempts, 3, "initial attempt + 2 retries = 3 total calls");
   });
+
+  it("Stage 1 R2 [A3, A5]: fallback signal composition cleans up live listeners on pre-aborted sibling and enforces timeoutMs when AbortSignal.timeout is absent", async () => {
+    const origAny = AbortSignal.any;
+    const origTimeout = AbortSignal.timeout;
+    try {
+      // Simulate runtime lacking AbortSignal.any & AbortSignal.timeout
+      Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true, writable: true });
+      Object.defineProperty(AbortSignal, "timeout", { value: undefined, configurable: true, writable: true });
+
+      // [A3] Live defaultSignal + pre-aborted callSignal must NOT leak abort listener on defaultSignal
+      const defaultCtrl = new AbortController();
+      let addCount = 0;
+      let removeCount = 0;
+      const origAdd = defaultCtrl.signal.addEventListener.bind(defaultCtrl.signal);
+      const origRemove = defaultCtrl.signal.removeEventListener.bind(defaultCtrl.signal);
+      defaultCtrl.signal.addEventListener = ((...args: Parameters<typeof origAdd>) => {
+        addCount++;
+        return origAdd(...args);
+      }) as typeof origAdd;
+      defaultCtrl.signal.removeEventListener = ((...args: Parameters<typeof origRemove>) => {
+        removeCount++;
+        return origRemove(...args);
+      }) as typeof origRemove;
+
+      const preAborted = new AbortController();
+      preAborted.abort(new Error("caller-already-aborted"));
+
+      const clientA3 = new CvsClient({
+        baseUrl: "https://indexer.steer.finance",
+        signal: defaultCtrl.signal,
+        timeoutMs: 0,
+        fetchFn: async (_input, init) => {
+          assert.equal(init?.signal?.aborted, true);
+          throw init?.signal?.reason ?? new Error("aborted");
+        },
+      });
+      await assert.rejects(
+        () => clientA3.listVaults(undefined, { signal: preAborted.signal }),
+        /caller-already-aborted/,
+      );
+      assert.equal(addCount, 1);
+      assert.equal(removeCount, 1, "Fallback resolveSignal must detach listener from earlier live signal");
+
+      // [A5] timeoutMs still enforces TimeoutError via setTimeout fallback when AbortSignal.timeout is absent
+      const clientA5 = new CvsClient({
+        baseUrl: "https://indexer.steer.finance",
+        timeoutMs: 25,
+        fetchFn: (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason ?? new Error("aborted")),
+              { once: true },
+            );
+          }),
+      });
+      await assert.rejects(
+        () => clientA5.listVaults(),
+        (err: unknown) => err instanceof Error && err.name === "TimeoutError",
+      );
+    } finally {
+      Object.defineProperty(AbortSignal, "any", { value: origAny, configurable: true, writable: true });
+      Object.defineProperty(AbortSignal, "timeout", { value: origTimeout, configurable: true, writable: true });
+    }
+  });
 });

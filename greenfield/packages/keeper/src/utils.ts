@@ -804,29 +804,55 @@ export class PendingSpendTracker {
 
 const TRANSIENT_HTTP_STATUSES = new Set<number>([429, 502, 503, 504]);
 const TRANSIENT_HTTP_RE =
-  /(?:http(?:\s+status)?|status(?:\s+code)?|response)\s*[:=]?\s*(?:429|502|503|504)\b|\b(?:429\s+too\s+many|502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+timeout)\b/i;
+  /(?:http(?:\s+status)?|status(?:\s+code)?|response)\s*[:=]?\s*(?:429|502|503|504)\b|\b(?:429\s+too\s+many|502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+timeout)\b|\b(?:bad\s+gateway|service\s+unavailable|gateway\s+timeout)\b/i;
 const TRANSIENT_MSG_RE =
-  /rate\s*limit|too\s+many\s+requests|econnrefused|econnreset|etimedout|enotfound|ehostunreach|enetunreach|epipe|socket\s+hang\s+up|fetch\s+failed|websocket|aborterror|timeouterror|timed\s+out|not\s+enough\s+ada|does\s+not\s+have\s+enough\s+funds|no\s+inputs\s+are\s+sufficient\s+to\s+be\s+used\s+as\s+collateral|no\s+(?:available\s+)?spare\s+inputs|insufficient\s+(?:funds|ada|lovelace|collateral|balance)|insufficient\b[^.\n]{0,40}\b(?:ada|lovelace|funds|collateral)/i;
+  /rate\s*limit|too\s+many\s+requests|econnrefused|econnreset|etimedout|enotfound|ehostunreach|enetunreach|epipe|socket\s+hang\s+up|fetch\s+failed|websocket|connection\s+closed|server\s+is\s+not\s+ready|aborterror|timeouterror|timed\s+out|not\s+enough\s+ada|does\s+not\s+have\s+enough\s+funds|does\s+not\s+have\s+sufficient\s+ada|no\s+inputs\s+are\s+sufficient\s+to\s+be\s+used\s+as\s+collateral|no\s+(?:available\s+)?spare\s+inputs|insufficient\s+(?:funds|ada|lovelace|collateral|balance)|insufficient\b[^.\n]{0,40}\b(?:ada|lovelace|funds|collateral)/i;
 const BAD_INPUTS_UTXO_RE =
-  /badinputsutxo|bad\s+inputs\s+utxo|unknown\s+utxo|missing\s+input|utxo\s+already\s+spent|input\s+already\s+spent/i;
+  /badinputsutxo|bad\s+inputs\s+utxo|unknown\s+utxo|unknown\s+output\s+reference|unknownoutputreferences|missing\s+input|utxo\s+already\s+spent|input\s+already\s+spent|inconsistent\s+transaction\s+inputs|"code"\s*:\s*3117\b/i;
 const OGMIOS_UNKNOWN_OUTREF_CODE = 3117;
+const OGMIOS_EVAL_CONTEXT_CODE = 3004;
+const OGMIOS_WS_CLOSED_CODE = -32000;
+const OGMIOS_EVAL_MISSING_INPUT_RE =
+  /unknown|missing|not\s+found|already\s+spent|output\s+reference|unspent|utxo|input/i;
+
+function extractNodeText(cur: unknown): string {
+  if (cur instanceof Error) return `${cur.name}: ${cur.message}`;
+  if (typeof cur === "string") return cur;
+  if (typeof cur === "object" && cur !== null) {
+    const obj = cur as { message?: unknown; reason?: unknown };
+    if (typeof obj.message === "string" && typeof obj.reason === "string") {
+      return `${obj.message} ${obj.reason}`;
+    }
+    if (typeof obj.message === "string") return obj.message;
+    if (typeof obj.reason === "string") return obj.reason;
+    try {
+      return JSON.stringify(cur) ?? "";
+    } catch {
+      return "";
+    }
+  }
+  return String(cur);
+}
 
 function inspectErrorChain(err: unknown, predicate: (node: unknown, text: string) => boolean): boolean {
-  let cur: unknown = err;
-  for (let depth = 0; depth < 5 && cur !== undefined && cur !== null; depth++) {
-    const text =
-      cur instanceof Error
-        ? `${cur.name}: ${cur.message}`
-        : typeof cur === "string"
-          ? cur
-          : typeof cur === "object" && "message" in cur && typeof (cur as { message?: unknown }).message === "string"
-            ? (cur as { message: string }).message
-            : String(cur);
+  const queue: unknown[] = [err];
+  const seen = new Set<object>();
+  let visited = 0;
+  while (queue.length > 0 && visited < 24) {
+    const cur = queue.shift();
+    if (cur === undefined || cur === null) continue;
+    if (typeof cur === "object") {
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+    }
+    visited++;
+    const text = extractNodeText(cur);
     if (predicate(cur, text)) return true;
-    if (typeof cur === "object" && "cause" in cur) {
-      cur = (cur as { cause?: unknown }).cause;
-    } else {
-      break;
+    if (typeof cur === "object") {
+      const obj = cur as { cause?: unknown; error?: unknown; data?: unknown };
+      if (obj.cause !== undefined && obj.cause !== null) queue.push(obj.cause);
+      if (obj.error !== undefined && obj.error !== null) queue.push(obj.error);
+      if (obj.data !== undefined && obj.data !== null) queue.push(obj.data);
     }
   }
   return false;
@@ -845,9 +871,10 @@ export function isTransientProviderError(err: unknown): boolean {
       const obj = node as { status?: unknown; statusCode?: unknown; code?: unknown; name?: unknown };
       if (typeof obj.status === "number" && TRANSIENT_HTTP_STATUSES.has(obj.status)) return true;
       if (typeof obj.statusCode === "number" && TRANSIENT_HTTP_STATUSES.has(obj.statusCode)) return true;
+      if (typeof obj.code === "number" && obj.code === OGMIOS_WS_CLOSED_CODE) return true;
       if (
         typeof obj.name === "string" &&
-        (obj.name === "AbortError" || obj.name === "TimeoutError")
+        (obj.name === "AbortError" || obj.name === "TimeoutError" || obj.name === "ServerNotReady")
       ) {
         return true;
       }
@@ -871,8 +898,15 @@ export function isTransientProviderError(err: unknown): boolean {
 export function isBadInputsUtxoError(err: unknown): boolean {
   return inspectErrorChain(err, (node, text) => {
     if (typeof node === "object" && node !== null) {
-      const code = (node as { code?: unknown }).code;
-      if (typeof code === "number" && code === OGMIOS_UNKNOWN_OUTREF_CODE) return true;
+      const obj = node as { code?: unknown; data?: unknown; unknownOutputReferences?: unknown };
+      if (typeof obj.code === "number" && obj.code === OGMIOS_UNKNOWN_OUTREF_CODE) return true;
+      if (Array.isArray(obj.unknownOutputReferences) && obj.unknownOutputReferences.length > 0) {
+        return true;
+      }
+      if (typeof obj.code === "number" && obj.code === OGMIOS_EVAL_CONTEXT_CODE && obj.data !== undefined) {
+        const dataText = extractNodeText(obj.data);
+        if (OGMIOS_EVAL_MISSING_INPUT_RE.test(dataText)) return true;
+      }
     }
     return BAD_INPUTS_UTXO_RE.test(text);
   });
@@ -917,10 +951,14 @@ function shareProfileEqual(
 }
 
 /**
- * Verifies that all on-chain immutable `ConfigDatum` fields (mirroring `config_guard.ak`)
- * are preserved across a live `ExecuteUpdate` config reload.
+ * Verifies that all on-chain immutable `ConfigDatum` fields (mirroring `config.ak`
+ * `immutable_fields_preserved` + `lifecycle_logic.ak` `..cfg`) are preserved across a
+ * live `ExecuteUpdate` config reload. Note: `modules.configGuard` and `modules.stateGuard`
+ * are explicitly mutable on-chain during timelocked `ExecuteUpdate` guard migrations.
  */
 export function configImmutableFieldsEqual(prev: ConfigDatum, next: ConfigDatum): boolean {
+  if (!hexEq(prev.magic, next.magic)) return false;
+  if (prev.wireVersion !== next.wireVersion) return false;
   if (!hexEq(prev.vaultId, next.vaultId)) return false;
   if (!nullableHexEq(prev.factoryPolicy, next.factoryPolicy)) return false;
   if (
@@ -948,8 +986,6 @@ export function configImmutableFieldsEqual(prev: ConfigDatum, next: ConfigDatum)
     return false;
   }
   if (
-    !hexEq(prev.modules.configGuard, next.modules.configGuard) ||
-    !hexEq(prev.modules.stateGuard, next.modules.stateGuard) ||
     !hexEq(prev.modules.metadataGuard, next.modules.metadataGuard) ||
     !hexEq(prev.modules.requestGuard, next.modules.requestGuard) ||
     !nullableHexEq(prev.modules.claimScript, next.modules.claimScript)

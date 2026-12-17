@@ -38,6 +38,7 @@ import {
   configImmutableFieldsEqual,
   formatError,
   isBadInputsUtxoError,
+  parseAddress,
   safeNowMs,
 } from "./utils.ts";
 
@@ -573,11 +574,36 @@ export class KeeperRunner {
         return false;
       }
       if (this.verifyConfigReloadOnChain) {
-        const cfgGuardAddr: Address = {
-          paymentCredential: { type: "Script", hash: vault.config.modules.configGuard },
-          stakeCredential: null,
-        };
-        const onChainUtxos = await this.adapter.getUtxosAt(cfgGuardAddr);
+        let cfgGuardAddr: Address;
+        const reportedAddr = readRes.context?.configUtxo?.address;
+        if (typeof reportedAddr === "string" && reportedAddr.trim().length > 0) {
+          const parsedAddr = parseAddress(reportedAddr.trim());
+          if (
+            parsedAddr.paymentCredential.type !== "Script" ||
+            !hexEq(parsedAddr.paymentCredential.hash, decoded.modules.configGuard) ||
+            (parsedAddr.stakeCredential !== null && parsedAddr.stakeCredential.type !== "Inline")
+          ) {
+            return false;
+          }
+          cfgGuardAddr = parsedAddr;
+        } else {
+          cfgGuardAddr = {
+            paymentCredential: { type: "Script", hash: decoded.modules.configGuard },
+            stakeCredential: null,
+          };
+        }
+        let onChainUtxos = await this.adapter.getUtxosAt(cfgGuardAddr);
+        if (
+          onChainUtxos.length === 0 &&
+          (typeof reportedAddr !== "string" || reportedAddr.trim().length === 0) &&
+          decoded.terms.stakeRef !== null &&
+          decoded.terms.stakeRef.type === "Inline"
+        ) {
+          onChainUtxos = await this.adapter.getUtxosAt({
+            paymentCredential: { type: "Script", hash: decoded.modules.configGuard },
+            stakeCredential: decoded.terms.stakeRef,
+          });
+        }
         const cfgBeaconKey = assetKey(vault.vaultId, TOKEN_CONFIG_HEX).toLowerCase();
         const matching = onChainUtxos.filter(
           (u) =>

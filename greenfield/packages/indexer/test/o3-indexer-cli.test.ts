@@ -1411,6 +1411,26 @@ describe("O3 Remediation Regression Tests ([HIGH-1..5], [MEDIUM-1..4], [LOW-1..2
       if (parsed.help) return;
       assert.equal(parsed.config.ogmiosStaleTimeoutMs, 180_000, "OGMIOS_URL defaults stale timeout to 180s");
 
+      // [A4] OGMIOS_STALE_TIMEOUT_MS=0 disables watchdog; 1000..3600000 accepted; 1..999 rejected
+      const staleDisabled = parseIndexerCliConfig({
+        env: { OGMIOS_URL: wsUrl, OGMIOS_STALE_TIMEOUT_MS: "0" },
+      });
+      assert.equal(staleDisabled.help, false);
+      if (!staleDisabled.help) {
+        assert.equal(staleDisabled.config.ogmiosStaleTimeoutMs, undefined);
+      }
+      const staleMin = parseIndexerCliConfig({
+        env: { OGMIOS_URL: wsUrl, OGMIOS_STALE_TIMEOUT_MS: "1000" },
+      });
+      assert.equal(staleMin.help, false);
+      if (!staleMin.help) {
+        assert.equal(staleMin.config.ogmiosStaleTimeoutMs, 1000);
+      }
+      assert.throws(
+        () => parseIndexerCliConfig({ env: { OGMIOS_URL: wsUrl, OGMIOS_STALE_TIMEOUT_MS: "180" } }),
+        /OGMIOS_STALE_TIMEOUT_MS/,
+      );
+
       const daemon = await runIndexerDaemon({
         config: parsed.config,
         supervisorOptions: { initialBackoffMs: 2_000, maxBackoffMs: 4_000 },

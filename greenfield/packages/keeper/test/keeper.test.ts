@@ -5583,4 +5583,213 @@ describe("@cvs/keeper", () => {
     assert.equal(multiWorkerRunner.hasAnyCircuitOpen(NOW_MS), true);
     assert.equal(multiWorkerRunner.isCircuitOpen(NOW_MS, H_VID_2), false);
   });
+
+  it("Stage 1 R2: configImmutableFieldsEqual allows guard migrations, on-chain CONFIG lookup handles Inline stake & new configGuard, and classifiers handle Ogmios/Kupmios/Blaze shapes", async () => {
+    // [B1] configGuard and stateGuard are mutable under config.ak/lifecycle_logic.ak ExecuteUpdate
+    const cfgV1 = makeCip68AdaConfig(H_VID_2);
+    const newConfigGuard = "77".repeat(28);
+    const newStateGuard = "88".repeat(28);
+    const cfgV2GuardUpgrade: ConfigDatum = {
+      ...cfgV1,
+      configVersion: 2n,
+      modules: {
+        ...cfgV1.modules,
+        configGuard: newConfigGuard,
+        stateGuard: newStateGuard,
+      },
+    };
+    assert.equal(configImmutableFieldsEqual(cfgV1, cfgV2GuardUpgrade), true);
+    assert.equal(
+      configImmutableFieldsEqual(cfgV1, {
+        ...cfgV2GuardUpgrade,
+        modules: { ...cfgV2GuardUpgrade.modules, requestGuard: "99".repeat(28) },
+      }),
+      false,
+    );
+    assert.equal(
+      configImmutableFieldsEqual(cfgV1, { ...cfgV2GuardUpgrade, wireVersion: 99 }),
+      false,
+    );
+
+    // [B2] tryReloadVaultConfig queries decoded.modules.configGuard with reported Inline stake credential
+    const keeperKp = await createMockEd25519Keypair();
+    const keeperAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
+      stakeCredential: null,
+    };
+    const wallet: KeeperWalletConfig = {
+      signerAddress: keeperAddr,
+      settlerRewardAddress: keeperAddr,
+      userCredentials: [keeperAddr.paymentCredential],
+      auth: { kind: "Key", vkh: keeperKp.vkh },
+      networkId: 0,
+      slotConfig: SLOT_CFG,
+    };
+    const inlineStakeCfgAddr: Address = {
+      paymentCredential: { type: "Script", hash: newConfigGuard },
+      stakeCredential: { type: "Inline", credential: { type: "VerificationKey", hash: "66".repeat(28) } },
+    };
+    const inlineStakeCfgAddrHex = encodeCardanoAddressHex(0, inlineStakeCfgAddr);
+    const openDepReq: RequestDto = {
+      requestRef: `${"d2".repeat(32)}#0`,
+      vaultId: H_VID_2,
+      parentRequestRef: null,
+      status: "open",
+      configVersion: 2,
+      bodyValid: true,
+      valueValid: true,
+      recovery: {
+        vaultId: H_VID_2,
+        controller: `vk:${keeperKp.vkh}`,
+        refundAddress: encodeCardanoAddressHex(0, keeperAddr),
+        deadlinePosixMs: Number(NOW_MS + 600_000n),
+      },
+      body: {
+        configVersion: 2,
+        kind: "deposit",
+        offered: "5000000",
+        minimumOutput: "1",
+        receiver: encodeCardanoAddressHex(0, keeperAddr),
+        deliveryMode: "direct_delivery",
+        carryLovelace: "2000000",
+        settlerFee: "1000000",
+        allowPartialFill: false,
+        epochId: null,
+      },
+      utxoValue: { lovelace: "8000000" },
+      cip113EscrowUtxo: null,
+    };
+    let reportedConfigAddr = encodeCardanoAddressHex(0, {
+      paymentCredential: { type: "Script", hash: "aa".repeat(28) },
+      stakeCredential: null,
+    });
+    const upgradeClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async (input) => {
+        const u = String(input);
+        if (u.includes("/requests")) {
+          return new Response(
+            JSON.stringify({
+              items: [openDepReq],
+              nextCursor: null,
+              tip: { slot: 109_230_400, blockHash: "aa".repeat(32) },
+            }),
+            { status: 200 },
+          );
+        }
+        const stV2 = makeStateDatum(cfgV2GuardUpgrade, { configVersion: 2n });
+        const cborV2 = encodePlutusDataHex(encodeConfigDatum(cfgV2GuardUpgrade));
+        const base = makeReadResponse(cfgV2GuardUpgrade, stV2);
+        return new Response(
+          JSON.stringify({
+            ...base,
+            snapshot: { ...base.snapshot!, config: { ...base.snapshot!.config, configCbor: cborV2 } },
+            context: {
+              ...base.context!,
+              configUtxo: { ...base.context!.configUtxo, datumCbor: cborV2, address: reportedConfigAddr },
+            },
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    const baseAdapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
+    const queriedConfigAddrs: Address[] = [];
+    const spyAdapter: TxAdapter = {
+      name: "blaze-cardano",
+      getProtocolParameters: () => baseAdapter.getProtocolParameters(),
+      buildAndEvaluate: (p) => baseAdapter.buildAndEvaluate(p),
+      signTx: (e) => baseAdapter.signTx(e),
+      submitTx: (s) => baseAdapter.submitTx(s),
+      getUtxosAt: async (addr) => {
+        if (addr.paymentCredential.type === "Script") {
+          queriedConfigAddrs.push(addr);
+          if (
+            addr.paymentCredential.hash === newConfigGuard &&
+            addr.stakeCredential?.type === "Inline" &&
+            addr.stakeCredential.credential.hash === "66".repeat(28)
+          ) {
+            return [
+              {
+                ref: { transactionId: "c3".repeat(32), outputIndex: 0 },
+                address: inlineStakeCfgAddr,
+                value: mkValue(3_000_000n, { [assetKey(H_VID_2, TOKEN_CONFIG_HEX)]: 1n }),
+                datum: encodeConfigDatum(cfgV2GuardUpgrade),
+                referenceScriptHash: null,
+              },
+            ];
+          }
+          return [];
+        }
+        return baseAdapter.getUtxosAt(addr);
+      },
+    };
+    const events: KeeperTelemetryEvent[] = [];
+    const runner = new KeeperRunner({
+      client: upgradeClient,
+      adapter: spyAdapter,
+      wallet,
+      vaults: [{ vaultId: H_VID_2, config: cfgV1 }],
+      enableSettler: true,
+      enableClaims: false,
+      enableRecovery: false,
+      enableNavPublisher: false,
+      nowMs: () => NOW_MS,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    // Wrong reported configUtxo.address (mismatched script hash) -> fail closed without querying
+    await runner.runOnce();
+    assert.equal(events.filter((e) => e.type === "config_reloaded").length, 0);
+    assert.equal(queriedConfigAddrs.length, 0);
+
+    // Valid migrated configGuard + Inline stake credential -> queries exact Bech32 and reloads!
+    reportedConfigAddr = inlineStakeCfgAddrHex;
+    await runner.runOnce();
+    assert.equal(events.filter((e) => e.type === "config_reloaded").length, 1);
+    assert.equal(queriedConfigAddrs.length, 1);
+    assert.equal(runner.getVaultConfig(H_VID_2)?.config.modules.configGuard, newConfigGuard);
+    assert.equal(runner.getVaultConfig(H_VID_2)?.config.modules.stateGuard, newStateGuard);
+
+    // [B3] Kupmios & Ogmios v6 contention / nested JSON-RPC shapes
+    assert.equal(isBadInputsUtxoError(new Error("Inconsistent transaction inputs")), true);
+    assert.equal(isBadInputsUtxoError({ jsonrpc: "2.0", error: { code: 3117, message: "Unknown UTxO" } }), true);
+    assert.equal(
+      isBadInputsUtxoError({
+        code: 3004,
+        message: "Unable to create the evaluation context from the given transaction.",
+        data: { reason: "Some input output reference was not found in the ledger" },
+      }),
+      true,
+    );
+    assert.equal(
+      isBadInputsUtxoError({
+        code: 3004,
+        message: "Unable to create the evaluation context from the given transaction.",
+        data: { reason: "Malformed transaction CBOR" },
+      }),
+      false,
+    );
+    assert.equal(
+      isBadInputsUtxoError('Ogmios submitTransaction failed: {"code":3117,"data":{"unknownOutputReferences":[{"transaction":{"id":"aa"},"index":0}]}}'),
+      true,
+    );
+
+    // [B4] Ogmios WS disconnect (-32000), ServerNotReady, bare status texts, and Blaze collateral min-ADA
+    assert.equal(
+      isTransientProviderError(Object.assign(new Error("Connection closed"), { code: -32000 })),
+      true,
+    );
+    assert.equal(
+      isTransientProviderError(new Error("Server is not ready. Network synchronization at 99.1%")),
+      true,
+    );
+    assert.equal(isTransientProviderError(new Error("Bad Gateway")), true);
+    assert.equal(isTransientProviderError(new Error("Service Unavailable")), true);
+    assert.equal(isTransientProviderError(new Error("Gateway Timeout")), true);
+    assert.equal(
+      isTransientProviderError(new Error("checkOutputMinAda: collateral output does not have sufficient ADA")),
+      true,
+    );
+  });
 });

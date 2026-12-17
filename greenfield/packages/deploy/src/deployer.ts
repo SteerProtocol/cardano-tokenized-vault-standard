@@ -1477,6 +1477,9 @@ export class CvsDeployer {
         for (const u of fundingInputs) {
           regExclude.add(outRefKey(u.ref));
         }
+        for (const u of pubRes.evaluated.sortedInputs) {
+          regExclude.add(outRefKey(u.ref));
+        }
         const regFundingInputs = selectCleanAdaInputs(
           freshUtxos,
           this.keyDepositLovelace + regEstimatedFee + DEFAULT_CHANGE_BUFFER_LOVELACE,
@@ -2027,6 +2030,7 @@ export class CvsDeployer {
     let issuanceScriptHash: Hash28 | undefined;
     let issuanceRefOutRef: OutputReference | undefined;
     let effectiveCip113: Cip113TxContext | undefined = opts.cip113;
+    const spentInDeployVault = new Set<string>([outRefKey(seedUtxo.ref)]);
 
     if (opts.shareMode === "Cip113Programmable" && opts.cip113Shares) {
       const issuanceScript = applyCip113Issuance(this.blueprint, vaultId);
@@ -2140,6 +2144,9 @@ export class CvsDeployer {
           },
         );
         issuanceRefOutRef = { transactionId: pubRes.txHash, outputIndex: verifiedIssuanceOutIndex };
+        for (const u of pubRes.evaluated.sortedInputs) {
+          spentInDeployVault.add(outRefKey(u.ref));
+        }
         effectiveCip113 = {
           ...(opts.cip113 ?? {}),
           share: {
@@ -2429,11 +2436,14 @@ export class CvsDeployer {
 
     let vaultMintRef: GlobalRefScriptRecord | undefined;
     if (opts.publishVaultMintRef) {
+      for (const u of res.evaluated.sortedInputs) {
+        spentInDeployVault.add(outRefKey(u.ref));
+      }
       const pubMint = await this.publishAndRegisterScript({
         label: `vault_mint(${vaultId.slice(0, 12)})`,
         compiledCodeHex: vaultScript.compiledCodeHex,
         expectedScriptHash: vaultId,
-        excludeOutRefs: new Set([outRefKey(seedUtxo.ref)]),
+        excludeOutRefs: spentInDeployVault,
       });
       vaultMintRef = pubMint.refScript;
       record = {
