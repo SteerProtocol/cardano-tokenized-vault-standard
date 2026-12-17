@@ -1486,4 +1486,90 @@ describe("O3 Part 2: cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("11. Round 1B [@cvs/keeper daemon]: resolveVaultKeeperConfigsWithIndexer merges context.referenceScripts, supports MANIFEST_PATH fallback, and fails fast on missing Cip68Default vaultMintRef", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-1b-r2-"));
+    try {
+      const cfgDatum = makeSampleConfigDatum(H_VID);
+      const cfgCbor = encodePlutusDataHex(encodeConfigDatum(cfgDatum));
+      const idxReqRef = `${"11".repeat(32)}#0`;
+      const idxClaimRef = `${"22".repeat(32)}#1`;
+      const idxMintRef = `${"33".repeat(32)}#2`;
+
+      // [P0-2] Minimal KEEPER_VAULTS_JSON without manifestPath merges context.referenceScripts from indexer!
+      const indexerWithRefs = new CvsClient({
+        baseUrl: "https://indexer.test",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              vaultId: H_VID,
+              basis: { slot: 100, blockHash: "aa".repeat(32), stateRef: `${"44".repeat(32)}#0`, sequence: "1", configVersion: 1, strategyNonce: "0" },
+              asOfPosixMs: Number(NOW_MS),
+              snapshot: { config: { configCbor: cfgCbor } },
+              context: {
+                configUtxo: { utxoRef: `${"45".repeat(32)}#0`, datumCbor: cfgCbor },
+                referenceScripts: {
+                  requestGuard: idxReqRef,
+                  claimScript: idxClaimRef,
+                  vaultMint: idxMintRef,
+                },
+              },
+            }),
+            { status: 200 },
+          ),
+      });
+      const resolved = await resolveVaultKeeperConfigsWithIndexer(
+        [{ vaultId: H_VID }],
+        indexerWithRefs,
+        { expectedNetworkId: 0, requireVaultMintRef: true },
+      );
+      assert.equal(resolved[0]?.globalRefs?.requestGuard?.transactionId, "11".repeat(32));
+      assert.equal(resolved[0]?.globalRefs?.claimScript?.transactionId, "22".repeat(32));
+      assert.equal(resolved[0]?.globalRefs?.vaultMint?.transactionId, "33".repeat(32));
+
+      // [P0-1] Fail fast when requireVaultMintRef=true and Cip68Default vault has no vaultMint ref
+      const indexerNoMint = new CvsClient({
+        baseUrl: "https://indexer.test",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              vaultId: H_VID,
+              basis: { slot: 100, blockHash: "aa".repeat(32), stateRef: `${"44".repeat(32)}#0`, sequence: "1", configVersion: 1, strategyNonce: "0" },
+              asOfPosixMs: Number(NOW_MS),
+              snapshot: { config: { configCbor: cfgCbor } },
+              context: {
+                configUtxo: { utxoRef: `${"45".repeat(32)}#0`, datumCbor: cfgCbor },
+                referenceScripts: { requestGuard: idxReqRef },
+              },
+            }),
+            { status: 200 },
+          ),
+      });
+      await assert.rejects(
+        () =>
+          resolveVaultKeeperConfigsWithIndexer([{ vaultId: H_VID }], indexerNoMint, {
+            expectedNetworkId: 0,
+            requireVaultMintRef: true,
+          }),
+        /uses Cip68Default shares but has no vaultMint reference script/,
+      );
+
+      // [P0-2] Top-level MANIFEST_PATH env fallback populates entry.manifestPath
+      const manifestPath = join(tmpDir, "preview.manifest.json");
+      writeFileSync(manifestPath, JSON.stringify({ networkId: 0, globalRefScripts: {}, vaults: [] }));
+      const parsed = parseKeeperCliConfig(
+        [],
+        {
+          INDEXER_URL: "http://127.0.0.1:8080",
+          MANIFEST_PATH: manifestPath,
+          KEEPER_VAULTS_JSON: JSON.stringify([{ vaultId: H_VID }]),
+        },
+        { requireLiveCredentials: false },
+      );
+      assert.equal(parsed.config.manifestPath, manifestPath);
+      assert.equal(parsed.config.vaults[0]?.manifestPath, manifestPath);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

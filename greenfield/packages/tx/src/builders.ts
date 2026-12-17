@@ -1420,6 +1420,7 @@ export interface SyncTxParams {
   readonly txUpper?: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
+  readonly providedScripts?: readonly HexString[];
 }
 
 export function buildSyncTx(p: SyncTxParams): TxPlan {
@@ -1817,6 +1818,9 @@ export function buildSyncTx(p: SyncTxParams): TxPlan {
     withdrawals,
     spendRedeemers,
     validityRange: { validFrom: txLower, validTo: txUpper },
+    ...(p.providedScripts && p.providedScripts.length > 0
+      ? { providedScripts: [...p.providedScripts] }
+      : {}),
   };
 }
 
@@ -2279,6 +2283,7 @@ export interface SettleBatchParams {
   readonly txUpper: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
+  readonly providedScripts?: readonly HexString[];
 }
 
 export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
@@ -2886,6 +2891,9 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
     spendRedeemers,
     requiredSigners,
     validityRange: { validFrom: txLower, validTo: txUpper },
+    ...(p.providedScripts && p.providedScripts.length > 0
+      ? { providedScripts: [...p.providedScripts] }
+      : {}),
   };
 }
 
@@ -3064,6 +3072,7 @@ export interface CollectFeesParams {
   readonly txUpper?: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
+  readonly providedScripts?: readonly HexString[];
 }
 
 export function buildCollectFeesTx(params: CollectFeesParams): TxPlan {
@@ -3287,6 +3296,9 @@ export function buildCollectFeesTx(params: CollectFeesParams): TxPlan {
     spendRedeemers,
     requiredSigners,
     validityRange: { validFrom: txLower, validTo: txUpper },
+    ...(params.providedScripts && params.providedScripts.length > 0
+      ? { providedScripts: [...params.providedScripts] }
+      : {}),
   };
 }
 
@@ -3514,6 +3526,7 @@ export interface InsolventWipeoutRedeemParams {
   readonly txUpper?: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
+  readonly providedScripts?: readonly HexString[];
 }
 
 export function buildInsolventWipeoutRedeemTx(params: InsolventWipeoutRedeemParams): TxPlan {
@@ -3738,6 +3751,9 @@ export function buildInsolventWipeoutRedeemTx(params: InsolventWipeoutRedeemPara
     withdrawals,
     spendRedeemers,
     validityRange: { validFrom: txLower, validTo: txUpper },
+    ...(params.providedScripts && params.providedScripts.length > 0
+      ? { providedScripts: [...params.providedScripts] }
+      : {}),
   };
 }
 
@@ -4626,6 +4642,7 @@ export interface FinalizeCloseParams {
   readonly txUpper: bigint;
   readonly slotConfig?: SlotConfig;
   readonly globalRefs?: GlobalReferenceScripts;
+  readonly providedScripts?: readonly HexString[];
 }
 
 export function buildFinalizeCloseTx(params: FinalizeCloseParams): TxPlan {
@@ -4791,6 +4808,7 @@ export function buildFinalizeCloseTx(params: FinalizeCloseParams): TxPlan {
     params.metadataUtxo ? params.globalRefs?.metadataGuard : undefined,
     params.globalRefs?.lifecycleLogic,
     params.globalRefs?.vaultMint,
+    config.factoryPolicy !== null ? params.globalRefs?.factoryMint : undefined,
   ];
 
   applyRoleAuthWitness(
@@ -4833,6 +4851,9 @@ export function buildFinalizeCloseTx(params: FinalizeCloseParams): TxPlan {
     requiredSigners,
     certificates,
     validityRange: { validFrom: txLower, validTo: txUpper },
+    ...(params.providedScripts && params.providedScripts.length > 0
+      ? { providedScripts: [...params.providedScripts] }
+      : {}),
   };
 }
 

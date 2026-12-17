@@ -220,7 +220,14 @@
         "kind": "Ada"
       },
       "vaultAddressHex": "70dc412c4a049d645300322c8dc4448bcc1da9be9478b9fb73b30aa973",
-      "vaultId": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2"
+      "vaultId": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2",
+      "vaultMintRef": {
+        "lovelace": "11874050",
+        "outputIndex": 0,
+        "scriptHash": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2",
+        "sizeBytes": 2517,
+        "txHash": "d3fe707f487c3bc035046efc3f0bf3adf7b3fd0e50166cc0a5ce8118f160587b"
+      }
     }
   ]
 }

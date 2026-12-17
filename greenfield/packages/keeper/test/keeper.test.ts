@@ -68,6 +68,7 @@ import {
   bech32Decode,
   computeSnappedValidityWindow,
   configImmutableFieldsEqual,
+  formatError,
   isBadInputsUtxoError,
   isTransientProviderError,
   resolveAnchoredSlotMs,
@@ -2753,7 +2754,10 @@ describe("@cvs/keeper", () => {
     const recTx = decodeConwayTransaction(hexToBytes(adapter.submitted[1]!.txHex), {
       strictCanonical: true,
     });
-    assert.equal(recTx.body.validityIntervalStart, expectedSlot);
+    assert.ok(
+      recTx.body.validityIntervalStart !== null && recTx.body.validityIntervalStart <= expectedSlot,
+      "ExpiryRecoveryWorker validityIntervalStart must be anchored <= currentSlot (never currentSlot + 1)",
+    );
 
     const escRecRes = await recWorker.runVault({
       vaultId: H_VID,
@@ -2764,7 +2768,10 @@ describe("@cvs/keeper", () => {
     const escTx = decodeConwayTransaction(hexToBytes(adapter.submitted[2]!.txHex), {
       strictCanonical: true,
     });
-    assert.equal(escTx.body.validityIntervalStart, expectedSlot);
+    assert.ok(
+      escTx.body.validityIntervalStart !== null && escTx.body.validityIntervalStart <= expectedSlot,
+      "Orphan escrow recovery validityIntervalStart must be anchored <= currentSlot (never currentSlot + 1)",
+    );
   });
 
   it("H14 & H20: SettleBatchWorker settles configVersion === 0 wildcard on v3 vault and handles terms.maxTxValidityMs === 0n with omitted validityWindowMs", async () => {
@@ -5791,5 +5798,157 @@ describe("@cvs/keeper", () => {
       isTransientProviderError(new Error("checkOutputMinAda: collateral output does not have sufficient ADA")),
       true,
     );
+  });
+
+  it("Round 1B [@cvs/keeper]: formatError preserves code/data, ClaimWorker honors dto.utxoValue + single-item contention_retry, ExpiryRecovery backward-anchors txLower + contention_retry, and config reload clears upgraded globalRefs", async () => {
+    // [P2-M5] formatError includes code and bounded data summary + plain object JSON
+    const ogmiosErr = Object.assign(new Error("Some scripts terminated with errors"), {
+      code: 3010,
+      data: { validator: { purpose: "spend", index: 0 }, traces: ["bad"] },
+    });
+    const formatted = formatError(ogmiosErr);
+    assert.match(formatted, /code=3010/);
+    assert.match(formatted, /validator/);
+    assert.match(formatError({ code: 3117, message: "Unknown UTxO" }), /code=3117/);
+    assert.notEqual(formatError({ nested: "value" }), "[object Object]");
+
+    // [P2-M4, P2-M7] ClaimDeliveryWorker uses dto.utxoValue (extra lovelace) and classifies single-item BadInputsUTxO as contention_retry
+    const keeperKp = await createMockEd25519Keypair();
+    const keeperAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
+      stakeCredential: null,
+    };
+    const wallet: KeeperWalletConfig = {
+      signerAddress: keeperAddr,
+      settlerRewardAddress: keeperAddr,
+      userCredentials: [keeperAddr.paymentCredential],
+      auth: { kind: "Key", vkh: keeperKp.vkh },
+      networkId: 0,
+      slotConfig: SLOT_CFG,
+    };
+    const cfg = makeCip68AdaConfig(H_VID_2);
+    const extraClaimDto: ClaimDto = {
+      claimRef: `${"cc".repeat(32)}#0`,
+      vaultId: H_VID_2,
+      requestRef: `${"aa".repeat(32)}#0`,
+      stateRef: `${"bb".repeat(32)}#0`,
+      status: "unclaimed",
+      assetPolicy: null,
+      assetName: null,
+      economicQuantity: "5000000",
+      receiver: encodeCardanoAddressHex(0, keeperAddr),
+      carriedLovelace: "2000000",
+      utxoValue: { lovelace: "9500000" },
+      cip113EscrowUtxo: null,
+    };
+    const claimClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            items: [extraClaimDto],
+            nextCursor: null,
+            tip: { slot: 109_230_400, blockHash: "aa".repeat(32) },
+          }),
+          { status: 200 },
+        ),
+    });
+    let capturedClaimInputLovelace: bigint | undefined;
+    let failClaimWithContention = false;
+    const baseAdapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
+    const claimSpyAdapter: TxAdapter = {
+      name: "in-memory-mock",
+      getProtocolParameters: () => baseAdapter.getProtocolParameters(),
+      buildAndEvaluate: async (p) => {
+        capturedClaimInputLovelace = p.inputs[0]?.value.lovelace;
+        if (failClaimWithContention) {
+          throw new Error("Inconsistent transaction inputs");
+        }
+        return baseAdapter.buildAndEvaluate(p);
+      },
+      signTx: (e) => baseAdapter.signTx(e),
+      submitTx: (s) => baseAdapter.submitTx(s),
+      getUtxosAt: (a) => baseAdapter.getUtxosAt(a),
+    };
+    const claimWorker = new ClaimDeliveryWorker({
+      client: claimClient,
+      adapter: claimSpyAdapter,
+      wallet,
+      nowMs: () => NOW_MS,
+    });
+    const claimOk = await claimWorker.run([{ vaultId: H_VID_2, config: cfg }]);
+    assert.equal(claimOk[0]?.kind, "submitted");
+    assert.equal(capturedClaimInputLovelace, 9_500_000n, "ClaimDeliveryWorker must use dto.utxoValue lovelace");
+
+    failClaimWithContention = true;
+    const claimContention = await claimWorker.run([{ vaultId: H_VID_2, config: cfg }]);
+    assert.equal(claimContention[0]?.kind, "skipped");
+    assert.equal(claimContention[0]?.reason, "contention_retry");
+
+    // [P2-M6, P2-M7] ExpiryRecoveryWorker backward-anchors txLower and treats BadInputsUTxO as contention_retry
+    const expiredDeadlineMs = NOW_MS - 120_000n;
+    const expiredReq: RequestDto = {
+      requestRef: `${"ee".repeat(32)}#0`,
+      vaultId: H_VID_2,
+      parentRequestRef: null,
+      status: "open",
+      configVersion: 1,
+      bodyValid: false,
+      valueValid: false,
+      recovery: {
+        vaultId: H_VID_2,
+        controller: `vk:${keeperKp.vkh}`,
+        refundAddress: encodeCardanoAddressHex(0, keeperAddr),
+        deadlinePosixMs: Number(expiredDeadlineMs),
+      },
+      body: null,
+      utxoValue: { lovelace: "4000000" },
+      cip113EscrowUtxo: null,
+    };
+    const recClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            items: [expiredReq],
+            nextCursor: null,
+            tip: { slot: 109_230_400, blockHash: "aa".repeat(32) },
+          }),
+          { status: 200 },
+        ),
+    });
+    let capturedRecoveryValidFrom: bigint | null | undefined;
+    let failRecWithContention = false;
+    const recSpyAdapter: TxAdapter = {
+      name: "in-memory-mock",
+      getProtocolParameters: () => baseAdapter.getProtocolParameters(),
+      buildAndEvaluate: async (p) => {
+        capturedRecoveryValidFrom = p.validityRange.validFrom;
+        if (failRecWithContention) {
+          throw Object.assign(new Error("Unknown UTxO"), { code: 3117 });
+        }
+        return baseAdapter.buildAndEvaluate(p);
+      },
+      signTx: (e) => baseAdapter.signTx(e),
+      submitTx: (s) => baseAdapter.submitTx(s),
+      getUtxosAt: (a) => baseAdapter.getUtxosAt(a),
+    };
+    const recWorker = new ExpiryRecoveryWorker({
+      client: recClient,
+      adapter: recSpyAdapter,
+      wallet,
+    });
+    const recOk = await recWorker.runVault({ vaultId: H_VID_2, config: cfg, nowMs: () => NOW_MS }, { sweepOrphanedEscrows: false });
+    assert.equal(recOk[0]?.kind, "submitted");
+    assert.equal(
+      capturedRecoveryValidFrom,
+      NOW_MS - 30_000n,
+      "ExpiryRecoveryWorker must backward-anchor txLower by 30s when well past deadline",
+    );
+
+    failRecWithContention = true;
+    const recContention = await recWorker.runVault({ vaultId: H_VID_2, config: cfg, nowMs: () => NOW_MS }, { sweepOrphanedEscrows: false });
+    assert.equal(recContention[0]?.kind, "skipped");
+    assert.equal(recContention[0]?.reason, "contention_retry");
   });
 });

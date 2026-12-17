@@ -4,6 +4,7 @@
 // STRICT: Zero Node globals, zero WASM.
 
 import {
+  TOKEN_CONFIG_HEX,
   TOKEN_STATE_HEX,
   bech32Decode,
   bytesToHex,
@@ -16,7 +17,7 @@ import {
   type OutputReference,
   type StateDatum,
 } from "@cvs/core";
-import { decodeConfigDatum, decodeStateDatum, encodeStateDatum } from "@cvs/schemas";
+import { decodeConfigDatum, decodeStateDatum, encodeConfigDatum, encodeStateDatum } from "@cvs/schemas";
 import {
   assetKey,
   mkValue,
@@ -26,6 +27,7 @@ import {
   type Utxo,
 } from "./adapter.ts";
 import { expectedStateAddress } from "./builders.ts";
+import { refNftNameOf } from "./cip113.ts";
 import { decodeCardanoAddressHex, type CardanoNetworkId } from "./conway-cbor.ts";
 import type { WalletVerificationContext } from "./verifier.ts";
 
@@ -55,6 +57,9 @@ const GLOBAL_REF_SCRIPT_KEYS = [
   "cip113ProtocolParams",
   "cip113RegistryNode",
   "vaultMint",
+  "factoryMint",
+  "valuationValidator",
+  "cip113Issuance",
 ] as const satisfies readonly (keyof GlobalReferenceScripts)[];
 
 /** Structural subset of `UtxoRefDto` / `context.configUtxo` / `context.stateUtxo` from `@cvs/client`. */
@@ -82,6 +87,7 @@ export interface VaultReadLike {
   readonly context?: {
     readonly configUtxo?: VaultReadUtxoLike | null;
     readonly stateUtxo?: VaultReadUtxoLike | null;
+    readonly metadataUtxo?: VaultReadUtxoLike | null;
     readonly referenceScripts?: Readonly<Record<string, string | null | undefined>> | null;
   } | null;
 }
@@ -191,6 +197,111 @@ export function buildConfigRefFromRead(read: VaultReadLike): OutputReference {
     throw new Error("Vault read response is missing context.configUtxo.utxoRef");
   }
   return parseOutRefString(refStr);
+}
+
+/**
+ * Reconstruct the physical `CONFIG` UTxO from a vault read response for Governance
+ * (`ProposeUpdate`, `CancelUpdate`, `ExecuteUpdate`) and `FinalizeClose`.
+ */
+export function buildConfigUtxoFromRead(config: ConfigDatum, read: VaultReadLike): Utxo {
+  const ctxCfg = read.context?.configUtxo;
+  const ref = buildConfigRefFromRead(read);
+  const decodedCfg =
+    typeof (read.snapshot?.config?.configCbor ?? ctxCfg?.datumCbor) === "string"
+      ? decodeConfigFromRead(read)
+      : config;
+  if (decodedCfg.vaultId.toLowerCase() !== config.vaultId.toLowerCase()) {
+    throw new Error(
+      `VaultReadResponse ConfigDatum vaultId (${decodedCfg.vaultId}) does not match ConfigDatum vaultId (${config.vaultId})`,
+    );
+  }
+  const address: Address =
+    typeof ctxCfg?.address === "string" && ctxCfg.address.trim().length > 0
+      ? decodeReadAddress(ctxCfg.address)
+      : {
+          paymentCredential: { type: "Script", hash: decodedCfg.modules.configGuard },
+          stakeCredential: null,
+        };
+  const lovelace =
+    ctxCfg?.lovelace !== undefined && ctxCfg.lovelace !== null
+      ? parseNonNegativeBigInt(ctxCfg.lovelace, "context.configUtxo.lovelace")
+      : decodedCfg.storageLovelace;
+  const cfgBeaconKey = assetKey(decodedCfg.vaultId, TOKEN_CONFIG_HEX).toLowerCase();
+  const assets: Record<string, bigint> = {
+    [cfgBeaconKey]: 1n,
+  };
+  if (decodedCfg.factoryPolicy !== null) {
+    assets[assetKey(decodedCfg.factoryPolicy, decodedCfg.vaultId).toLowerCase()] = 1n;
+  }
+  if (ctxCfg?.assets !== undefined && ctxCfg.assets !== null) {
+    for (const [rawKey, rawQty] of Object.entries(ctxCfg.assets)) {
+      if (rawKey.toLowerCase() === "lovelace") continue;
+      const qty = parseNonNegativeBigInt(rawQty, `context.configUtxo.assets[${rawKey}]`);
+      if (qty === 0n) continue;
+      assets[normalizeAssetKey(rawKey)] = qty;
+    }
+  }
+  return {
+    ref,
+    address,
+    value: mkValue(lovelace, assets),
+    datum: encodeConfigDatum(decodedCfg),
+    referenceScriptHash: null,
+  };
+}
+
+/**
+ * Reconstruct the physical CIP-68 `(100)` `METADATA` UTxO from a vault read response
+ * for `UpdateMetadata` and `FinalizeClose`. Returns `null` if `context.metadataUtxo` is absent.
+ */
+export function buildMetadataUtxoFromRead(
+  config: ConfigDatum,
+  read: VaultReadLike,
+  opts?: { readonly lovelace?: bigint; readonly datumCbor?: string },
+): Utxo | null {
+  const ctxMeta = read.context?.metadataUtxo;
+  if (!ctxMeta || typeof ctxMeta.utxoRef !== "string" || ctxMeta.utxoRef.length === 0) {
+    return null;
+  }
+  const ref = parseOutRefString(ctxMeta.utxoRef);
+  const address: Address =
+    typeof ctxMeta.address === "string" && ctxMeta.address.trim().length > 0
+      ? decodeReadAddress(ctxMeta.address)
+      : {
+          paymentCredential: { type: "Script", hash: config.modules.metadataGuard },
+          stakeCredential: null,
+        };
+  const rawLovelace = opts?.lovelace ?? ctxMeta.lovelace;
+  if (rawLovelace === undefined || rawLovelace === null) {
+    throw new Error(
+      `Vault ${config.vaultId} context.metadataUtxo is missing lovelace (pass opts.lovelace or resolve on-chain)`,
+    );
+  }
+  const lovelace = parseNonNegativeBigInt(rawLovelace, "context.metadataUtxo.lovelace");
+  const refNftKey = assetKey(config.vaultId, refNftNameOf(config.terms.shareProfile)).toLowerCase();
+  const assets: Record<string, bigint> = {
+    [refNftKey]: 1n,
+  };
+  if (ctxMeta.assets !== undefined && ctxMeta.assets !== null) {
+    for (const [rawKey, rawQty] of Object.entries(ctxMeta.assets)) {
+      if (rawKey.toLowerCase() === "lovelace") continue;
+      const qty = parseNonNegativeBigInt(rawQty, `context.metadataUtxo.assets[${rawKey}]`);
+      if (qty === 0n) continue;
+      assets[normalizeAssetKey(rawKey)] = qty;
+    }
+  }
+  const rawDatumCbor = opts?.datumCbor ?? ctxMeta.datumCbor;
+  const datum =
+    typeof rawDatumCbor === "string" && rawDatumCbor.trim().length > 0
+      ? decodePlutusData(hexToBytes(rawDatumCbor.trim()))
+      : null;
+  return {
+    ref,
+    address,
+    value: mkValue(lovelace, assets),
+    datum,
+    referenceScriptHash: null,
+  };
 }
 
 /**

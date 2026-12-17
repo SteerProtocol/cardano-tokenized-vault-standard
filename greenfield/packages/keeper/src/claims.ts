@@ -43,11 +43,13 @@ import {
   collectAllowedSigners,
   dedupHashes,
   formatError,
+  isBadInputsUtxoError,
   isTransientProviderError,
   materializeCip113AssetRefs,
   outRefKey,
   parseAddress,
   parseOutRef,
+  parseValueMap,
   resolveCip113ForEscrow,
   safeNowMs,
 } from "./utils.ts";
@@ -224,10 +226,17 @@ export class ClaimDeliveryWorker {
 
     seenRefs.add(claimKey);
 
-    const claimValue =
+    let claimValue =
       pairedEscrowUtxo !== undefined
         ? mkValue(carriedLovelace)
         : addAssetToValue(mkValue(carriedLovelace), asset, economicQuantity);
+    if (dto.utxoValue !== undefined) {
+      try {
+        claimValue = parseValueMap(dto.utxoValue);
+      } catch {
+        // Fall back to datum-derived minimum value if DTO utxoValue is malformed
+      }
+    }
 
     const claimUtxo = {
       ref: claimRef,
@@ -295,6 +304,16 @@ export class ClaimDeliveryWorker {
         const mid = Math.floor(batch.length / 2);
         await this.processClaimBatch(batch.slice(0, mid), claimScriptHash, vaults, results, signal);
         await this.processClaimBatch(batch.slice(mid), claimScriptHash, vaults, results, signal);
+        return;
+      }
+      if (batch.length === 1 && isBadInputsUtxoError(err)) {
+        results.push({
+          kind: "skipped",
+          ...(singleVaultId !== undefined ? { vaultId: singleVaultId } : {}),
+          vaultIds: batchVaultIds,
+          itemCount: 0,
+          reason: "contention_retry",
+        });
         return;
       }
       const msg = formatError(err);
@@ -373,6 +392,16 @@ export class ClaimDeliveryWorker {
       });
     } catch (err) {
       if (signal?.aborted) return;
+      if (batch.length === 1 && isBadInputsUtxoError(err)) {
+        results.push({
+          kind: "skipped",
+          ...(singleVaultId !== undefined ? { vaultId: singleVaultId } : {}),
+          vaultIds: batchVaultIds,
+          itemCount: 0,
+          reason: "contention_retry",
+        });
+        return;
+      }
       const msg = formatError(err);
       this.emit({
         type: "worker_error",

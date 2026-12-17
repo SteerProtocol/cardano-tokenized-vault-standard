@@ -40,7 +40,10 @@ import {
   attachVkeyWitnessesToConwayTx,
   bech32Encode,
   buildConfigRefFromRead,
+  buildConfigUtxoFromRead,
+  buildFinalizeCloseTx,
   buildInitializeVaultTx,
+  buildMetadataUtxoFromRead,
   buildPublishReferenceScriptTx,
   buildRegisterWithdrawScriptsTx,
   buildStateUtxoFromRead,
@@ -3063,8 +3066,8 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     });
     assert.deepEqual(
       (calls.providedCollateral as Utxo[]).map((u) => u.value.lovelace),
-      [3_000_000n, 3_000_000n],
-      "largest-first < 10 ADA accumulation stops as soon as total >= 5 ADA",
+      [3_000_000n, 3_000_000n, 2_000_000n],
+      "largest-first < 10 ADA accumulation targets >= 10 ADA (up to 3 inputs, accepting >= 5 ADA floor)",
     );
 
     calls.providedCollateral = [];
@@ -3608,5 +3611,364 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
       inputs: [userUtxo, publishedRefUtxo],
     });
     assert.equal(explicitEval.sortedInputs.length, 2);
+  });
+
+  it("Round 1B [@cvs/tx]: cert-before-withdrawal ordering, min-UTxO silent-inflation guard, redeemer-index mismatch guard, fromBlazeUnspentOutput Plutus version, network option, and config/metadata read-bridge", async () => {
+    // 1. [P2-M2] fromBlazeUnspentOutput detects Plutus V1/V2/V3/Native via .asPlutusV*() methods
+    const core = createBlazeCoreBridge({
+      Address: { fromBytes: (h: string) => h },
+      RewardAccount: (h: string) => h,
+      PlutusData: { fromCbor: (h: string) => h },
+      PolicyId: (h: string) => h,
+      AssetName: (h: string) => h,
+      Ed25519KeyHashHex: (h: string) => h,
+      Credential: { fromCore: (c: unknown) => c },
+      TransactionId: (h: string) => h,
+      AssetId: { fromParts: (p: string, n: string) => `${p}${n}` },
+      Value: class {
+        c: bigint;
+        m?: unknown;
+        constructor(c: bigint, m?: unknown) {
+          this.c = c;
+          this.m = m;
+        }
+      },
+      TransactionInput: class {
+        tx: string;
+        i: bigint;
+        constructor(tx: string, i: bigint) {
+          this.tx = tx;
+          this.i = i;
+        }
+      },
+      TransactionOutput: class {
+        a: unknown;
+        v: unknown;
+        constructor(a: unknown, v: unknown) {
+          this.a = a;
+          this.v = v;
+        }
+      },
+      TransactionUnspentOutput: class {
+        i: unknown;
+        o: unknown;
+        constructor(i: unknown, o: unknown) {
+          this.i = i;
+          this.o = o;
+        }
+      },
+    } as unknown as BlazeCoreModuleLike);
+    const makeMockBlazeUtxo = (scriptRefObj: unknown) => ({
+      input: () => ({ transactionId: () => "ab".repeat(32), index: () => 0n }),
+      output: () => ({
+        address: () => ({ toBytes: () => encodeCardanoAddressHex(0, VK_USER_ADDR) }),
+        amount: () => ({ coin: () => 5_000_000n, multiasset: () => undefined }),
+        datum: () => undefined,
+        scriptRef: () => scriptRefObj,
+      }),
+    });
+    assert.equal(
+      core.fromBlazeUnspentOutput!(makeMockBlazeUtxo({ hash: () => "11".repeat(28), asPlutusV3: () => ({}) }))
+        .referenceScriptVersion,
+      3,
+    );
+    assert.equal(
+      core.fromBlazeUnspentOutput!(makeMockBlazeUtxo({ hash: () => "22".repeat(28), asPlutusV2: () => ({}) }))
+        .referenceScriptVersion,
+      2,
+    );
+    assert.equal(
+      core.fromBlazeUnspentOutput!(makeMockBlazeUtxo({ hash: () => "33".repeat(28), asPlutusV1: () => ({}) }))
+        .referenceScriptVersion,
+      1,
+    );
+    assert.equal(
+      core.fromBlazeUnspentOutput!(makeMockBlazeUtxo({ hash: () => "44".repeat(28), asNative: () => ({}) }))
+        .referenceScriptVersion,
+      0,
+    );
+
+    // 2. [P0-4, P1-7, P1-8, P2-M1, P2-M3] BlazeTxAdapter ordering, wallet ref-script filter, min-UTxO & redeemer guards
+    const callOrder: string[] = [];
+    const userUtxo: Utxo = {
+      ref: { transactionId: "11".repeat(32), outputIndex: 0 },
+      address: VK_USER_ADDR,
+      value: mkValue(20_000_000n),
+      datum: null,
+      referenceScriptHash: null,
+    };
+    const colSmallA = makeMockBlazeUtxo(undefined);
+    (colSmallA as { input: () => { transactionId: () => string; index: () => bigint } }).input = () => ({
+      transactionId: () => "c1".repeat(32),
+      index: () => 0n,
+    });
+    const colSmallB = makeMockBlazeUtxo(undefined);
+    (colSmallB as { input: () => { transactionId: () => string; index: () => bigint } }).input = () => ({
+      transactionId: () => "c2".repeat(32),
+      index: () => 0n,
+    });
+    const colRefScript = makeMockBlazeUtxo({ hash: () => "77".repeat(28), asPlutusV3: () => ({}) });
+    (colRefScript as { input: () => { transactionId: () => string; index: () => bigint } }).input = () => ({
+      transactionId: () => "c3".repeat(32),
+      index: () => 0n,
+    });
+
+    let providedCollateralCount = 0;
+    let inflateOutput0 = false;
+    let corruptSpendRedeemerIdx = false;
+
+    const mockBlaze: BlazeInstanceLike = {
+      provider: {
+        async getParameters() {
+          return { minFeeCoefficient: 44, minFeeConstant: 155381, maxTxSize: 16384, collateralPercentage: 150, coinsPerUtxoByte: 4310 };
+        },
+      },
+      wallet: {
+        async getCollateral() {
+          return [];
+        },
+        async getUnspentOutputs() {
+          return [colSmallA, colSmallB, colRefScript];
+        },
+      },
+      newTransaction() {
+        const addedInputs: OutputReference[] = [];
+        const b: BlazeTxBuilderLike = {
+          addInput(u: unknown) {
+            const stub = u as { i: { tx: string; i: bigint } };
+            addedInputs.push({ transactionId: stub.i.tx, outputIndex: Number(stub.i.i) });
+            return b;
+          },
+          addReferenceInput() { return b; },
+          payAssets() { return b; },
+          lockAssets() { return b; },
+          addOutput() { return b; },
+          addMint() { return b; },
+          addWithdrawal() {
+            callOrder.push("withdrawal");
+            return b;
+          },
+          addDeregisterStake() {
+            callOrder.push("cert");
+            return b;
+          },
+          addRequiredSigner() { return b; },
+          provideCollateral(cols: readonly unknown[]) {
+            providedCollateralCount = cols.length;
+            return b;
+          },
+          setValidFrom() { return b; },
+          setValidUntil() { return b; },
+          async complete() {
+            const out0Lovelace = inflateOutput0 ? 2_500_000n : 2_000_000n;
+            const enc = encodeConwayTransaction({
+              body: {
+                networkId: 0,
+                includeNetworkId: true,
+                inputs: addedInputs,
+                outputs: [
+                  {
+                    address: { paymentCredential: { type: "Script", hash: MODS.stateGuard }, stakeCredential: null },
+                    value: mkValue(out0Lovelace),
+                    datum: pdConstr(0, []),
+                  },
+                ],
+                withdrawals: [
+                  {
+                    credential: { type: "Script", hash: MODS.syncLogic! },
+                    lovelace: 0n,
+                  },
+                ],
+                feeLovelace: 200_000n,
+              },
+              witnessSet: {
+                redeemers: [
+                  {
+                    tag: "spend",
+                    index: corruptSpendRedeemerIdx ? 1 : 0,
+                    data: pdConstr(0, []),
+                    exUnits: { mem: 100n, steps: 100n },
+                  },
+                  {
+                    tag: "withdraw",
+                    index: 0,
+                    data: pdConstr(1, []),
+                    exUnits: { mem: 100n, steps: 100n },
+                  },
+                ],
+              },
+              isValid: true,
+            });
+            return { toCbor: () => enc.txHex, getId: () => enc.txBodyHash };
+          },
+        };
+        return b;
+      },
+      async signTransaction(tx) { return tx; },
+      async submitTransaction() { return "00".repeat(32); },
+    };
+
+    // [P2-M3] network conflict rejected, network="preview" accepted
+    assert.throws(
+      () => new BlazeTxAdapter({ blaze: mockBlaze, core, networkId: 1, network: "preview" }),
+      /requires networkId 0/,
+    );
+    const previewAdapter = new BlazeTxAdapter({ blaze: mockBlaze, core, networkId: 0, network: "preview" });
+    const plan: TxPlan = {
+      intent: "Round1B.CertOrderAndGuards",
+      inputs: [userUtxo],
+      referenceInputs: [],
+      outputs: [
+        {
+          address: { paymentCredential: { type: "Script", hash: MODS.stateGuard }, stakeCredential: null },
+          value: mkValue(2_000_000n),
+          datum: pdConstr(0, []),
+          referenceScriptHash: null,
+        },
+      ],
+      mints: [],
+      withdrawals: [{ credential: { type: "Script", hash: MODS.syncLogic! }, lovelace: 0n, redeemer: pdConstr(1, []) }],
+      spendRedeemers: [{ inputRef: userUtxo.ref, redeemer: pdConstr(0, []) }],
+      requiredSigners: [],
+      certificates: [{ kind: "UnregisterCredential", credential: { type: "Script", hash: "aa".repeat(28) }, redeemer: pdConstr(0, []) }],
+      validityRange: { validFrom: null, validTo: null },
+      auxiliaryData: null,
+      collateralInputs: [],
+      collateralReturn: null,
+      totalCollateral: null,
+      feeLovelace: 200_000n,
+      votingProcedures: [],
+      proposalProcedures: [],
+      donationLovelace: 0n,
+    };
+
+    await previewAdapter.buildAndEvaluate(plan);
+    assert.deepEqual(callOrder, ["cert", "withdrawal"], "Certificates must be added BEFORE withdrawals");
+    assert.equal(providedCollateralCount, 2, "Collateral fallback should pick both 5 ADA UTxOs to reach 10 ADA while skipping scriptRef UTxO");
+
+    // [P1-8] Silent Blaze min-UTxO inflation on datum-bearing output fails closed
+    inflateOutput0 = true;
+    await assert.rejects(
+      () => previewAdapter.buildAndEvaluate(plan),
+      /lovelace was silently altered from 2000000 to 2500000/,
+    );
+    inflateOutput0 = false;
+
+    // [P2-M1] Upstream spend redeemer index mismatch fails closed
+    corruptSpendRedeemerIdx = true;
+    await assert.rejects(
+      () => previewAdapter.buildAndEvaluate(plan),
+      /spend redeemer index mismatch/,
+    );
+    corruptSpendRedeemerIdx = false;
+
+    // 3. [P0-1, P1-9] buildConfigUtxoFromRead, buildMetadataUtxoFromRead, resolveGlobalRefsFromRead (factoryMint/valuationValidator/cip113Issuance), and buildFinalizeCloseTx factoryMint wiring
+    const bp = loadCvsBlueprint(readFileSync(new URL("../../../contracts/plutus.json", import.meta.url), "utf8"));
+    const mods = moduleSetFromBlueprint(bp);
+    const factoryPolicy = "52".repeat(28);
+    const seedRef: OutputReference = { transactionId: "44".repeat(32), outputIndex: 0 };
+    const vid = applyVaultMint(bp, seedRef).hash;
+    const cfg: ConfigDatum = {
+      magic: CVS_MAGIC_HEX,
+      wireVersion: 3,
+      vaultId: vid,
+      factoryPolicy,
+      seed: seedRef,
+      configVersion: 1n,
+      terms: {
+        networkDomain: "00".repeat(32),
+        underlying: { kind: "Ada" },
+        underlyingCip113: null,
+        shareProfile: { kind: "Cip68Default", label: bytesToHex(utf8ToBytes("svADA")) },
+        accountingProfile: { kind: "DirectCustody" },
+        stakeRef: null,
+        virtualShares: 1_000n,
+        virtualAssets: 1n,
+        maxBacking: null,
+        fees: { entryBps: 0n, exitBps: 0n, managementBps: 0n, performanceBps: 0n, feeRecipient: VK_USER_ADDR },
+        settlers: { kind: "OpenAnySettler" },
+        executionModes: 15,
+        maxBatch: 8,
+        maxRequestTtlMs: 3_600_000n,
+        maxTxValidityMs: 300_000n,
+        epochDrainTimeoutMs: 0n,
+        minPartialRemainder: 0n,
+        descriptorHash: null,
+      },
+      modules: mods,
+      governance: {
+        admin: { kind: "Key", vkh: VKH_USER },
+        pauseAuthority: null,
+        manager: null,
+        metadataAuthority: null,
+        timelockDelayMs: 0n,
+        maxPauseDurationMs: 86_400_000n,
+        minReserveTopupLovelace: 2_000_000n,
+      },
+      pendingUpdate: null,
+      storageLovelace: 2_000_000n,
+    };
+    const cfgRead = {
+      snapshot: { config: { configCbor: encodePlutusDataHex(encodeConfigDatum(cfg)) } },
+      context: {
+        configUtxo: { utxoRef: `${"c1".repeat(32)}#0`, lovelace: "2000000" },
+        metadataUtxo: { utxoRef: `${"d1".repeat(32)}#2` },
+        referenceScripts: {
+          factoryMint: `${"f1".repeat(32)}#0`,
+          valuationValidator: `${"f2".repeat(32)}#1`,
+          cip113Issuance: `${"f3".repeat(32)}#2`,
+        },
+      },
+    };
+    const cfgUtxo = buildConfigUtxoFromRead(cfg, cfgRead);
+    assert.equal(cfgUtxo.value.assets[assetKey(vid, TOKEN_CONFIG_HEX)], 1n);
+    assert.equal(cfgUtxo.value.assets[assetKey(factoryPolicy, vid)], 1n);
+    const metaUtxo = buildMetadataUtxoFromRead(cfg, cfgRead, { lovelace: 2_000_000n });
+    assert.ok(metaUtxo !== null);
+    assert.equal(metaUtxo.value.lovelace, 2_000_000n);
+    const refs = resolveGlobalRefsFromRead(cfgRead);
+    assert.deepEqual(refs.factoryMint, { transactionId: "f1".repeat(32), outputIndex: 0 });
+    assert.deepEqual(refs.valuationValidator, { transactionId: "f2".repeat(32), outputIndex: 1 });
+    assert.deepEqual(refs.cip113Issuance, { transactionId: "f3".repeat(32), outputIndex: 2 });
+
+    const closeState: StateDatum = {
+      magic: CVS_MAGIC_HEX,
+      wireVersion: 3,
+      vaultId: vid,
+      configVersion: 1n,
+      sequence: 2n,
+      idleAssets: 0n,
+      economicSupply: 0n,
+      storageLovelace: 2_000_000n,
+      health: { kind: "Closing", closeAfter: 1_700_000_000_000n, insolvent: false },
+      pause: null,
+      fees: null,
+      managed: null,
+      epoch: null,
+    };
+    const closePlan = buildFinalizeCloseTx({
+      config: cfg,
+      configUtxo: cfgUtxo,
+      stateUtxo: {
+        ref: { transactionId: "e1".repeat(32), outputIndex: 1 },
+        address: { paymentCredential: { type: "Script", hash: mods.stateGuard }, stakeCredential: null },
+        value: mkValue(2_000_000n, { [assetKey(vid, TOKEN_STATE_HEX)]: 1n }),
+        datum: encodeStateDatum(closeState),
+        referenceScriptHash: null,
+      },
+      metadataUtxo: metaUtxo,
+      sweepAddress: VK_USER_ADDR,
+      adminSigners: [VKH_USER],
+      txLower: 1_700_000_100_000n,
+      txUpper: 1_700_000_300_000n,
+      slotConfig: CARDANO_SLOT_CONFIGS.preview,
+      globalRefs: refs,
+      providedScripts: ["aa".repeat(16)],
+    });
+    assert.ok(
+      closePlan.referenceInputs.some((r) => r.transactionId === "f1".repeat(32) && r.outputIndex === 0),
+      "buildFinalizeCloseTx must include globalRefs.factoryMint when factoryPolicy != null",
+    );
+    assert.deepEqual(closePlan.providedScripts, ["aa".repeat(16)]);
   });
 });

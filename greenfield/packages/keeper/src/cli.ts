@@ -170,6 +170,10 @@ export async function runKeeperDaemon(opts: RunKeeperDaemonOptions): Promise<Run
       opts.vaults ??
       (await resolveVaultKeeperConfigsWithIndexer(config.vaults, client, {
         expectedNetworkId: config.networkId,
+        requireVaultMintRef:
+          opts.adapter === undefined &&
+          !config.claimsOnly &&
+          (config.enableSettler || config.enableFeeCollector),
         ...(opts.navPublisherBindings !== undefined
           ? { navPublisherBindings: opts.navPublisherBindings }
           : {}),

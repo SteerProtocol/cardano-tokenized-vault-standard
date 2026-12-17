@@ -10,6 +10,7 @@ import {
   MODE_SYNC_EXIT,
   PAUSE_ASYNC_REQUEST,
   PAUSE_EXIT,
+  TOKEN_CONFIG_HEX,
   accrueFees,
   convertToAssetsDown,
   convertToSharesDown,
@@ -41,7 +42,13 @@ import {
   decodeStateDatum,
 } from "@cvs/schemas";
 import { hexToBytes, decodePlutusData } from "@cvs/core";
-import { hexEq, slotToPosixMs } from "@cvs/tx";
+import {
+  encodeCardanoAddressHex,
+  hexEq,
+  refNftNameOf,
+  slotToPosixMs,
+  type CardanoNetworkId,
+} from "@cvs/tx";
 import type {
   AccountingProfileDto,
   BasisCursor,
@@ -467,6 +474,67 @@ function parseJsonStringRecord(
     // ignore malformed json
   }
   return undefined;
+}
+
+function buildConfigUtxoRefDto(
+  networkId: CardanoNetworkId,
+  vault: VaultRow,
+  configRow: VaultConfigRow,
+): UtxoRefDto {
+  const vid = vault.vault_id.toLowerCase();
+  const assets: Record<string, string> = {
+    [`${vid}.${TOKEN_CONFIG_HEX}`]: "1",
+  };
+  if (vault.factory_policy !== null) {
+    assets[`${vault.factory_policy.toLowerCase()}.${vid}`] = "1";
+  }
+  let address: string | undefined;
+  try {
+    const cfg = decodeConfigDatum(decodePlutusData(hexToBytes(configRow.config_cbor)));
+    address = encodeCardanoAddressHex(networkId, {
+      paymentCredential: { type: "Script", hash: cfg.modules.configGuard.toLowerCase() },
+      stakeCredential: null,
+    });
+  } catch {
+    // omit address if config CBOR cannot be decoded
+  }
+  return {
+    utxoRef: formatOutRef(configRow.utxo_tx_id, configRow.utxo_index),
+    ...(address !== undefined ? { address } : {}),
+    lovelace: configRow.storage_lovelace,
+    assets,
+    datumCbor: configRow.config_cbor,
+  };
+}
+
+function buildMetadataUtxoRefDto(
+  networkId: CardanoNetworkId,
+  vault: VaultRow,
+  configRow: VaultConfigRow,
+  metadataRow: MetadataCip68Row | null,
+): UtxoRefDto | null {
+  if (!metadataRow || metadataRow.status !== "active") {
+    return null;
+  }
+  const vid = vault.vault_id.toLowerCase();
+  let address: string | undefined;
+  let assets: Record<string, string> | undefined;
+  try {
+    const cfg = decodeConfigDatum(decodePlutusData(hexToBytes(configRow.config_cbor)));
+    address = encodeCardanoAddressHex(networkId, {
+      paymentCredential: { type: "Script", hash: cfg.modules.metadataGuard.toLowerCase() },
+      stakeCredential: null,
+    });
+    const refNftName = refNftNameOf(cfg.terms.shareProfile).toLowerCase();
+    assets = { [`${vid}.${refNftName}`]: "1" };
+  } catch {
+    // omit derived fields if config CBOR cannot be decoded
+  }
+  return {
+    utxoRef: metadataRow.ref_utxo_ref,
+    ...(address !== undefined ? { address } : {}),
+    ...(assets !== undefined ? { assets } : {}),
+  };
 }
 
 function buildStateUtxoRefDto(vault: VaultRow, stateRow: VaultStateRow): UtxoRefDto {
@@ -2029,16 +2097,18 @@ export class CvsReadEngine {
           }
 
           context = {
-            configUtxo: {
-              utxoRef: formatOutRef(bundle.configRow.utxo_tx_id, bundle.configRow.utxo_index),
-              lovelace: bundle.configRow.storage_lovelace,
-              datumCbor: bundle.configRow.config_cbor,
-            },
+            configUtxo: buildConfigUtxoRefDto(
+              this.ingestor.networkId,
+              bundle.vault,
+              bundle.configRow,
+            ),
             stateUtxo: buildStateUtxoRefDto(bundle.vault, bundle.stateRow),
-            metadataUtxo:
-              bundle.metadataRow && bundle.metadataRow.status === "active"
-                ? { utxoRef: bundle.metadataRow.ref_utxo_ref }
-                : null,
+            metadataUtxo: buildMetadataUtxoRefDto(
+              this.ingestor.networkId,
+              bundle.vault,
+              bundle.configRow,
+              bundle.metadataRow,
+            ),
             registryUtxo,
             cip113CustodyUtxos: custodyRows.map(mapCustodyRowToDto),
             referenceScripts: this.ingestor.getReferenceScriptsForVault(vaultId),
@@ -2709,11 +2779,11 @@ export class CvsReadEngine {
           vaultId: vault.vault_id,
           factoryPolicy: vault.factory_policy,
           shareProfile: vault.share_profile_kind,
-          configUtxo: {
-            utxoRef: formatOutRef(bundle.configRow.utxo_tx_id, bundle.configRow.utxo_index),
-            lovelace: bundle.configRow.storage_lovelace,
-            datumCbor: bundle.configRow.config_cbor,
-          },
+          configUtxo: buildConfigUtxoRefDto(
+            this.ingestor.networkId,
+            bundle.vault,
+            bundle.configRow,
+          ),
           stateUtxo:
             vault.status === "closed"
               ? null

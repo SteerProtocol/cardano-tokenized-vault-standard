@@ -540,6 +540,13 @@ export function loadReferenceScriptsFromManifest(manifestPath: string): Manifest
       }
     }
   }
+  const rawFactory = root["factory"];
+  if (rawFactory !== undefined && rawFactory !== null && typeof rawFactory === "object" && !Array.isArray(rawFactory)) {
+    const factoryMintRef = extractManifestOutRef((rawFactory as Record<string, unknown>)["factoryMintRef"]);
+    if (factoryMintRef !== null) {
+      referenceScripts["factoryMint"] = factoryMintRef;
+    }
+  }
 
   const vaultReferenceScripts: Record<Hash28, Readonly<Record<string, string | null>>> = {};
   const rawVaults = root["vaults"];
@@ -558,6 +565,10 @@ export function loadReferenceScriptsFromManifest(manifestPath: string): Manifest
       const cip113IssuanceRef = extractManifestOutRef(vObj["cip113IssuanceRef"]);
       if (cip113IssuanceRef !== null) {
         perVault["cip113Issuance"] = cip113IssuanceRef;
+      }
+      const valuationValidatorRef = extractManifestOutRef(vObj["valuationValidatorRef"]);
+      if (valuationValidatorRef !== null) {
+        perVault["valuationValidator"] = valuationValidatorRef;
       }
       if (Object.keys(perVault).length > 0) {
         vaultReferenceScripts[vid] = perVault;

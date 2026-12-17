@@ -20,7 +20,7 @@ import type {
   VaultKeeperConfig,
   VaultNavPublisherConfig,
 } from "../types.ts";
-import { DEFAULT_PENDING_SPEND_TTL_MS, parseOutRef } from "../utils.ts";
+import { DEFAULT_PENDING_SPEND_TTL_MS, mergeGlobalRefs, parseOutRef } from "../utils.ts";
 
 export const KEEPER_NETWORKS = ["preview", "preprod", "mainnet", "custom"] as const;
 export type KeeperNetwork = (typeof KEEPER_NETWORKS)[number];
@@ -301,6 +301,7 @@ export const KeeperCliConfigSchema = z
       .refine((s) => HEX64_RE.test(s), "KEEPER_PRIVATE_KEY_HEX must be 64 hex chars (32 bytes)")
       .optional(),
     addressIndex: z.number().int().min(0).max(0x7fff_ffff).default(0),
+    manifestPath: z.string().trim().min(1).optional(),
     vaults: z.array(KeeperVaultEntrySchema).default([]),
     pollIntervalMs: z.number().int().min(1).default(5_000),
     maxBackoffMs: z.number().int().min(1).default(60_000),
@@ -389,6 +390,14 @@ export function parseKeeperCliConfig(
     );
   }
 
+  const defaultManifestPath = parseOptionalEnv(env, "MANIFEST_PATH");
+  const normalizedVaults =
+    defaultManifestPath !== undefined
+      ? parsedVaults.map((v) =>
+          v.manifestPath === undefined ? { ...v, manifestPath: defaultManifestPath } : v,
+        )
+      : parsedVaults;
+
   const rawMetricsPort = parseOptionalEnv(env, "METRICS_PORT");
   const rawNetwork = (parseOptionalEnv(env, "CVS_NETWORK") ?? "preview").toLowerCase();
   const rawLogLevel = (parseOptionalEnv(env, "LOG_LEVEL") ?? "info").toLowerCase();
@@ -403,7 +412,8 @@ export function parseKeeperCliConfig(
     seedPhrase: parseOptionalEnv(env, "KEEPER_SEED_PHRASE"),
     privateKeyHex: parseOptionalEnv(env, "KEEPER_PRIVATE_KEY_HEX"),
     addressIndex: parseIntEnv(parseOptionalEnv(env, "KEEPER_ADDRESS_INDEX"), 0, "KEEPER_ADDRESS_INDEX"),
-    vaults: parsedVaults,
+    manifestPath: defaultManifestPath,
+    vaults: normalizedVaults,
     pollIntervalMs: parseIntEnv(parseOptionalEnv(env, "POLL_INTERVAL_MS"), 5_000, "POLL_INTERVAL_MS"),
     maxBackoffMs: parseIntEnv(parseOptionalEnv(env, "MAX_BACKOFF_MS"), 60_000, "MAX_BACKOFF_MS"),
     maxConsecutiveFailures: parseIntEnv(
@@ -546,12 +556,20 @@ const ManifestGlobalRefsRecordSchema = z
     cip113ProtocolParams: ManifestGlobalRefScriptSchema.optional(),
     cip113RegistryNode: ManifestGlobalRefScriptSchema.optional(),
     vaultMint: ManifestGlobalRefScriptSchema.optional(),
+    factoryMint: ManifestGlobalRefScriptSchema.optional(),
+    valuationValidator: ManifestGlobalRefScriptSchema.optional(),
+    cip113Issuance: ManifestGlobalRefScriptSchema.optional(),
   })
   .strict();
 
 const KeeperManifestSchema = z.object({
   networkId: z.union([z.literal(0), z.literal(1)]).optional(),
   globalRefScripts: ManifestGlobalRefsRecordSchema.optional(),
+  factory: z
+    .object({
+      factoryMintRef: ManifestGlobalRefScriptSchema.optional(),
+    })
+    .optional(),
   vaults: z
     .array(
       z.object({
@@ -563,6 +581,17 @@ const KeeperManifestSchema = z.object({
           .refine((s) => HEX_EVEN_RE.test(s), "Expected non-empty even-length hex CBOR")
           .optional(),
         vaultMintRef: ManifestGlobalRefScriptSchema.optional(),
+        valuationValidatorRef: ManifestGlobalRefScriptSchema.optional(),
+        cip113IssuanceRef: z
+          .object({
+            transactionId: z
+              .string()
+              .trim()
+              .transform((s) => s.toLowerCase())
+              .refine((s) => HEX64_RE.test(s), "Expected 32-byte hex transactionId (64 chars)"),
+            outputIndex: z.number().int().min(0),
+          })
+          .optional(),
       }),
     )
     .optional(),
@@ -581,6 +610,8 @@ export interface ResolveVaultKeeperConfigsOptions {
 export interface ResolveVaultKeeperConfigsWithIndexerOptions
   extends ResolveVaultKeeperConfigsOptions {
   readonly signal?: AbortSignal;
+  /** When true, fail fast at startup if a `Cip68Default` vault has no resolved `globalRefs.vaultMint`. */
+  readonly requireVaultMintRef?: boolean;
 }
 
 function buildBindingsMap(
@@ -625,6 +656,12 @@ function resolveEntryFromManifest(
         }
       }
     }
+    if (manifest.factory?.factoryMintRef !== undefined) {
+      refs["factoryMint"] = {
+        transactionId: manifest.factory.factoryMintRef.txHash,
+        outputIndex: manifest.factory.factoryMintRef.outputIndex,
+      };
+    }
     if (manifest.vaults !== undefined) {
       const match = manifest.vaults.find(
         (v) => v.vaultId.toLowerCase() === entry.vaultId.toLowerCase(),
@@ -636,6 +673,18 @@ function resolveEntryFromManifest(
         refs["vaultMint"] = {
           transactionId: match.vaultMintRef.txHash,
           outputIndex: match.vaultMintRef.outputIndex,
+        };
+      }
+      if (match?.valuationValidatorRef !== undefined) {
+        refs["valuationValidator"] = {
+          transactionId: match.valuationValidatorRef.txHash,
+          outputIndex: match.valuationValidatorRef.outputIndex,
+        };
+      }
+      if (match?.cip113IssuanceRef !== undefined) {
+        refs["cip113Issuance"] = {
+          transactionId: match.cip113IssuanceRef.transactionId,
+          outputIndex: match.cip113IssuanceRef.outputIndex,
         };
       }
     }
@@ -760,31 +809,62 @@ export async function resolveVaultKeeperConfigsWithIndexer(
   const out: VaultKeeperConfig[] = [];
 
   for (const entry of entries) {
-    const { configCbor: diskConfigCbor, globalRefs } = resolveEntryFromManifest(
+    const { configCbor: diskConfigCbor, globalRefs: diskGlobalRefs } = resolveEntryFromManifest(
       entry,
       opts?.expectedNetworkId,
     );
     let configCbor = diskConfigCbor;
-    if (configCbor === undefined) {
-      const readRes = await client.readVault(
-        entry.vaultId as Hash28,
-        { include: ["snapshot", "context"] },
-        { ...(opts?.signal !== undefined ? { signal: opts.signal } : {}) },
-      );
-      const fetched =
-        readRes.snapshot?.config?.configCbor ?? readRes.context?.configUtxo?.datumCbor ?? undefined;
-      if (typeof fetched !== "string" || fetched.trim().length === 0) {
-        throw new Error(
-          `Vault ${entry.vaultId} configCbor not provided and indexer returned no configCbor`,
+    let globalRefs = diskGlobalRefs;
+    const needsContextRefs =
+      globalRefs === undefined ||
+      globalRefs.requestGuard === undefined ||
+      globalRefs.claimScript === undefined ||
+      globalRefs.vaultMint === undefined;
+    if (configCbor === undefined || needsContextRefs) {
+      let readRes;
+      try {
+        readRes = await client.readVault(
+          entry.vaultId as Hash28,
+          { include: configCbor === undefined ? ["snapshot", "context"] : ["context"] },
+          { ...(opts?.signal !== undefined ? { signal: opts.signal } : {}) },
         );
+      } catch (err) {
+        // If disk configCbor is already present and only optional ref-script enrichment failed,
+        // continue with disk configCbor unless configCbor itself was missing.
+        if (configCbor === undefined) {
+          throw err;
+        }
+        readRes = undefined;
       }
-      const normalized = fetched.trim().toLowerCase();
-      if (!HEX_EVEN_RE.test(normalized)) {
-        throw new Error(`Vault ${entry.vaultId} indexer returned malformed configCbor hex`);
+      if (configCbor === undefined) {
+        const fetched =
+          readRes?.snapshot?.config?.configCbor ?? readRes?.context?.configUtxo?.datumCbor ?? undefined;
+        if (typeof fetched !== "string" || fetched.trim().length === 0) {
+          throw new Error(
+            `Vault ${entry.vaultId} configCbor not provided and indexer returned no configCbor`,
+          );
+        }
+        const normalized = fetched.trim().toLowerCase();
+        if (!HEX_EVEN_RE.test(normalized)) {
+          throw new Error(`Vault ${entry.vaultId} indexer returned malformed configCbor hex`);
+        }
+        configCbor = normalized;
       }
-      configCbor = normalized;
+      if (readRes?.context?.referenceScripts !== undefined) {
+        globalRefs = mergeGlobalRefs(globalRefs, readRes.context.referenceScripts);
+      }
     }
-    out.push(finalizeVaultKeeperConfig(entry, configCbor, globalRefs, bindingsByVaultId));
+    const finalized = finalizeVaultKeeperConfig(entry, configCbor, globalRefs, bindingsByVaultId);
+    if (
+      opts?.requireVaultMintRef === true &&
+      finalized.config.terms.shareProfile.kind === "Cip68Default" &&
+      finalized.globalRefs?.vaultMint === undefined
+    ) {
+      throw new Error(
+        `Vault ${entry.vaultId} uses Cip68Default shares but has no vaultMint reference script (publish vault_mint ref script in manifest.vaults[].vaultMintRef, KEEPER_VAULTS_JSON globalRefs.vaultMint, or indexer MANIFEST_PATH)`,
+      );
+    }
+    out.push(finalized);
   }
 
   return out;

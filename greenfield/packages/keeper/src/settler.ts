@@ -449,10 +449,15 @@ export class SettleBatchWorker {
             return this.skip(vault.vaultId, "unsupported_epoch_attested_nav", openRequests.length, now);
           }
 
-          const ctxValRef = readRes.context.referenceScripts["valuationValidator"];
+          const ctxValRef =
+            readRes.context.referenceScripts["valuationValidator"] ??
+            readRes.context.referenceScripts["cvsVaultPricer"];
           const valRefScript =
             vault.valuationRefScript ??
-            (typeof ctxValRef === "string" && ctxValRef.length > 0 ? parseOutRef(ctxValRef) : undefined);
+            vault.globalRefs?.valuationValidator ??
+            (typeof ctxValRef === "string" && ctxValRef.length > 0
+              ? parseOutRef(ctxValRef)
+              : vault.globalRefs?.cvsVaultPricer);
 
           valuation = {
             envelope,

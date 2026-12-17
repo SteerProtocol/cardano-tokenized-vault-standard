@@ -38,6 +38,7 @@ import {
   configImmutableFieldsEqual,
   formatError,
   isBadInputsUtxoError,
+  mergeGlobalRefs,
   parseAddress,
   safeNowMs,
 } from "./utils.ts";
@@ -622,7 +623,53 @@ export class KeeperRunner {
         }
       }
       const previousConfigVersion = vault.config.configVersion;
-      this.vaults[vaultIndex] = { ...vault, config: decoded };
+      // Clear any pinned globalRefs keys whose module script hash changed during ExecuteUpdate
+      // so upgraded modules are refreshed from readRes.context.referenceScripts instead of stale v1 OutRefs.
+      const prevMods = vault.config.modules;
+      const nextMods = decoded.modules;
+      const cleanedRefs = vault.globalRefs ? { ...vault.globalRefs } : undefined;
+      if (cleanedRefs !== undefined) {
+        const modKeys = [
+          "stateGuard",
+          "requestGuard",
+          "claimScript",
+          "configGuard",
+          "metadataGuard",
+          "lifecycleLogic",
+          "adminLogic",
+          "syncLogic",
+          "batchLogic",
+          "managedLogic",
+          "epochLogic",
+        ] as const;
+        for (const k of modKeys) {
+          const prevH = prevMods[k];
+          const nextH = nextMods[k];
+          if ((prevH ?? null)?.toLowerCase() !== (nextH ?? null)?.toLowerCase()) {
+            delete cleanedRefs[k];
+            if (k === "batchLogic") {
+              delete cleanedRefs.epochBatchLogic;
+            }
+          }
+        }
+        const prevValH =
+          vault.config.terms.accountingProfile.kind === "ManagedVault"
+            ? vault.config.terms.accountingProfile.valuationValidator.toLowerCase()
+            : null;
+        const nextValH =
+          decoded.terms.accountingProfile.kind === "ManagedVault"
+            ? decoded.terms.accountingProfile.valuationValidator.toLowerCase()
+            : null;
+        if (prevValH !== nextValH) {
+          delete cleanedRefs.valuationValidator;
+        }
+      }
+      const nextGlobalRefs = mergeGlobalRefs(cleanedRefs, readRes.context?.referenceScripts);
+      this.vaults[vaultIndex] = {
+        ...vault,
+        config: decoded,
+        ...(nextGlobalRefs !== undefined ? { globalRefs: nextGlobalRefs } : {}),
+      };
       this.emit({
         type: "config_reloaded",
         vaultId: vault.vaultId,

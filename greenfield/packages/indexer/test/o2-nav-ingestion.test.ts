@@ -19,6 +19,7 @@ import {
   decodePlutusData,
   encodePlutusData,
   hexToBytes,
+  pdConstr,
   pdList,
   type Address,
   type ConfigDatum,
@@ -29,6 +30,7 @@ import {
 } from "@cvs/core";
 import {
   encodeConfigDatum,
+  encodePositionSlotDatum,
   encodeStateDatum,
   encodeValuationEnvelope,
 } from "@cvs/schemas";
@@ -1638,6 +1640,151 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
         false,
         "Rollback-to-origin by another replica must trigger rebuildCachesFromDb()",
       );
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("Round 1B [@cvs/indexer]: 2-hop scooper PositionSlotDatum beacon authorization, full configUtxo DTO, and checkpoint pruning", async () => {
+    const { db, ingestor, slot0 } = await makeManagedAndDirectFixture();
+    try {
+      const router = createIndexerRouter(ingestor);
+      const client = new CvsClient({ baseUrl: "http://indexer.local", fetchFn: createFetchHandler(router) });
+
+      // Verify full configUtxo DTO (address + CONFIG beacon)
+      const read1 = await client.readVault(VAULT_MANAGED, { include: ["context"] });
+      assert.ok(read1.context?.configUtxo.address, "context.configUtxo.address must be populated");
+      assert.equal(read1.context?.configUtxo.assets?.[`${VAULT_MANAGED}.${TOKEN_CONFIG_HEX}`], "1");
+
+      // Open a 2-hop ManagedVault slot via STATE update (slot_utxo_ref = null, order locked at external order.spend)
+      const adapterHash = ADAPTER_HASH;
+      const slotId = "55".repeat(32);
+      const stWithSlot: StateDatum = {
+        magic: CVS_MAGIC_HEX,
+        wireVersion: CVS_WIRE_VERSION,
+        vaultId: VAULT_MANAGED,
+        configVersion: 1n,
+        sequence: 2n,
+        idleAssets: 1_000_000_000n,
+        economicSupply: 3_000_000_000n,
+        storageLovelace: 3_000_000n,
+        health: { kind: "Healthy" },
+        pause: null,
+        fees: null,
+        managed: {
+          strategyNonce: 8n,
+          deployedValue: 2_000_000_000n,
+          liabilities: 0n,
+          navAnchorNum: 3_000_000_001n,
+          navAnchorDen: 3_000_000_001n,
+          positionSlots: [
+            {
+              slotId,
+              adapterHash,
+              deployedPrincipal: 10_000_000n,
+              deadlinePosixMs: null,
+            },
+          ],
+        },
+        epoch: null,
+      };
+
+      await ingestor.applyBlock({
+        slot: slot0 + 10,
+        blockHash: "d1".repeat(32),
+        height: 2,
+        transactions: [
+          {
+            txId: "11".repeat(32),
+            inputs: [`${"a0".repeat(32)}#1`],
+            outputs: [
+              {
+                address: scriptAddr(MODULES.stateGuard),
+                value: {
+                  lovelace: 1_003_000_000n,
+                  assets: { [`${VAULT_MANAGED}.${TOKEN_STATE_HEX}`]: 1n },
+                },
+                inlineDatumCbor: bytesToHex(encodePlutusData(encodeStateDatum(stWithSlot))),
+              },
+            ],
+          },
+        ],
+      });
+
+      const slotDatumCbor = bytesToHex(
+        encodePlutusData(
+          encodePositionSlotDatum({
+            magic: CVS_MAGIC_HEX,
+            wireVersion: CVS_WIRE_VERSION,
+            vaultId: VAULT_MANAGED,
+            slotId,
+            adapterHash,
+            adapterState: pdConstr(0, []),
+          }),
+        ),
+      );
+
+      // Block 3: Spoofed PositionSlotDatum WITHOUT adapter slot beacon NFT -> REJECTED!
+      await ingestor.applyBlock({
+        slot: slot0 + 20,
+        blockHash: "d2".repeat(32),
+        height: 3,
+        transactions: [
+          {
+            txId: "22".repeat(32),
+            inputs: [`${"f1".repeat(32)}#0`],
+            outputs: [
+              {
+                address: scriptAddr(adapterHash),
+                value: { lovelace: 2_000_000n, assets: {} },
+                inlineDatumCbor: slotDatumCbor,
+              },
+            ],
+          },
+        ],
+      });
+      const rowAfterSpoof = db.sqlite
+        .prepare("SELECT slot_utxo_ref FROM position_slots WHERE vault_id = ? AND slot_id = ?")
+        .get(VAULT_MANAGED, slotId) as { slot_utxo_ref: string | null };
+      assert.equal(rowAfterSpoof.slot_utxo_ref, null, "Spoofed receipt without slot beacon NFT must be ignored");
+
+      // Block 4: Legitimate SundaeSwap scooper receipt WITH unforgeable (adapterHash, slotId) = 1 beacon (no STATE spend!) -> INDEXED!
+      await ingestor.applyBlock({
+        slot: slot0 + 30,
+        blockHash: "d3".repeat(32),
+        height: 4,
+        transactions: [
+          {
+            txId: "33".repeat(32),
+            inputs: [`${"f2".repeat(32)}#0`],
+            outputs: [
+              {
+                address: scriptAddr(adapterHash),
+                value: { lovelace: 2_000_000n, assets: { [`${adapterHash}.${slotId}`]: 1n } },
+                inlineDatumCbor: slotDatumCbor,
+              },
+            ],
+          },
+        ],
+      });
+      const rowAfterScoop = db.sqlite
+        .prepare("SELECT slot_utxo_ref FROM position_slots WHERE vault_id = ? AND slot_id = ?")
+        .get(VAULT_MANAGED, slotId) as { slot_utxo_ref: string | null };
+      assert.equal(
+        rowAfterScoop.slot_utxo_ref,
+        `${"33".repeat(32)}#0`,
+        "Scooper receipt carrying unforgeable adapter slot beacon NFT must populate slot_utxo_ref",
+      );
+
+      // [P2-L2] pruneFinalizedCheckpoints removes superseded is_checkpoint=1 rows
+      await db.pruneFinalizedCheckpoints(1);
+      await ingestor.applyBlock({ slot: slot0 + 40, blockHash: "d4".repeat(32), height: 5, transactions: [] });
+      await db.pruneFinalizedCheckpoints(1);
+      const checkpoints = db.sqlite
+        .prepare("SELECT slot FROM block_cursors WHERE is_checkpoint = 1")
+        .all() as { slot: number }[];
+      assert.equal(checkpoints.length, 1, "Superseded finalized checkpoints must be pruned");
+      assert.equal(checkpoints[0]!.slot, slot0 + 30);
     } finally {
       await db.close();
     }

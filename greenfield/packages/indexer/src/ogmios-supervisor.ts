@@ -598,8 +598,17 @@ export class OgmiosChainSyncSupervisor {
             postCursor?.block_height ?? 0,
           );
           this.invokeCallback(this.onRollback, intersectionSlot, rb.replayedEntries);
-        } else if (tip !== null) {
-          this.ingestor.setChainTip(tip);
+        } else {
+          if (tip !== null) {
+            this.ingestor.setChainTip(tip);
+          }
+          if (latest !== null || tip !== null) {
+            this.metrics?.setChainState(
+              tip?.slot ?? latest?.slot ?? 0,
+              latest?.slot ?? 0,
+              latest?.block_height ?? 0,
+            );
+          }
         }
       });
 

@@ -124,6 +124,12 @@ export interface GlobalReferenceScripts {
   readonly cip113RegistryNode?: OutputReference;
   /** Optional per-vault parameterized `vault_mint(seedOutRef)` reference script UTxO. */
   readonly vaultMint?: OutputReference;
+  /** Optional parameterized `factory_mint(seedOutRef, registryGuard)` reference script UTxO (for `FinalizeClose`). */
+  readonly factoryMint?: OutputReference;
+  /** Optional custom ManagedVault `valuation_validator` reference script UTxO (e.g., adapter valuation script). */
+  readonly valuationValidator?: OutputReference;
+  /** Optional per-vault parameterized CIP-113 `issuance_logic` reference script UTxO. */
+  readonly cip113Issuance?: OutputReference;
 }
 
 export interface ExUnits {

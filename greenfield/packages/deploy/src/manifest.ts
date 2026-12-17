@@ -212,6 +212,7 @@ export const FactoryDeploymentRecordSchema = z
     registryOutRef: OutRefRecordSchema,
     templateVersion: z.number().int().min(0),
     moduleSet: ManifestModuleSetSchema,
+    factoryMintRef: GlobalRefScriptRecordSchema.optional(),
     metadataUri: z.string().optional(),
     deployCheckpoint: DeployCheckpointSchema.optional(),
   })
@@ -412,6 +413,9 @@ export function toGlobalReferenceScripts(manifest: DeploymentManifestV1): Global
     ...(g.epochLogic ? { epochLogic: toRef(g.epochLogic) } : {}),
     ...(g.cvsVaultPricer ? { cvsVaultPricer: toRef(g.cvsVaultPricer) } : {}),
     ...(g.registryGuard ? { registryGuard: toRef(g.registryGuard) } : {}),
+    ...(manifest.factory?.factoryMintRef
+      ? { factoryMint: toRef(manifest.factory.factoryMintRef) }
+      : {}),
   };
 }
 

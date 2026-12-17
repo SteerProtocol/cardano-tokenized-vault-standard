@@ -7,7 +7,7 @@ import {
   accrueFees, calcClaimFeeShares, evalPause, navWithinCircuitBreaker, owedFeesOf, pdConstr,
   validPosixMs, validSQty, validUQty, validUQtyPos,
   type AccountingProfile, type Address, type Asset, type ConfigDatum, type Credential,
-  type FeeClaimMode, type FeeState, type Hash28, type Hash32, type HealthState,
+  type FeeClaimMode, type FeeState, type Hash28, type Hash32, type HealthState, type HexString,
   type OutputReference, type PlutusData, type PositionSlot,
   type RoleAuth, type StateDatum,
 } from "@cvs/core";
@@ -57,6 +57,7 @@ export interface ManagedCommonParams {
   readonly extraOutputs?: readonly PlannedOutput[];
   readonly extraReferenceInputs?: readonly OutputReference[];
   readonly extraMints?: readonly PlannedMint[];
+  readonly providedScripts?: readonly HexString[];
 }
 
 export interface ManagedStrategyCommonParams extends ManagedCommonParams {
@@ -446,6 +447,9 @@ function finalizeManagedPlan(spec: {
     inputs, referenceInputs: collectRefInputs(spec.refInputs), outputs, mints,
     withdrawals: spec.withdrawals, spendRedeemers, requiredSigners,
     validityRange: { validFrom: spec.txLower, validTo: spec.txUpper },
+    ...(p.providedScripts && p.providedScripts.length > 0
+      ? { providedScripts: [...p.providedScripts] }
+      : {}),
   };
 }
 

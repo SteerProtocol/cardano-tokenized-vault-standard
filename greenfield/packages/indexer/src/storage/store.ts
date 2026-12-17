@@ -499,9 +499,7 @@ export abstract class BaseIndexerStore implements IndexerStore {
       const del = await this.execute("DELETE FROM rollback_log WHERE block_slot <= ?", [
         checkpoint.slot,
       ]);
-      await this.execute("DELETE FROM block_cursors WHERE slot < ? AND is_checkpoint = 0", [
-        checkpoint.slot,
-      ]);
+      await this.execute("DELETE FROM block_cursors WHERE slot < ?", [checkpoint.slot]);
       return {
         checkpointSlot: checkpoint.slot,
         prunedLogEntries: del.changes,

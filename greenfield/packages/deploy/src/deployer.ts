@@ -196,6 +196,8 @@ export interface BootstrapFactoryOptions {
   readonly metadataUri?: string;
   readonly registryLovelace?: bigint;
   readonly seedUtxo?: Utxo;
+  /** When true, also publish the parameterized `factory_mint` reference script and store `factoryMintRef` in manifest.factory. */
+  readonly publishFactoryMintRef?: boolean;
 }
 
 export interface BootstrapFactoryResult {
@@ -203,6 +205,7 @@ export interface BootstrapFactoryResult {
   readonly txHash: Hash32;
   readonly factoryPolicy: Hash28;
   readonly registryOutRef: OutputReference;
+  readonly factoryMintRef?: GlobalRefScriptRecord;
   readonly manifest: DeploymentManifestV1;
 }
 
@@ -1300,26 +1303,51 @@ export class CvsDeployer {
       outputIndex: verifiedRegistryOutIndex,
     };
 
+    const factoryRecord = {
+      factoryPolicy,
+      registryGuardHash,
+      seedOutRef: seedUtxo.ref,
+      initTxHash: res.txHash,
+      registryOutRef,
+      templateVersion: Number(templateVersion),
+      moduleSet: manifestModuleSet,
+      metadataUri,
+    };
     this.manifest = parseManifest({
       ...this.manifest,
-      factory: {
-        factoryPolicy,
-        registryGuardHash,
-        seedOutRef: seedUtxo.ref,
-        initTxHash: res.txHash,
-        registryOutRef,
-        templateVersion: Number(templateVersion),
-        moduleSet: manifestModuleSet,
-        metadataUri,
-      },
+      factory: factoryRecord,
     });
     this.checkpoint();
+
+    let factoryMintRef: GlobalRefScriptRecord | undefined;
+    if (opts.publishFactoryMintRef) {
+      const spentInBootstrap = new Set<string>([outRefKey(seedUtxo.ref)]);
+      for (const u of res.evaluated.sortedInputs) {
+        spentInBootstrap.add(outRefKey(u.ref));
+      }
+      const pubFactoryMint = await this.publishAndRegisterScript({
+        label: `factory_mint(${factoryPolicy.slice(0, 12)})`,
+        compiledCodeHex: factoryScript.compiledCodeHex,
+        expectedScriptHash: factoryPolicy,
+        excludeOutRefs: spentInBootstrap,
+      });
+      factoryMintRef = pubFactoryMint.refScript;
+      this.manifest = parseManifest({
+        ...this.manifest,
+        factory: {
+          ...factoryRecord,
+          factoryMintRef,
+        },
+      });
+      this.checkpoint();
+    }
 
     return {
       skipped: false,
       txHash: res.txHash,
       factoryPolicy,
       registryOutRef,
+      ...(factoryMintRef ? { factoryMintRef } : {}),
       manifest: this.manifest,
     };
   }

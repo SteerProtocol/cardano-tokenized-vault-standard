@@ -558,6 +558,9 @@ export function mergeGlobalRefs(
     cip113ProtocolParams: pick("cip113ProtocolParams"),
     cip113RegistryNode: pick("cip113RegistryNode"),
     vaultMint: pick("vaultMint"),
+    factoryMint: pick("factoryMint"),
+    valuationValidator: pick("valuationValidator"),
+    cip113Issuance: pick("cip113Issuance"),
   };
 }
 
@@ -730,8 +733,46 @@ export function dedupHashes(hashes: readonly (Hash28 | null | undefined)[]): Has
   return [...set];
 }
 
+function summarizeErrorData(data: unknown): string | null {
+  if (data === undefined || data === null) return null;
+  let text: string;
+  if (typeof data === "string") {
+    text = data;
+  } else {
+    try {
+      text = JSON.stringify(data, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+    } catch {
+      return null;
+    }
+  }
+  if (text.length === 0) return null;
+  return text.length > 400 ? `${text.slice(0, 400)}...` : text;
+}
+
 export function formatError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  if (err instanceof Error) {
+    const ext = err as Error & { code?: unknown; data?: unknown };
+    const codePart =
+      typeof ext.code === "number" || typeof ext.code === "string"
+        ? ` [code=${String(ext.code)}]`
+        : "";
+    const dataPart = summarizeErrorData(ext.data);
+    return `${err.message}${codePart}${dataPart !== null ? ` data=${dataPart}` : ""}`;
+  }
+  if (typeof err === "object" && err !== null) {
+    const obj = err as { message?: unknown; code?: unknown; data?: unknown; error?: unknown };
+    if (typeof obj.message === "string") {
+      const codePart =
+        typeof obj.code === "number" || typeof obj.code === "string"
+          ? ` [code=${String(obj.code)}]`
+          : "";
+      const dataPart = summarizeErrorData(obj.data);
+      return `${obj.message}${codePart}${dataPart !== null ? ` data=${dataPart}` : ""}`;
+    }
+    const summarized = summarizeErrorData(err);
+    if (summarized !== null) return summarized;
+  }
+  return String(err);
 }
 
 export const DEFAULT_PENDING_SPEND_TTL_MS = 90_000;
@@ -1511,10 +1552,15 @@ export function parseManagedValuationFromRead(
   );
   if (!snapped) return { ok: false, reason: "valuation_window_expired" };
 
-  const ctxValRef = readRes.context?.referenceScripts["valuationValidator"];
+  const ctxValRef =
+    readRes.context?.referenceScripts["valuationValidator"] ??
+    readRes.context?.referenceScripts["cvsVaultPricer"];
   const valRefScript =
     vault.valuationRefScript ??
-    (typeof ctxValRef === "string" && ctxValRef.length > 0 ? parseOutRef(ctxValRef) : undefined);
+    vault.globalRefs?.valuationValidator ??
+    (typeof ctxValRef === "string" && ctxValRef.length > 0
+      ? parseOutRef(ctxValRef)
+      : vault.globalRefs?.cvsVaultPricer);
 
   return {
     ok: true,

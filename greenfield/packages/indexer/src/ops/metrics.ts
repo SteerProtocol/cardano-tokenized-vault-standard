@@ -13,6 +13,7 @@ export interface IndexerMetrics {
   readonly registry: Registry;
   readonly contentType: string;
   recordBlock(tipSlot: number, indexedSlot: number, indexedHeight: number): void;
+  setChainState(tipSlot: number, indexedSlot: number, indexedHeight: number): void;
   recordRollback(
     entriesReplayed: number,
     tipSlot?: number,
@@ -208,6 +209,14 @@ export function createIndexerMetrics(opts: CreateIndexerMetricsOptions = {}): In
       indexedHeight.set(currentIndexedHeight);
       slotLag.set(Math.max(0, effectiveTip - currentIndexedSlot));
       blocksProcessedTotal.inc(1);
+    },
+
+    setChainState(tipSlot: number, currentIndexedSlot: number, currentIndexedHeight: number): void {
+      const effectiveTip = Math.max(tipSlot, currentIndexedSlot);
+      chainTipSlot.set(effectiveTip);
+      indexedSlot.set(currentIndexedSlot);
+      indexedHeight.set(currentIndexedHeight);
+      slotLag.set(Math.max(0, effectiveTip - currentIndexedSlot));
     },
 
     recordRollback(

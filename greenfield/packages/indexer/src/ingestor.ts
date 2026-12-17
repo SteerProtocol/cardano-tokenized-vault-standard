@@ -187,6 +187,8 @@ export interface IngestNavSnapshotResult {
 export interface CvsBlockIngestorOptions {
   readonly db: IndexerStore;
   readonly networkId?: CardanoNetworkId;
+  /** Optional explicit Cardano network name (`preview` | `preprod` | `mainnet`) used to derive `networkId`, `networkMagic`, and `slotConfig` cleanly. */
+  readonly network?: "preview" | "preprod" | "mainnet";
   readonly networkMagic?: number;
   readonly slotConfig?: SlotConfig;
   readonly trackedFactories?: readonly Hash28[];
@@ -491,11 +493,25 @@ export class CvsBlockIngestor {
 
   constructor(opts: CvsBlockIngestorOptions) {
     this.db = opts.db;
-    this.networkId = opts.networkId ?? 0;
-    this.networkMagic = opts.networkMagic ?? (this.networkId === 1 ? 764824073 : 1);
-    this.slotConfig =
-      opts.slotConfig ??
-      (this.networkId === 1 ? CARDANO_SLOT_CONFIGS.mainnet : CARDANO_SLOT_CONFIGS.preprod);
+    if (opts.network !== undefined) {
+      const expectedNetId: CardanoNetworkId = opts.network === "mainnet" ? 1 : 0;
+      if (opts.networkId !== undefined && opts.networkId !== expectedNetId) {
+        throw new Error(
+          `CvsBlockIngestor: network "${opts.network}" requires networkId ${expectedNetId}, got ${opts.networkId}`,
+        );
+      }
+      this.networkId = expectedNetId;
+      this.networkMagic =
+        opts.networkMagic ??
+        (opts.network === "mainnet" ? 764824073 : opts.network === "preview" ? 2 : 1);
+      this.slotConfig = opts.slotConfig ?? CARDANO_SLOT_CONFIGS[opts.network];
+    } else {
+      this.networkId = opts.networkId ?? 0;
+      this.networkMagic = opts.networkMagic ?? (this.networkId === 1 ? 764824073 : 1);
+      this.slotConfig =
+        opts.slotConfig ??
+        (this.networkId === 1 ? CARDANO_SLOT_CONFIGS.mainnet : CARDANO_SLOT_CONFIGS.preprod);
+    }
     this.configuredFactories = new Set((opts.trackedFactories ?? []).map((h) => h.toLowerCase()));
     this.configuredVaults = new Set((opts.trackedVaults ?? []).map((h) => h.toLowerCase()));
     this.registryGuards = (opts.registryGuards ?? []).map((h) => h.toLowerCase());
@@ -1792,10 +1808,16 @@ export class CvsBlockIngestor {
             if (!existing || existing.status !== "open" || !hexEq(existing.adapter_hash, adapterHash)) {
               continue;
             }
+            // Authorize PositionSlotDatum creation/transition:
+            // - Existing slot UTxO transition: previous slot_utxo_ref must be spent in tx inputs.
+            // - First appearance (slot_utxo_ref === null): either STATE continues in the same tx
+            //   (1-hop direct allocation) OR the output carries the unforgeable adapter policy
+            //   slot beacon NFT `(adapterHash, slotId) == 1` (2-hop scooper receipt fill).
+            const hasAdapterSlotBeacon = (out.assets.get(assetKey(adapterHash, sid)) ?? 0n) === 1n;
             const authorizedTransition =
               existing.slot_utxo_ref !== null
                 ? inputRefSet.has(existing.slot_utxo_ref)
-                : continuingStateVaults.has(vid);
+                : continuingStateVaults.has(vid) || hasAdapterSlotBeacon;
             if (!authorizedTransition) {
               continue;
             }

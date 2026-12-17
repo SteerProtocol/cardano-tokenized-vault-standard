@@ -36,7 +36,7 @@ import {
   type TxAdapter,
 } from "@cvs/tx";
 import type { KeeperWalletConfig } from "../types.ts";
-import { PendingSpendTracker, outRefKey } from "../utils.ts";
+import { PendingSpendTracker, isTransientProviderError, outRefKey } from "../utils.ts";
 import type { KeeperCliConfig, KeeperNetwork } from "./config.ts";
 
 export interface LiveKeeperAdapterHandle {
@@ -79,6 +79,16 @@ export async function withTimeout<T>(
 
 function isTimeoutError(err: unknown): boolean {
   return err instanceof Error && err.message.includes("timed out after");
+}
+
+function isSocketOpen(socket: InteractionContext["socket"] | undefined | null): boolean {
+  if (!socket) return false;
+  const openState = typeof socket.OPEN === "number" ? socket.OPEN : 1;
+  return socket.readyState === openState;
+}
+
+function shouldResetOgmiosConnection(err: unknown): boolean {
+  return isTimeoutError(err) || isTransientProviderError(err);
 }
 
 function blockfrostNetworkName(network: KeeperNetwork): NetworkName {
@@ -227,10 +237,13 @@ function createOgmiosEvaluator(
     if (closed) {
       throw new Error("Ogmios evaluator is closed");
     }
+    if (txSubmitClient && !isSocketOpen(activeContext?.socket)) {
+      resetConnection();
+    }
     if (!txSubmitClient) {
+      let errored = false;
       if (!contextPromise) {
         let resolvedCtx: InteractionContext | null = null;
-        let errored = false;
         let pending: Promise<InteractionContext> | null = null;
         pending = createInteractionContext(
           () => {
@@ -245,6 +258,7 @@ function createOgmiosEvaluator(
             }
           },
           () => {
+            errored = true;
             if (contextPromise === pending) {
               contextPromise = null;
               activeContext = null;
@@ -255,8 +269,14 @@ function createOgmiosEvaluator(
         ).then(
           (ctx) => {
             resolvedCtx = ctx;
-            if (errored) {
+            if (errored || !isSocketOpen(ctx.socket)) {
               closeSocketQuietly(ctx.socket);
+              if (contextPromise === pending) {
+                contextPromise = null;
+                activeContext = null;
+                txSubmitClient = null;
+              }
+              throw new Error("Ogmios interaction context closed before ready");
             }
             return ctx;
           },
@@ -288,6 +308,15 @@ function createOgmiosEvaluator(
         await closeSocketWithTimeout(ctx.socket);
         throw new Error("Ogmios evaluator is closed");
       }
+      if (contextPromise !== activePromise || errored || !isSocketOpen(ctx.socket)) {
+        if (contextPromise === activePromise) {
+          contextPromise = null;
+          activeContext = null;
+          txSubmitClient = null;
+        }
+        closeSocketQuietly(ctx.socket);
+        throw new Error("Ogmios interaction context closed before client initialization");
+      }
       let client: TransactionSubmission.TransactionSubmissionClient;
       try {
         client = await withTimeout(
@@ -313,6 +342,15 @@ function createOgmiosEvaluator(
         await closeSocketWithTimeout(ctx.socket);
         throw new Error("Ogmios evaluator is closed");
       }
+      if (contextPromise !== activePromise || errored || !isSocketOpen(ctx.socket)) {
+        try {
+          await withTimeout(client.shutdown(), 2_000, "Ogmios client.shutdown");
+        } catch {
+          // ignore shutdown errors
+        }
+        closeSocketQuietly(ctx.socket);
+        throw new Error("Ogmios interaction context closed during client initialization");
+      }
       activeContext = ctx;
       txSubmitClient = client;
     }
@@ -330,7 +368,7 @@ function createOgmiosEvaluator(
           "Ogmios evaluateTransaction",
         );
       } catch (err) {
-        if (isTimeoutError(err)) {
+        if (shouldResetOgmiosConnection(err)) {
           resetConnection();
         }
         throw err;
@@ -417,6 +455,7 @@ async function createOgmiosKupmiosBridge(
           }
         },
         () => {
+          errored = true;
           if (contextPromise === pending) {
             contextPromise = null;
           }
@@ -425,8 +464,12 @@ async function createOgmiosKupmiosBridge(
       ).then(
         (ctx) => {
           resolvedCtx = ctx;
-          if (errored) {
+          if (errored || !isSocketOpen(ctx.socket)) {
             closeSocketQuietly(ctx.socket);
+            if (contextPromise === pending) {
+              contextPromise = null;
+            }
+            throw new Error("Ogmios Kupmios bridge context closed before ready");
           }
           return ctx;
         },
@@ -454,10 +497,17 @@ async function createOgmiosKupmiosBridge(
       await closeSocketWithTimeout(ctx.socket);
       throw new Error("Ogmios Kupmios bridge is closed");
     }
+    if (!isSocketOpen(ctx.socket)) {
+      if (contextPromise === activePromise) {
+        contextPromise = null;
+      }
+      closeSocketQuietly(ctx.socket);
+      throw new Error("Ogmios Kupmios bridge socket is not open");
+    }
     return ctx;
   }
 
-  function resetContextOnTimeout(ctx: InteractionContext): void {
+  function resetContext(ctx: InteractionContext): void {
     contextPromise = null;
     closeSocketQuietly(ctx.socket);
   }
@@ -476,7 +526,7 @@ async function createOgmiosKupmiosBridge(
           "Ogmios queryLedgerStateProtocolParameters",
         );
       } catch (err) {
-        if (isTimeoutError(err)) resetContextOnTimeout(ctx);
+        if (shouldResetOgmiosConnection(err)) resetContext(ctx);
         throw err;
       }
     },
@@ -491,7 +541,7 @@ async function createOgmiosKupmiosBridge(
         );
         return { transaction: { id } };
       } catch (err) {
-        if (isTimeoutError(err)) resetContextOnTimeout(ctx);
+        if (shouldResetOgmiosConnection(err)) resetContext(ctx);
         throw err;
       }
     },
@@ -507,7 +557,7 @@ async function createOgmiosKupmiosBridge(
           "Ogmios evaluateTransaction",
         );
       } catch (err) {
-        if (isTimeoutError(err)) resetContextOnTimeout(ctx);
+        if (shouldResetOgmiosConnection(err)) resetContext(ctx);
         throw err;
       }
     },
@@ -646,6 +696,24 @@ export async function createLiveKeeperAdapter(
       );
     }
 
+    // Bound every provider HTTP/WS RPC with `DEFAULT_OGMIOS_TIMEOUT_MS` so a hung Kupo/Blockfrost
+    // TCP socket can never freeze `KeeperRunner`'s single-flight 24/7 tick loop indefinitely.
+    const provTimeoutMs = DEFAULT_OGMIOS_TIMEOUT_MS;
+    const origGetParams = provider.getParameters.bind(provider);
+    provider.getParameters = () => withTimeout(origGetParams(), provTimeoutMs, "Provider.getParameters");
+    const origGetUnspent = provider.getUnspentOutputs.bind(provider);
+    provider.getUnspentOutputs = (addr) =>
+      withTimeout(origGetUnspent(addr), provTimeoutMs, "Provider.getUnspentOutputs");
+    const origResolveUnspent = provider.resolveUnspentOutputs.bind(provider);
+    provider.resolveUnspentOutputs = (inputs) =>
+      withTimeout(origResolveUnspent(inputs), provTimeoutMs, "Provider.resolveUnspentOutputs");
+    const origEvalTx = provider.evaluateTransaction.bind(provider);
+    provider.evaluateTransaction = (tx, additionalUtxos) =>
+      withTimeout(origEvalTx(tx, additionalUtxos), provTimeoutMs, "Provider.evaluateTransaction");
+    const origPostTx = provider.postTransactionToChain.bind(provider);
+    provider.postTransactionToChain = (tx) =>
+      withTimeout(origPostTx(tx), provTimeoutMs, "Provider.postTransactionToChain");
+
     const { wallet: blazeWallet, addressBytesHex } = await buildWalletFromConfig(config, provider);
 
     // Protect published reference-script UTxOs if the keeper wallet shares an address with a ref-script
@@ -657,7 +725,11 @@ export async function createLiveKeeperAdapter(
     blazeWallet.getUnspentOutputs = async () => {
       const nowMs = Date.now();
       pendingWalletSpends.prune(nowMs);
-      const utxos = await origGetUnspentOutputs();
+      const utxos = await withTimeout(
+        origGetUnspentOutputs(),
+        provTimeoutMs,
+        "Wallet.getUnspentOutputs",
+      );
       const liveKeys = new Set<string>();
       for (const u of utxos) {
         const inp = u.input();
@@ -671,9 +743,9 @@ export async function createLiveKeeperAdapter(
         return !pendingWalletSpends.isPending(key, nowMs);
       });
     };
-    // Prefer a pure-ADA, zero-scriptRef UTxO >= 10 ADA (falling back to largest >= 2 ADA) so Blaze's
-    // `prepareCollateral` never trips `collateralReturn < minUTxO` on high-fee txs or falls back to
-    // native-asset UTxOs (HotWallet/HotSingleWallet.getCollateral() returns [] by default).
+    // Prefer a pure-ADA, zero-scriptRef UTxO >= 10 ADA (falling back to largest >= 2 ADA targeting >= 10 ADA
+    // across up to 3 inputs, accepting >= 5 ADA if wallet has less) so Blaze's `prepareCollateral` never trips
+    // `collateralReturn < minUTxO` on high-fee txs or falls back to native-asset UTxOs.
     blazeWallet.getCollateral = async () => {
       const utxos = await blazeWallet.getUnspentOutputs();
       const pureAda = utxos.filter(
@@ -700,7 +772,7 @@ export async function createLiveKeeperAdapter(
         if (picked.length >= 3) break;
         picked.push(u);
         acc += u.output().amount().coin();
-        if (acc >= 5_000_000n) break;
+        if (acc >= 10_000_000n) break;
       }
       return acc >= 5_000_000n ? picked : [];
     };
@@ -717,8 +789,11 @@ export async function createLiveKeeperAdapter(
     }
     const vkh: Hash28 = address.paymentCredential.hash.toLowerCase();
 
+    // Under Kupmios, `tx.complete()` already evaluates via `ogmiosBridge` and writes exact ExUnits into CBOR;
+    // do not open a redundant 2nd Ogmios WebSocket or double-evaluate every transaction.
     let evaluator: OgmiosEvaluatorHandle | undefined;
-    if (config.ogmiosUrl !== undefined) {
+    const usingKupmios = config.kupoUrl !== undefined && config.ogmiosUrl !== undefined;
+    if (!usingKupmios && config.ogmiosUrl !== undefined) {
       evaluator = createOgmiosEvaluator(config.ogmiosUrl);
       cleanups.push(() => evaluator!.close());
     }

@@ -35,6 +35,7 @@ import {
 import {
   CARDANO_SLOT_CONFIGS,
   bech32Encode,
+  compareLedgerRewardAccount,
   decodeCardanoAddressHex,
   decodeConwayTransaction,
   decodeRewardAccountHex,
@@ -146,6 +147,7 @@ export interface BlazeInstanceLike {
   readonly provider: BlazeProviderLike;
   readonly wallet?: {
     getCollateral?(): Promise<readonly unknown[]>;
+    getUnspentOutputs?(): Promise<readonly unknown[]>;
   };
   newTransaction(): BlazeTxBuilderLike;
   signTransaction(tx: BlazeTransactionLike): Promise<BlazeTransactionLike>;
@@ -576,13 +578,34 @@ export function createBlazeCoreBridge(Core: BlazeCoreModuleLike): BlazeCoreBridg
       }
       const inlineCbor = out.datum?.()?.asInlineData?.()?.toCbor();
       const datum = inlineCbor ? decodePlutusData(hexToBytes(inlineCbor)) : null;
-      const scriptRef = out.scriptRef?.();
+      const scriptRef = out.scriptRef?.() as
+        | {
+            hash(): HexString;
+            language?(): number;
+            asNative?(): unknown;
+            asPlutusV1?(): unknown;
+            asPlutusV2?(): unknown;
+            asPlutusV3?(): unknown;
+          }
+        | undefined;
       const refScriptHash = scriptRef?.hash().toLowerCase() ?? null;
-      const scriptLang = scriptRef?.language?.();
-      const referenceScriptVersion: ReferenceScriptVersion | undefined =
-        scriptLang === 0 || scriptLang === 1 || scriptLang === 2 || scriptLang === 3
-          ? scriptLang
-          : undefined;
+      let referenceScriptVersion: ReferenceScriptVersion | undefined;
+      if (scriptRef !== undefined && scriptRef !== null) {
+        if (scriptRef.asPlutusV3?.() !== undefined) {
+          referenceScriptVersion = 3;
+        } else if (scriptRef.asPlutusV2?.() !== undefined) {
+          referenceScriptVersion = 2;
+        } else if (scriptRef.asPlutusV1?.() !== undefined) {
+          referenceScriptVersion = 1;
+        } else if (scriptRef.asNative?.() !== undefined) {
+          referenceScriptVersion = 0;
+        } else {
+          const scriptLang = scriptRef.language?.();
+          if (scriptLang === 0 || scriptLang === 1 || scriptLang === 2 || scriptLang === 3) {
+            referenceScriptVersion = scriptLang;
+          }
+        }
+      }
       return {
         ref: {
           transactionId: String(inp.transactionId()).toLowerCase(),
@@ -737,10 +760,14 @@ function normalizeEvaluatedExUnits(
 // Concrete `BlazeTxAdapter`
 // ----------------------------------------------------------------------------
 
+export type BlazeNetworkName = "preview" | "preprod" | "mainnet";
+
 export interface BlazeTxAdapterOptions {
   readonly blaze: BlazeInstanceLike;
   readonly core: BlazeCoreBridge;
   readonly networkId: CardanoNetworkId;
+  /** Optional explicit Cardano network name used to select `CARDANO_SLOT_CONFIGS[network]` cleanly (prevents Preview/Preprod slotConfig footgun on networkId 0). */
+  readonly network?: BlazeNetworkName;
   readonly slotConfig?: SlotConfig;
   /** Optional pre-resolved reference-script UTxOs (avoids repeated provider lookups) */
   readonly knownReferenceUtxos?: ReadonlyMap<string, Utxo>;
@@ -791,9 +818,21 @@ export class BlazeTxAdapter implements TxAdapter {
     this.blaze = opts.blaze;
     this.core = opts.core;
     this.networkId = opts.networkId;
+    if (opts.network !== undefined) {
+      const expectedNetId: CardanoNetworkId = opts.network === "mainnet" ? 1 : 0;
+      if (opts.networkId !== expectedNetId) {
+        throw new Error(
+          `BlazeTxAdapter: network "${opts.network}" requires networkId ${expectedNetId}, got ${opts.networkId}`,
+        );
+      }
+    }
     this.slotConfig =
       opts.slotConfig ??
-      (opts.networkId === 1 ? CARDANO_SLOT_CONFIGS.mainnet : CARDANO_SLOT_CONFIGS.preprod);
+      (opts.network !== undefined
+        ? CARDANO_SLOT_CONFIGS[opts.network]
+        : opts.networkId === 1
+          ? CARDANO_SLOT_CONFIGS.mainnet
+          : CARDANO_SLOT_CONFIGS.preprod);
     assertValidSlotConfig(this.slotConfig);
     this.knownReferenceUtxos = new Map(
       [...(opts.knownReferenceUtxos?.entries() ?? [])].map(([k, v]) => [k.toLowerCase(), v]),
@@ -871,7 +910,51 @@ export class BlazeTxAdapter implements TxAdapter {
       spendRedeemerByIndex.set(entry.index, entry.redeemer);
     }
 
-    const tx = this.blaze.newTransaction();
+    const explicitPlanInputKeys = new Set(plan.inputs.map((u) => outRefKey(u.ref)));
+    // Non-mutating wallet delegate: exclude scriptRef / known reference-script UTxOs from Blaze's
+    // automatic coin-selector unless explicitly listed in plan.inputs (prevents destroying ref scripts).
+    let txBlaze: BlazeInstanceLike = this.blaze;
+    const rawWalletGetUtxos = this.blaze.wallet?.getUnspentOutputs;
+    if (typeof rawWalletGetUtxos === "function") {
+      const origWallet = this.blaze.wallet!;
+      const knownRefs = this.knownReferenceUtxos;
+      const fromBlaze = this.core.fromBlazeUnspentOutput;
+      const safeWallet = Object.create(origWallet) as NonNullable<BlazeInstanceLike["wallet"]>;
+      Object.defineProperty(safeWallet, "getUnspentOutputs", {
+        configurable: true,
+        writable: true,
+        value: async (): Promise<readonly unknown[]> => {
+          const all = await rawWalletGetUtxos.call(origWallet);
+          return all.filter((rawItem) => {
+            try {
+              const outObj = (rawItem as { output?: () => { scriptRef?: () => unknown } }).output?.();
+              const hasScriptRef = outObj?.scriptRef?.() !== undefined && outObj?.scriptRef?.() !== null;
+              if (fromBlaze) {
+                const decodedItem = fromBlaze(rawItem);
+                const k = outRefKey(decodedItem.ref);
+                if (explicitPlanInputKeys.has(k)) return true;
+                if (hasScriptRef || decodedItem.referenceScriptHash !== null || knownRefs.has(k)) {
+                  return false;
+                }
+                return true;
+              }
+              return !hasScriptRef;
+            } catch {
+              return true;
+            }
+          });
+        },
+      });
+      const safeBlaze = Object.create(this.blaze) as BlazeInstanceLike;
+      Object.defineProperty(safeBlaze, "wallet", {
+        configurable: true,
+        writable: true,
+        value: safeWallet,
+      });
+      txBlaze = safeBlaze;
+    }
+
+    const tx = txBlaze.newTransaction();
 
     // 1. Inputs & Spend Redeemers (in canonical Conway #6.258 order)
     for (let i = 0; i < sortedInputs.length; i++) {
@@ -968,14 +1051,23 @@ export class BlazeTxAdapter implements TxAdapter {
     } else if (
       planExecutesScripts &&
       tx.provideCollateral &&
-      this.blaze.wallet?.getCollateral &&
+      (this.blaze.wallet?.getCollateral || this.blaze.wallet?.getUnspentOutputs) &&
       this.core.fromBlazeUnspentOutput
     ) {
       let rawCollateral: readonly unknown[] | null | undefined;
-      try {
-        rawCollateral = await this.blaze.wallet.getCollateral();
-      } catch {
-        rawCollateral = undefined;
+      if (this.blaze.wallet?.getCollateral) {
+        try {
+          rawCollateral = await this.blaze.wallet.getCollateral();
+        } catch {
+          rawCollateral = undefined;
+        }
+      }
+      if ((!Array.isArray(rawCollateral) || rawCollateral.length === 0) && this.blaze.wallet?.getUnspentOutputs) {
+        try {
+          rawCollateral = await this.blaze.wallet.getUnspentOutputs();
+        } catch {
+          rawCollateral = undefined;
+        }
       }
       if (Array.isArray(rawCollateral) && rawCollateral.length > 0) {
         const seenCollateralKeys = new Set<string>();
@@ -990,6 +1082,7 @@ export class BlazeTxAdapter implements TxAdapter {
               utxo.address.paymentCredential.type === "VerificationKey" &&
               Object.keys(utxo.value.assets).length === 0 &&
               utxo.referenceScriptHash === null &&
+              !this.knownReferenceUtxos.has(key) &&
               utxo.value.lovelace >= 2_000_000n
             ) {
               decodedCandidates.push({ raw: rawItem, utxo });
@@ -1027,7 +1120,7 @@ export class BlazeTxAdapter implements TxAdapter {
               if (picked.length >= 3) break;
               picked.push(c);
               acc += c.utxo.value.lovelace;
-              if (acc >= 5_000_000n) break;
+              if (acc >= 10_000_000n) break;
             }
             if (acc >= 5_000_000n) {
               chosen = picked;
@@ -1141,18 +1234,8 @@ export class BlazeTxAdapter implements TxAdapter {
       }
     }
 
-    // 7. Withdrawals & Withdraw-Zero Redeemers
-    for (const w of plan.withdrawals) {
-      const rewardHex = encodeRewardAccountHex(this.networkId, w.credential);
-      const rewardAcc = this.core.rewardAccountFromHex(rewardHex);
-      if (w.redeemer !== null) {
-        tx.addWithdrawal(rewardAcc, w.lovelace, this.toBlazeDatum(w.redeemer));
-      } else {
-        tx.addWithdrawal(rewardAcc, w.lovelace);
-      }
-    }
-
-    // 8. Certificates (prefer real Blaze typed methods, fallback to addCertificate)
+    // 7. Certificates BEFORE Withdrawals (defends against upstream @blaze-cardano/tx
+    // `addDeregisterStake` bug that erroneously shifts `RedeemerTag.Reward` indices!)
     for (const cert of plan.certificates) {
       const redeemer =
         cert.kind === "UnregisterCredential" && cert.redeemer !== null
@@ -1187,6 +1270,17 @@ export class BlazeTxAdapter implements TxAdapter {
         throw new Error(
           `BlazeTxAdapter: plan contains certificate (${cert.kind}) but no matching Blaze certificate builder method is configured`,
         );
+      }
+    }
+
+    // 8. Withdrawals & Withdraw-Zero Redeemers
+    for (const w of plan.withdrawals) {
+      const rewardHex = encodeRewardAccountHex(this.networkId, w.credential);
+      const rewardAcc = this.core.rewardAccountFromHex(rewardHex);
+      if (w.redeemer !== null) {
+        tx.addWithdrawal(rewardAcc, w.lovelace, this.toBlazeDatum(w.redeemer));
+      } else {
+        tx.addWithdrawal(rewardAcc, w.lovelace);
       }
     }
 
@@ -1250,6 +1344,25 @@ export class BlazeTxAdapter implements TxAdapter {
     }
     const feeLovelace = decoded.body.feeLovelace;
 
+    // Guard against silent Blaze `checkAndAlterOutput` min-UTxO ADA inflation on datum-bearing
+    // CVS script outputs (whose inline datum commits to exact lovelace, e.g. SubmitRequest / State / Config).
+    if (decoded.body.outputs.length < plan.outputs.length) {
+      throw new Error(
+        `BlazeTxAdapter: completed tx has ${decoded.body.outputs.length} outputs, fewer than planned ${plan.outputs.length}`,
+      );
+    }
+    for (let i = 0; i < plan.outputs.length; i++) {
+      const planned = plan.outputs[i]!;
+      if (planned.datum !== null && planned.referenceScriptHash === null && planned.value.lovelace > 0n) {
+        const actualOut = decoded.body.outputs[i]!;
+        if (actualOut.value.lovelace !== planned.value.lovelace) {
+          throw new Error(
+            `BlazeTxAdapter: output[${i}] lovelace was silently altered from ${planned.value.lovelace} to ${actualOut.value.lovelace} (min-UTxO adjustment); increase the corresponding datum lovelace field (carryLovelace / storageLovelace / orderDeposit) so on-chain exact-value checks pass`,
+          );
+        }
+      }
+    }
+
     // Resolve ALL inputs & collateral inputs present in the actual built CBOR
     // (including any coin-selected wallet inputs or collateral added by Blaze during complete()).
     const utxoByKey = new Map<string, Utxo>();
@@ -1292,7 +1405,6 @@ export class BlazeTxAdapter implements TxAdapter {
       }
     }
 
-    const explicitPlanInputKeys = new Set(plan.inputs.map((u) => outRefKey(u.ref)));
     const resolvedInputs: Utxo[] = [];
     for (const ref of decoded.body.inputs) {
       const k = outRefKey(ref);
@@ -1340,6 +1452,60 @@ export class BlazeTxAdapter implements TxAdapter {
       .filter((r) => r.tag === "spend")
       .sort((a, b) => a.index - b.index)
       .map((r) => ({ index: r.index, redeemer: r.data }));
+
+    // Guard against upstream @blaze-cardano/tx redeemer index corruption (e.g. lexicographic
+    // `txId + index.toString()` sort when outputIndex >= 10, or mixed VK/Script withdrawal sort).
+    if (plan.spendRedeemers.length > 0) {
+      const spendByIdx = new Map<number, HexString>();
+      for (const sr of authoritativeSpendRedeemers) {
+        spendByIdx.set(sr.index, encodePlutusDataHex(sr.redeemer).toLowerCase());
+      }
+      const canonicalIdxByRef = new Map<string, number>();
+      for (let i = 0; i < resolvedInputs.length; i++) {
+        canonicalIdxByRef.set(outRefKey(resolvedInputs[i]!.ref), i);
+      }
+      for (const expected of plan.spendRedeemers) {
+        const k = outRefKey(expected.inputRef);
+        const expectedIdx = canonicalIdxByRef.get(k);
+        const expectedHex = encodePlutusDataHex(expected.redeemer).toLowerCase();
+        const actualHex = expectedIdx !== undefined ? spendByIdx.get(expectedIdx) : undefined;
+        if (expectedIdx === undefined || actualHex !== expectedHex) {
+          throw new Error(
+            `BlazeTxAdapter: spend redeemer index mismatch for input ${k} at canonical index ${String(expectedIdx)} (possible upstream @blaze-cardano/tx input sorting bug on outputIndex >= 10)`,
+          );
+        }
+      }
+    }
+    const plannedWithdrawRedeemers = plan.withdrawals.filter((w) => w.redeemer !== null);
+    if (plannedWithdrawRedeemers.length > 0 && decoded.body.withdrawals.length > 0) {
+      const canonicalWithdrawals = [...decoded.body.withdrawals].sort((a, b) =>
+        compareLedgerRewardAccount(
+          decodeRewardAccountHex(a.rewardAccountHex),
+          decodeRewardAccountHex(b.rewardAccountHex),
+        ),
+      );
+      const canonicalWithdrawIdx = new Map<string, number>();
+      for (let i = 0; i < canonicalWithdrawals.length; i++) {
+        canonicalWithdrawIdx.set(canonicalWithdrawals[i]!.rewardAccountHex.toLowerCase(), i);
+      }
+      const withdrawRedeemerByIdx = new Map<number, HexString>();
+      for (const r of decoded.witnessSet.redeemers) {
+        if (r.tag === "withdraw") {
+          withdrawRedeemerByIdx.set(r.index, encodePlutusDataHex(r.data).toLowerCase());
+        }
+      }
+      for (const w of plannedWithdrawRedeemers) {
+        const rewardHex = encodeRewardAccountHex(this.networkId, w.credential).toLowerCase();
+        const expectedIdx = canonicalWithdrawIdx.get(rewardHex);
+        const expectedHex = encodePlutusDataHex(w.redeemer!).toLowerCase();
+        const actualHex = expectedIdx !== undefined ? withdrawRedeemerByIdx.get(expectedIdx) : undefined;
+        if (expectedIdx === undefined || actualHex !== expectedHex) {
+          throw new Error(
+            `BlazeTxAdapter: withdraw redeemer index mismatch for reward account ${rewardHex} at canonical index ${String(expectedIdx)} (possible upstream @blaze-cardano/tx withdrawal/cert sorting bug)`,
+          );
+        }
+      }
+    }
 
     let exUnits: Readonly<Record<string, ExUnits>> = {};
     const cborExUnits: Record<string, ExUnits> = {};

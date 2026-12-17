@@ -29,6 +29,7 @@ export {
   enrichManagedCompanionCustody,
   enrichManagedStateUtxo,
   extractMatchingPortfolioNav,
+  formatError,
   isBadInputsUtxoError,
   isTransientProviderError,
   outRefKey,

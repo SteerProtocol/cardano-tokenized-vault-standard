@@ -49,6 +49,7 @@ import {
   dedupHashes,
   floorPosixMsToSlotStart,
   formatError,
+  isBadInputsUtxoError,
   isTransientProviderError,
   materializeCip113AssetRefs,
   outRefKey,
@@ -100,6 +101,14 @@ interface PreparedExpiredRequest {
 interface PreparedOrphanEscrow {
   readonly item: RecoverRequestEscrowItem;
   readonly withdrawZero: readonly Hash28[];
+  readonly deadlinePosixMs: bigint;
+}
+
+const EXPIRY_LOWER_TIP_LAG_BUFFER_MS = 30_000n;
+
+function anchorExpiryTxLower(currentSlotMs: bigint, minDeadlinePosixMs: bigint): bigint {
+  const lagged = currentSlotMs - EXPIRY_LOWER_TIP_LAG_BUFFER_MS;
+  return lagged >= minDeadlinePosixMs ? lagged : minDeadlinePosixMs;
 }
 
 function resolveOrphanEscrowCip113(
@@ -310,11 +319,15 @@ export class ExpiryRecoveryWorker {
 
     let evaluated: EvaluatedTx;
     try {
+      let maxDeadline = chunk[0]!.deadlinePosixMs;
+      for (const c of chunk) {
+        if (c.deadlinePosixMs > maxDeadline) maxDeadline = c.deadlinePosixMs;
+      }
       const plan = buildRecoverRequestEscrowTx({
         requestGuardHash,
         items: chunk.map((c) => c.item),
         mode: "ExpiryRefund",
-        txLower: currentSlotMs,
+        txLower: anchorExpiryTxLower(currentSlotMs, maxDeadline),
         slotConfig: this.wallet.slotConfig,
         ...(requestGuardOnlyGlobalRefs !== undefined
           ? { globalRefs: requestGuardOnlyGlobalRefs }
@@ -346,6 +359,10 @@ export class ExpiryRecoveryWorker {
           results,
           signal,
         );
+        return;
+      }
+      if (chunk.length === 1 && isBadInputsUtxoError(err)) {
+        results.push({ kind: "skipped", itemCount: 0, reason: "contention_retry" });
         return;
       }
       if (chunk.length === 1 && !transient) {
@@ -399,6 +416,10 @@ export class ExpiryRecoveryWorker {
       });
     } catch (err) {
       if (signal?.aborted) return;
+      if (chunk.length === 1 && isBadInputsUtxoError(err)) {
+        results.push({ kind: "skipped", itemCount: 0, reason: "contention_retry" });
+        return;
+      }
       if (chunk.length === 1 && !isTransientProviderError(err)) {
         this.recordOutRefFailure(escrowRefs[0]!, now);
       }
@@ -518,6 +539,7 @@ export class ExpiryRecoveryWorker {
           ...(cip113 !== undefined ? { cip113 } : {}),
         },
         withdrawZero,
+        deadlinePosixMs: escDatum.recovery.deadlinePosixMs,
       });
     }
 
@@ -705,7 +727,7 @@ export class ExpiryRecoveryWorker {
           mode: "ExpiryRefund",
           ...(entry.cip113Protocol !== undefined ? { cip113Protocol: entry.cip113Protocol } : {}),
           ...(entry.cip113 !== undefined ? { cip113: entry.cip113 } : {}),
-          txLower: currentSlotMs,
+          txLower: anchorExpiryTxLower(currentSlotMs, entry.recovery.deadlinePosixMs),
           slotConfig: this.wallet.slotConfig,
           ...(requestGuardOnlyGlobalRefs !== undefined
             ? { globalRefs: requestGuardOnlyGlobalRefs }
@@ -754,6 +776,10 @@ export class ExpiryRecoveryWorker {
         });
       } catch (err) {
         if (opts.signal?.aborted) break;
+        if (isBadInputsUtxoError(err)) {
+          results.push({ kind: "skipped", itemCount: 0, reason: "contention_retry" });
+          continue;
+        }
         if (!isTransientProviderError(err)) {
           this.recordOutRefFailure(outRefKey(entry.requestUtxo.ref), now);
         }
