@@ -204,6 +204,11 @@ export function buildConfigRefFromRead(read: VaultReadLike): OutputReference {
  */
 export function buildStateUtxoFromRead(config: ConfigDatum, read: VaultReadLike): Utxo {
   const state = decodeStateFromRead(read);
+  if (state.vaultId.toLowerCase() !== config.vaultId.toLowerCase()) {
+    throw new Error(
+      `VaultReadResponse StateDatum vaultId (${state.vaultId}) does not match ConfigDatum vaultId (${config.vaultId})`,
+    );
+  }
   const ctxState = read.context?.stateUtxo;
   const refStr = ctxState?.utxoRef ?? read.basis?.stateRef;
   if (typeof refStr !== "string" || refStr.length === 0) {

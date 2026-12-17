@@ -329,6 +329,7 @@ CREATE INDEX IF NOT EXISTS idx_nav_snapshots_vault_nonce ON nav_snapshots(vault_
 CREATE INDEX IF NOT EXISTS idx_nav_snapshots_slot ON nav_snapshots(as_of_slot);
 CREATE INDEX IF NOT EXISTS idx_nav_snapshots_vault_slot ON nav_snapshots(vault_id, as_of_slot, id);
 CREATE INDEX IF NOT EXISTS idx_nav_snapshots_vault_inv_slot ON nav_snapshots(vault_id, invalidated_slot, as_of_slot);
+CREATE INDEX IF NOT EXISTS idx_nav_snapshots_vault_basis ON nav_snapshots(vault_id, basis_kind, basis_key);
 
 -- 14. metadata_cip68
 CREATE TABLE IF NOT EXISTS metadata_cip68 (

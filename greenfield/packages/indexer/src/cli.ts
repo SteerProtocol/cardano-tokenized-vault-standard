@@ -281,6 +281,12 @@ export async function runIndexerDaemon(
     });
     await ingestor.init();
 
+    if (config.ogmiosUrl !== undefined) {
+      // Wire readiness upstream guard BEFORE binding the HTTP listener so /v1/health/ready never
+      // returns a false 200 OK during startup before ChainSync connects.
+      ingestor.setUpstreamConnectedProvider(() => supervisor?.isConnected() ?? false);
+    }
+
     const readEngine = new CvsReadEngine(ingestor);
     const exposeMetricsOnMain = config.metricsPort === undefined && config.exposeMetrics;
     const router = createIndexerRouter(readEngine, {
@@ -340,8 +346,6 @@ export async function runIndexerDaemon(
           userOnConnected?.(intersection, tip);
         },
       });
-      const activeSup = supervisor;
-      ingestor.setUpstreamConnectedProvider(() => activeSup.isConnected());
       supervisor.start();
     }
 

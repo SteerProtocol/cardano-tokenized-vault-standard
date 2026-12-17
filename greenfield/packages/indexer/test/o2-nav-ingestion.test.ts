@@ -1503,6 +1503,66 @@ describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe E
       });
       const navAfterReplay = await client.getNav(VAULT_MANAGED);
       assert.equal(navAfterReplay.staleness.isStale, true, "On-chain replay of invalidated envelope must not resurrect it");
+
+      // 6. Stage 1 R1 [A-HIGH-1]: Multi-claim envelope (Mode 2 + Mode 3 for SAME vault) inserts BOTH claims without dropping #2!
+      const multiClaimEnv = bytesToHex(
+        encodePlutusData(
+          encodeValuationEnvelope({
+            magic: CVS_MAGIC_HEX,
+            wireVersion: CVS_WIRE_VERSION,
+            claims: [
+              {
+                kind: "PortfolioNAV",
+                vaultId: VAULT_MANAGED,
+                denomAsset: { kind: "Ada" },
+                basis: { kind: "StrategyNonceExternal", strategyNonce: 9n },
+                validity: { validFrom: t0Ms, validTo: t0Ms + 240_000n },
+                grossAssets: 3_100_000_000n,
+                totalLiabilities: 0n,
+                netEquity: 3_100_000_000n,
+              },
+              {
+                kind: "PortfolioNAV",
+                vaultId: VAULT_MANAGED,
+                denomAsset: { kind: "Ada" },
+                basis: { kind: "EpochAttested", epochId: 1n, sealedSeq: 2n, strategyNonce: 9n },
+                validity: { validFrom: t0Ms, validTo: t0Ms + 240_000n },
+                grossAssets: 3_100_000_000n,
+                totalLiabilities: 0n,
+                netEquity: 3_100_000_000n,
+              },
+            ],
+            evidence: pdList([pdList([])]),
+          }),
+        ),
+      );
+      await ingestor.applyBlock({
+        slot: invSlot + 20,
+        blockHash: "b5".repeat(32),
+        height: 6,
+        transactions: [
+          {
+            txId: "e5".repeat(32),
+            inputs: [`${"f7".repeat(32)}#0`],
+            outputs: [],
+            redeemers: [{ tag: "withdraw", scriptHash: VAL_VALIDATOR, dataCbor: multiClaimEnv }],
+          },
+        ],
+      });
+      const multiRows = db.sqlite
+        .prepare("SELECT basis_kind, basis_key FROM nav_snapshots WHERE vault_id = ? AND envelope_cbor = ? ORDER BY basis_kind ASC")
+        .all(VAULT_MANAGED, multiClaimEnv.toLowerCase()) as { basis_kind: string; basis_key: string }[];
+      assert.equal(multiRows.length, 2, "Both distinct claims inside one multi-claim envelope must be indexed");
+      assert.deepEqual(
+        multiRows.map((r) => r.basis_kind),
+        ["epoch_attested", "strategy_nonce_external"],
+      );
+
+      // 7. Stage 1 R1 [A-HIGH-2]: setChainTip() must NOT advance lastBlockAppliedAtMs
+      const prevAppliedAt = ingestor.getLastBlockAppliedAtMs();
+      assert.ok(prevAppliedAt !== null);
+      ingestor.setChainTip({ slot: invSlot + 20, blockHash: "b5".repeat(32), height: 6 });
+      assert.equal(ingestor.getLastBlockAppliedAtMs(), prevAppliedAt, "setChainTip must not reset lastBlockAppliedAtMs");
     } finally {
       await db.close();
     }

@@ -355,17 +355,20 @@ function createOgmiosEvaluator(
       contextPromise = null;
       if (client) {
         try {
-          await client.shutdown();
+          await withTimeout(client.shutdown(), 2_000, "Ogmios txSubmitClient.shutdown");
         } catch {
-          // ignore shutdown errors
+          // ignore shutdown errors or timeout
         }
       }
       if (pendingCtx) {
         try {
-          const ctx = await pendingCtx;
+          const ctx = await withTimeout(pendingCtx, 2_000, "Ogmios evaluator close");
           await closeSocketWithTimeout(ctx.socket);
         } catch {
-          // ignore socket close errors
+          void pendingCtx.then(
+            (ctx) => closeSocketWithTimeout(ctx.socket),
+            () => undefined,
+          );
         }
       }
     },
@@ -515,10 +518,13 @@ async function createOgmiosKupmiosBridge(
       contextPromise = null;
       if (pendingCtx) {
         try {
-          const ctx = await pendingCtx;
+          const ctx = await withTimeout(pendingCtx, 2_000, "Ogmios bridge close");
           await closeSocketWithTimeout(ctx.socket);
         } catch {
-          // ignore socket close errors
+          void pendingCtx.then(
+            (ctx) => closeSocketWithTimeout(ctx.socket),
+            () => undefined,
+          );
         }
       }
     },
@@ -646,7 +652,7 @@ export async function createLiveKeeperAdapter(
     // holder: Blaze's coin/collateral selector (`micahsSelector`) does not exclude scriptRef UTxOs.
     // Also exclude recently-submitted (unconfirmed) wallet inputs via `PendingSpendTracker` to prevent
     // intra-tick and cross-tick `BadInputsUTxO` wallet collisions before the next Cardano block confirms.
-    const pendingWalletSpends = new PendingSpendTracker();
+    const pendingWalletSpends = new PendingSpendTracker(config.pendingStateTtlMs);
     const origGetUnspentOutputs = blazeWallet.getUnspentOutputs.bind(blazeWallet);
     blazeWallet.getUnspentOutputs = async () => {
       const nowMs = Date.now();

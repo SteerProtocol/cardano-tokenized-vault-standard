@@ -480,6 +480,7 @@ export class CvsBlockIngestor {
   private valuationValidatorToVaults = new Map<Hash28, Set<Hash28>>();
   private activeNavDepUtxos = new Set<string>();
   private activeTrackedUtxos = new Set<string>();
+  private lastSyncedCursorSlot: number | null = null;
   private observedChainTip: ChainTip | null = null;
   private lastBlockAppliedAtMs: number | null = null;
   private upstreamConnectedProvider: (() => boolean) | undefined;
@@ -807,6 +808,8 @@ export class CvsBlockIngestor {
         nextActiveTrackedUtxos.add(r.ref_utxo_ref.toLowerCase());
       }
 
+      const latestCursor = await this.db.getLatestCursor();
+
       return {
         nextTrackedFactories,
         nextTrackedVaults,
@@ -815,6 +818,7 @@ export class CvsBlockIngestor {
         nextHistoricalGuards,
         nextActiveNavDepUtxos,
         nextActiveTrackedUtxos,
+        nextLastSyncedCursorSlot: latestCursor?.slot ?? null,
       };
     });
 
@@ -825,6 +829,7 @@ export class CvsBlockIngestor {
     this.historicalGuards = snapshot.nextHistoricalGuards;
     this.activeNavDepUtxos = snapshot.nextActiveNavDepUtxos;
     this.activeTrackedUtxos = snapshot.nextActiveTrackedUtxos;
+    this.lastSyncedCursorSlot = snapshot.nextLastSyncedCursorSlot;
     this.initialized = true;
   }
 
@@ -885,7 +890,6 @@ export class CvsBlockIngestor {
       blockHash: tip.blockHash.toLowerCase(),
       height: tip.height,
     };
-    this.lastBlockAppliedAtMs = Date.now();
   }
 
   async getChainTip(): Promise<ChainTip> {
@@ -917,6 +921,11 @@ export class CvsBlockIngestor {
           `Non-monotonic block slot ${block.slot}: must be strictly greater than latest indexed slot ${latest.slot}`,
         );
       }
+      // Active-standby PG handoff safety: if another replica advanced the DB cursor since our
+      // in-memory caches (incl. activeTrackedUtxos & activeNavDepUtxos) were built, rebuild first.
+      if (latest !== null && latest.slot !== this.lastSyncedCursorSlot) {
+        await this.rebuildCachesFromDb();
+      }
       const ctx = this.writeTxStorage.getStore();
       if (ctx) {
         ctx.cachesDirty = true;
@@ -928,6 +937,7 @@ export class CvsBlockIngestor {
       }
       const updateTip = () => {
         this.lastBlockAppliedAtMs = Date.now();
+        this.lastSyncedCursorSlot = block.slot;
         if (this.observedChainTip === null || block.slot >= this.observedChainTip.slot) {
           this.observedChainTip = {
             slot: block.slot,
@@ -2425,11 +2435,13 @@ export class CvsBlockIngestor {
           }
 
           // Avoid duplicating/shadowing an existing O2 or on-chain snapshot (live OR invalidated)
+          // while preserving distinct claims (different basis_kind/basis_key) inside one multi-claim envelope.
+          const normalizedEnvCbor = vr.rawHex.toLowerCase();
           const existingNav = await this.db.queryOne<{ id: number }>(
             `SELECT id FROM nav_snapshots
-             WHERE vault_id = ? AND LOWER(envelope_cbor) = LOWER(?)
+             WHERE vault_id = ? AND basis_kind = ? AND basis_key = ? AND envelope_cbor = ?
              LIMIT 1`,
-            [vid, vr.rawHex],
+            [vid, basisKind, basisKey, normalizedEnvCbor],
           );
           if (existingNav) {
             continue;
@@ -2450,7 +2462,7 @@ export class CvsBlockIngestor {
             economic_supply: snapshotStateRow?.economic_supply ?? "0",
             provenance,
             positions_json: null,
-            envelope_cbor: vr.rawHex,
+            envelope_cbor: normalizedEnvCbor,
             invalidated_slot: null,
             created_at: new Date().toISOString(),
           });

@@ -8,6 +8,13 @@
       "when": 1797286715767,
       "tag": "0000_stormy_colleen_wing",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797482088479,
+      "tag": "0001_real_wilson_fisk",
+      "breakpoints": true
     }
   ]
 }

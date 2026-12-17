@@ -128,12 +128,12 @@ function collectVaultCircuitSnapshots(
   return [
     {
       vaultId: "global",
-      open: runner.isCircuitOpen(nowMs),
+      open: runner.hasAnyCircuitOpen(nowMs),
       consecutiveFailures: runner.getConsecutiveFailures(),
     },
     ...vaults.map((v) => ({
       vaultId: v.vaultId,
-      open: runner.isCircuitOpen(nowMs, v.vaultId),
+      open: runner.hasAnyCircuitOpen(nowMs, v.vaultId),
       consecutiveFailures: runner.getConsecutiveFailures(v.vaultId),
     })),
   ];
@@ -358,7 +358,11 @@ export async function runKeeperDaemon(opts: RunKeeperDaemonOptions): Promise<Run
 
   try {
     if (config.metricsPort !== undefined) {
-      const maxTickStalenessMs = Math.max(120_000, config.pollIntervalMs * 6);
+      const maxTickStalenessMs = Math.max(
+        120_000,
+        config.pollIntervalMs * 6,
+        config.maxBackoffMs + Math.max(30_000, config.pollIntervalMs * 2),
+      );
       opsServer = createKeeperOpsServer({
         metrics,
         initialReady: false,

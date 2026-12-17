@@ -6,6 +6,7 @@ import {
   MODE_ASYNC_ENTRY,
   MODE_ASYNC_EXIT,
   PAUSE_ASYNC_REQUEST,
+  TOKEN_CONFIG_HEX,
   bytesToHex,
   encodePlutusDataHex,
   hexToBytes,
@@ -66,6 +67,7 @@ import {
   SettleBatchWorker,
   bech32Decode,
   computeSnappedValidityWindow,
+  configImmutableFieldsEqual,
   isBadInputsUtxoError,
   isTransientProviderError,
   resolveAnchoredSlotMs,
@@ -5352,5 +5354,233 @@ describe("@cvs/keeper", () => {
     const r3 = await recWorker.runVault({ vaultId: H_VID_2, config: cfg, nowMs: () => recNow });
     assert.equal(r3[0]?.kind, "error");
     assert.deepEqual(attemptedRefs, [expiredPoisonRef, expiredHealthyRef, expiredPoisonRef]);
+  });
+
+  it("Stage 1 R1: anchored HTTP/Blaze error classifiers, Ogmios 3117, immutable/on-chain config reload verification, and hasAnyCircuitOpen", async () => {
+    // 1. [B-HIGH-2] Blaze funding/collateral errors match isTransientProviderError; OutRef #502/#429 do NOT!
+    assert.equal(
+      isTransientProviderError(new Error("Your wallet does not have enough funds to cover the required assets: 2 ADA")),
+      true,
+    );
+    assert.equal(
+      isTransientProviderError(new Error("prepareCollateral: no inputs are sufficient to be used as collateral")),
+      true,
+    );
+    assert.equal(
+      isTransientProviderError(new Error("No spare inputs available to add to the transaction")),
+      true,
+    );
+    assert.equal(
+      isTransientProviderError(new Error(`Poisoned claim UTxO ${"aa".repeat(32)}#502 failed validator`)),
+      false,
+      "OutRef index #502 must NOT false-trigger isTransientProviderError",
+    );
+    assert.equal(
+      isTransientProviderError(new Error(`Script trace 429 units failed at ${"bb".repeat(32)}#429`)),
+      false,
+    );
+    assert.equal(
+      isTransientProviderError(new Error("HTTP status 429 Too Many Requests")),
+      true,
+    );
+    assert.equal(
+      isBadInputsUtxoError(Object.assign(new Error("SubmitTransactionFailureUnknownOutputReferences"), { code: 3117 })),
+      true,
+      "Ogmios v6 JSON-RPC error code 3117 must be classified as BadInputsUTxO",
+    );
+
+    // 2. [B-HIGH-1] Live config reload enforces immutable fields AND verifies against live on-chain CONFIG beacon UTxO
+    const keeperKp = await createMockEd25519Keypair();
+    const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
+    const wallet: KeeperWalletConfig = {
+      signerAddress: keeperAddr,
+      settlerRewardAddress: keeperAddr,
+      userCredentials: [keeperAddr.paymentCredential],
+      auth: { kind: "Key", vkh: keeperKp.vkh },
+      networkId: 0,
+      slotConfig: SLOT_CFG,
+    };
+    const cfgV1 = makeCip68AdaConfig(H_VID_2);
+    const cfgV2Valid: ConfigDatum = {
+      ...cfgV1,
+      configVersion: 2n,
+      terms: { ...cfgV1.terms, maxBatch: 16 },
+    };
+    const cfgV2TamperedUnderlying: ConfigDatum = {
+      ...cfgV2Valid,
+      terms: {
+        ...cfgV2Valid.terms,
+        underlying: { kind: "NativeAsset", policy: H_USDM_POLICY, name: USDM_NAME_HEX },
+      },
+    };
+    assert.equal(configImmutableFieldsEqual(cfgV1, cfgV2Valid), true);
+    assert.equal(configImmutableFieldsEqual(cfgV1, cfgV2TamperedUnderlying), false);
+
+    let servedConfig: ConfigDatum = cfgV2TamperedUnderlying;
+    const cfgGuardAddr: Address = {
+      paymentCredential: { type: "Script", hash: cfgV1.modules.configGuard },
+      stakeCredential: null,
+    };
+    let onChainConfigUtxos: Utxo[] = [];
+    const openDepReq: RequestDto = {
+      requestRef: `${"d1".repeat(32)}#0`,
+      vaultId: H_VID_2,
+      parentRequestRef: null,
+      status: "open",
+      configVersion: 2,
+      bodyValid: true,
+      valueValid: true,
+      recovery: {
+        vaultId: H_VID_2,
+        controller: `vk:${keeperKp.vkh}`,
+        refundAddress: encodeCardanoAddressHex(0, keeperAddr),
+        deadlinePosixMs: Number(NOW_MS + 600_000n),
+      },
+      body: {
+        configVersion: 2,
+        kind: "deposit",
+        offered: "5000000",
+        minimumOutput: "1",
+        receiver: encodeCardanoAddressHex(0, keeperAddr),
+        deliveryMode: "direct_delivery",
+        carryLovelace: "2000000",
+        settlerFee: "1000000",
+        allowPartialFill: false,
+        epochId: null,
+      },
+      utxoValue: { lovelace: "8000000" },
+      cip113EscrowUtxo: null,
+    };
+    const reloadClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async (input) => {
+        const u = String(input);
+        if (u.includes("/requests")) {
+          return new Response(
+            JSON.stringify({
+              items: [openDepReq],
+              nextCursor: null,
+              tip: { slot: 109_230_400, blockHash: "aa".repeat(32) },
+            }),
+            { status: 200 },
+          );
+        }
+        const stV2 = makeStateDatum(servedConfig, { configVersion: servedConfig.configVersion });
+        const servedCbor = encodePlutusDataHex(encodeConfigDatum(servedConfig));
+        const readBase = makeReadResponse(servedConfig, stV2);
+        const readRes: VaultReadResponse = {
+          ...readBase,
+          snapshot: {
+            ...readBase.snapshot!,
+            config: {
+              ...readBase.snapshot!.config,
+              configCbor: servedCbor,
+            },
+          },
+          context: {
+            ...readBase.context!,
+            configUtxo: {
+              ...readBase.context!.configUtxo,
+              datumCbor: servedCbor,
+            },
+          },
+        };
+        return new Response(JSON.stringify(readRes), { status: 200 });
+      },
+    });
+    const baseAdapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
+    const spyAdapter: TxAdapter = {
+      name: "blaze-cardano",
+      getProtocolParameters: () => baseAdapter.getProtocolParameters(),
+      buildAndEvaluate: (p) => baseAdapter.buildAndEvaluate(p),
+      signTx: (e) => baseAdapter.signTx(e),
+      submitTx: (s) => baseAdapter.submitTx(s),
+      getUtxosAt: async (addr) => {
+        if (addr.paymentCredential.type === "Script" && addr.paymentCredential.hash === cfgV1.modules.configGuard) {
+          return onChainConfigUtxos;
+        }
+        return baseAdapter.getUtxosAt(addr);
+      },
+    };
+    const reloadEvents: KeeperTelemetryEvent[] = [];
+    const runner = new KeeperRunner({
+      client: reloadClient,
+      adapter: spyAdapter,
+      wallet,
+      vaults: [{ vaultId: H_VID_2, config: cfgV1 }],
+      enableSettler: true,
+      enableClaims: false,
+      enableRecovery: false,
+      enableNavPublisher: false,
+      nowMs: () => NOW_MS,
+      onEvent: (ev) => reloadEvents.push(ev),
+    });
+
+    // 2a. Tampered immutable underlying field -> rejected even before on-chain check
+    const t2a = await runner.runOnce();
+    assert.equal(t2a.settled[0]?.kind, "skipped");
+    assert.equal(t2a.settled[0]?.reason, "config_version_mismatch");
+    assert.equal(reloadEvents.filter((e) => e.type === "config_reloaded").length, 0);
+
+    // 2b. Valid mutable update but missing live on-chain CONFIG beacon UTxO -> rejected when verifyConfigReloadOnChain=true!
+    servedConfig = cfgV2Valid;
+    onChainConfigUtxos = [];
+    const t2b = await runner.runOnce();
+    assert.equal(t2b.settled[0]?.kind, "skipped");
+    assert.equal(t2b.settled[0]?.reason, "config_version_mismatch");
+    assert.equal(reloadEvents.filter((e) => e.type === "config_reloaded").length, 0);
+
+    // 2c. Live on-chain CONFIG beacon UTxO matches decoded ConfigDatum CBOR -> reload succeeds!
+    onChainConfigUtxos = [
+      {
+        ref: { transactionId: "c2".repeat(32), outputIndex: 0 },
+        address: cfgGuardAddr,
+        value: mkValue(3_000_000n, { [assetKey(H_VID_2, TOKEN_CONFIG_HEX)]: 1n }),
+        datum: encodeConfigDatum(cfgV2Valid),
+        referenceScriptHash: null,
+      },
+    ];
+    const t2c = await runner.runOnce();
+    assert.equal(t2c.settled[0]?.kind, "skipped");
+    assert.equal(t2c.settled[0]?.reason, "config_version_mismatch");
+    assert.equal(reloadEvents.filter((e) => e.type === "config_reloaded").length, 1);
+    assert.equal(runner.getVaultConfig(H_VID_2)?.config.configVersion, 2n);
+
+    // 3. [B-MED-6] hasAnyCircuitOpen reports true when any single worker trips while isCircuitOpen stays false
+    const partialFailClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async (input) => {
+        const u = String(input);
+        if (u.includes("/requests")) {
+          // Recovery sees non-expired openDepReq -> skips cleanly; settler proceeds to /read -> hits 500
+          return new Response(
+            JSON.stringify({ items: [openDepReq], nextCursor: null, tip: { slot: 109_230_400, blockHash: "aa".repeat(32) } }),
+            { status: 200 },
+          );
+        }
+        // Settler calls /read -> return 500 so ONLY settler trips its circuit breaker
+        return new Response(JSON.stringify({ error: "boom" }), { status: 500 });
+      },
+    });
+    const multiWorkerRunner = new KeeperRunner({
+      client: partialFailClient,
+      adapter: baseAdapter,
+      wallet,
+      vaults: [{ vaultId: H_VID_2, config: cfgV1 }],
+      enableSettler: true,
+      enableRecovery: true,
+      enableClaims: false,
+      enableNavPublisher: false,
+      maxConsecutiveFailures: 1,
+      cooldownMs: 60_000,
+      nowMs: () => NOW_MS,
+    });
+    assert.equal(multiWorkerRunner.hasAnyCircuitOpen(NOW_MS, H_VID_2), false);
+    await multiWorkerRunner.runOnce();
+    assert.equal(multiWorkerRunner.isCircuitOpen(NOW_MS, H_VID_2, "settler"), true);
+    assert.equal(multiWorkerRunner.isCircuitOpen(NOW_MS, H_VID_2, "recovery"), false);
+    assert.equal(multiWorkerRunner.hasAnyCircuitOpen(NOW_MS, H_VID_2), true);
+    assert.equal(multiWorkerRunner.hasAnyCircuitOpen(NOW_MS), true);
+    assert.equal(multiWorkerRunner.isCircuitOpen(NOW_MS, H_VID_2), false);
   });
 });

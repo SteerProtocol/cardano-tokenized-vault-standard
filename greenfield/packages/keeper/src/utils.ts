@@ -803,11 +803,13 @@ export class PendingSpendTracker {
 }
 
 const TRANSIENT_HTTP_STATUSES = new Set<number>([429, 502, 503, 504]);
-const TRANSIENT_HTTP_RE = /\b(?:429|502|503|504)\b/;
+const TRANSIENT_HTTP_RE =
+  /(?:http(?:\s+status)?|status(?:\s+code)?|response)\s*[:=]?\s*(?:429|502|503|504)\b|\b(?:429\s+too\s+many|502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+timeout)\b/i;
 const TRANSIENT_MSG_RE =
-  /rate\s*limit|too\s+many\s+requests|econnrefused|econnreset|etimedout|enotfound|ehostunreach|enetunreach|epipe|socket\s+hang\s+up|fetch\s+failed|websocket|aborterror|timeouterror|timed\s+out|not\s+enough\s+ada|insufficient\s+(?:funds|ada|lovelace|collateral|balance)|insufficient\b[^.\n]{0,40}\b(?:ada|lovelace|funds|collateral)/i;
+  /rate\s*limit|too\s+many\s+requests|econnrefused|econnreset|etimedout|enotfound|ehostunreach|enetunreach|epipe|socket\s+hang\s+up|fetch\s+failed|websocket|aborterror|timeouterror|timed\s+out|not\s+enough\s+ada|does\s+not\s+have\s+enough\s+funds|no\s+inputs\s+are\s+sufficient\s+to\s+be\s+used\s+as\s+collateral|no\s+(?:available\s+)?spare\s+inputs|insufficient\s+(?:funds|ada|lovelace|collateral|balance)|insufficient\b[^.\n]{0,40}\b(?:ada|lovelace|funds|collateral)/i;
 const BAD_INPUTS_UTXO_RE =
   /badinputsutxo|bad\s+inputs\s+utxo|unknown\s+utxo|missing\s+input|utxo\s+already\s+spent|input\s+already\s+spent/i;
+const OGMIOS_UNKNOWN_OUTREF_CODE = 3117;
 
 function inspectErrorChain(err: unknown, predicate: (node: unknown, text: string) => boolean): boolean {
   let cur: unknown = err;
@@ -867,7 +869,94 @@ export function isTransientProviderError(err: unknown): boolean {
  * e.g. when a user transaction or prior block already spent the vault `STATE` UTxO.
  */
 export function isBadInputsUtxoError(err: unknown): boolean {
-  return inspectErrorChain(err, (_node, text) => BAD_INPUTS_UTXO_RE.test(text));
+  return inspectErrorChain(err, (node, text) => {
+    if (typeof node === "object" && node !== null) {
+      const code = (node as { code?: unknown }).code;
+      if (typeof code === "number" && code === OGMIOS_UNKNOWN_OUTREF_CODE) return true;
+    }
+    return BAD_INPUTS_UTXO_RE.test(text);
+  });
+}
+
+function nullableHexEq(a: string | null, b: string | null): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return hexEq(a, b);
+}
+
+function cip113RefEqual(
+  a: ConfigDatum["terms"]["underlyingCip113"],
+  b: ConfigDatum["terms"]["underlyingCip113"],
+): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return (
+    hexEq(a.programmableLogicBase, b.programmableLogicBase) &&
+    hexEq(a.programmableLogicGlobal, b.programmableLogicGlobal) &&
+    hexEq(a.protocolParamsPolicy, b.protocolParamsPolicy) &&
+    hexEq(a.registryPolicy, b.registryPolicy)
+  );
+}
+
+function shareProfileEqual(
+  a: ConfigDatum["terms"]["shareProfile"],
+  b: ConfigDatum["terms"]["shareProfile"],
+): boolean {
+  if (a.kind !== b.kind || !hexEq(a.label, b.label)) return false;
+  if (a.kind === "Cip68Default" && b.kind === "Cip68Default") return true;
+  if (a.kind === "Cip113Programmable" && b.kind === "Cip113Programmable") {
+    return (
+      hexEq(a.sharePolicy, b.sharePolicy) &&
+      cip113RefEqual(a.protocol, b.protocol) &&
+      hexEq(a.issuanceLogic, b.issuanceLogic) &&
+      hexEq(a.transferValidator, b.transferValidator) &&
+      nullableHexEq(a.thirdPartyValidator, b.thirdPartyValidator)
+    );
+  }
+  return false;
+}
+
+/**
+ * Verifies that all on-chain immutable `ConfigDatum` fields (mirroring `config_guard.ak`)
+ * are preserved across a live `ExecuteUpdate` config reload.
+ */
+export function configImmutableFieldsEqual(prev: ConfigDatum, next: ConfigDatum): boolean {
+  if (!hexEq(prev.vaultId, next.vaultId)) return false;
+  if (!nullableHexEq(prev.factoryPolicy, next.factoryPolicy)) return false;
+  if (
+    !hexEq(prev.seed.transactionId, next.seed.transactionId) ||
+    prev.seed.outputIndex !== next.seed.outputIndex
+  ) {
+    return false;
+  }
+  if (!hexEq(prev.terms.networkDomain, next.terms.networkDomain)) return false;
+  if (prev.terms.underlying.kind !== next.terms.underlying.kind) return false;
+  if (
+    prev.terms.underlying.kind === "NativeAsset" &&
+    next.terms.underlying.kind === "NativeAsset" &&
+    (!hexEq(prev.terms.underlying.policy, next.terms.underlying.policy) ||
+      !hexEq(prev.terms.underlying.name, next.terms.underlying.name))
+  ) {
+    return false;
+  }
+  if (!cip113RefEqual(prev.terms.underlyingCip113, next.terms.underlyingCip113)) return false;
+  if (!shareProfileEqual(prev.terms.shareProfile, next.terms.shareProfile)) return false;
+  if (
+    prev.terms.virtualShares !== next.terms.virtualShares ||
+    prev.terms.virtualAssets !== next.terms.virtualAssets
+  ) {
+    return false;
+  }
+  if (
+    !hexEq(prev.modules.configGuard, next.modules.configGuard) ||
+    !hexEq(prev.modules.stateGuard, next.modules.stateGuard) ||
+    !hexEq(prev.modules.metadataGuard, next.modules.metadataGuard) ||
+    !hexEq(prev.modules.requestGuard, next.modules.requestGuard) ||
+    !nullableHexEq(prev.modules.claimScript, next.modules.claimScript)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function safeNowMs(fn?: () => bigint): bigint {

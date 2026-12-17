@@ -657,8 +657,10 @@ export class CvsClient {
     this.defaultHeaders = new Headers(opts.headers);
     this.defaultSignal = opts.signal;
     if (opts.timeoutMs !== undefined) {
-      if (!Number.isSafeInteger(opts.timeoutMs) || opts.timeoutMs < 0) {
-        throw new Error(`CvsClient timeoutMs must be a non-negative safe integer, got ${String(opts.timeoutMs)}`);
+      if (!Number.isSafeInteger(opts.timeoutMs) || opts.timeoutMs < 0 || opts.timeoutMs > 2_147_483_647) {
+        throw new Error(
+          `CvsClient timeoutMs must be an integer between 0 and 2147483647, got ${String(opts.timeoutMs)}`,
+        );
       }
       this.timeoutMs = opts.timeoutMs;
     } else {
@@ -668,23 +670,43 @@ export class CvsClient {
       opts.maxBasisRetries !== undefined ? validateMaxRetries(opts.maxBasisRetries) : 3;
   }
 
-  private resolveSignal(callSignal?: AbortSignal): AbortSignal | undefined {
+  private resolveSignal(callSignal?: AbortSignal): {
+    readonly signal?: AbortSignal;
+    readonly cleanup?: () => void;
+  } {
     const signals: AbortSignal[] = [];
     if (this.defaultSignal !== undefined) signals.push(this.defaultSignal);
     if (callSignal !== undefined) signals.push(callSignal);
-    if (this.timeoutMs > 0) {
-      const timeoutFn = (AbortSignal as { timeout?: (ms: number) => AbortSignal }).timeout;
-      if (typeof timeoutFn === "function") {
-        signals.push(timeoutFn(this.timeoutMs));
+    if (this.timeoutMs > 0 && typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      signals.push(AbortSignal.timeout(this.timeoutMs));
+    }
+    if (signals.length === 0) return {};
+    if (signals.length === 1) return { signal: signals[0] };
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+      return { signal: AbortSignal.any(signals) };
+    }
+    // Fallback composition for runtimes lacking AbortSignal.any: preserve every live signal
+    const controller = new AbortController();
+    const listeners: { readonly sig: AbortSignal; readonly fn: () => void }[] = [];
+    const cleanup = (): void => {
+      for (const entry of listeners) {
+        entry.sig.removeEventListener("abort", entry.fn);
       }
+      listeners.length = 0;
+    };
+    for (const sig of signals) {
+      if (sig.aborted) {
+        controller.abort(sig.reason);
+        return { signal: controller.signal };
+      }
+      const fn = (): void => {
+        cleanup();
+        controller.abort(sig.reason);
+      };
+      sig.addEventListener("abort", fn, { once: true });
+      listeners.push({ sig, fn });
     }
-    if (signals.length === 0) return undefined;
-    if (signals.length === 1) return signals[0];
-    const anyFn = (AbortSignal as { any?: (sigs: AbortSignal[]) => AbortSignal }).any;
-    if (typeof anyFn === "function") {
-      return anyFn(signals);
-    }
-    return signals.find((s) => s.aborted) ?? signals[signals.length - 1];
+    return { signal: controller.signal, cleanup };
   }
 
   private async requestJson<T>(
@@ -711,7 +733,7 @@ export class CvsClient {
       }
     }
 
-    const signal = this.resolveSignal(init.signal);
+    const { signal, cleanup } = this.resolveSignal(init.signal);
     const fn = this.fetchFn;
     const payload =
       init.rawBody !== undefined
@@ -719,14 +741,19 @@ export class CvsClient {
         : init.body !== undefined
           ? JSON.stringify(init.body)
           : undefined;
-    const res = await fn(`${this.baseUrl}${path}`, {
-      method: init.method ?? "GET",
-      headers,
-      body: payload,
-      ...(signal !== undefined ? { signal } : {}),
-    });
-
-    const text = await res.text();
+    let res: Response;
+    let text: string;
+    try {
+      res = await fn(`${this.baseUrl}${path}`, {
+        method: init.method ?? "GET",
+        headers,
+        body: payload,
+        ...(signal !== undefined ? { signal } : {}),
+      });
+      text = await res.text();
+    } finally {
+      cleanup?.();
+    }
     let parsed: unknown = undefined;
     let parseError: unknown = undefined;
     if (text.length > 0) {

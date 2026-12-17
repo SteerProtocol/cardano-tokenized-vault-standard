@@ -1473,10 +1473,14 @@ export class CvsDeployer {
         const regEstimatedFee =
           BigInt(pparams.minFeeA) * 540n + BigInt(pparams.minFeeB) + 100_000n;
         const freshUtxos = await this.adapter.getUtxosAt(this.payerAddress);
+        const regExclude = new Set<string>(opts.excludeOutRefs ?? []);
+        for (const u of fundingInputs) {
+          regExclude.add(outRefKey(u.ref));
+        }
         const regFundingInputs = selectCleanAdaInputs(
           freshUtxos,
           this.keyDepositLovelace + regEstimatedFee + DEFAULT_CHANGE_BUFFER_LOVELACE,
-          opts.excludeOutRefs,
+          regExclude,
         );
         const regPlan = buildRegisterWithdrawScriptsTx({
           scriptHashes: [scriptHash],
@@ -1644,7 +1648,9 @@ export class CvsDeployer {
             ? opts.txUpper > 60_000n
               ? opts.txUpper - 60_000n
               : 0n
-            : BigInt(Date.now())
+            : BigInt(Date.now()) > 30_000n
+              ? BigInt(Date.now()) - 30_000n
+              : 0n
           : undefined;
 
     const buildPresetAndMetadata = (
@@ -2427,6 +2433,7 @@ export class CvsDeployer {
         label: `vault_mint(${vaultId.slice(0, 12)})`,
         compiledCodeHex: vaultScript.compiledCodeHex,
         expectedScriptHash: vaultId,
+        excludeOutRefs: new Set([outRefKey(seedUtxo.ref)]),
       });
       vaultMintRef = pubMint.refScript;
       record = {

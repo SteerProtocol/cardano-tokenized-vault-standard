@@ -25,6 +25,7 @@ export {
   PendingSpendTracker,
   bech32Decode,
   computeSnappedValidityWindow,
+  configImmutableFieldsEqual,
   enrichManagedCompanionCustody,
   enrichManagedStateUtxo,
   extractMatchingPortfolioNav,

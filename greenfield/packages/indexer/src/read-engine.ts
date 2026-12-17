@@ -490,7 +490,8 @@ function resolveStatePositionSlotOrder(stateRow: VaultStateRow): string[] | null
         const ids = parsed.positionSlots
           .map((ps) => (typeof ps?.slotId === "string" ? ps.slotId.toLowerCase() : null))
           .filter((s): s is string => s !== null && s.length > 0);
-        if (ids.length > 0) return ids;
+        // Require complete 1-to-1 positional alignment so malformed entries never shift indices
+        if (ids.length === parsed.positionSlots.length) return ids;
       }
     } catch {
       // fall back to state_cbor
@@ -1366,12 +1367,25 @@ export class CvsReadEngine {
     try {
       const chainTip = await this.ingestor.getChainTip();
       const indexed = await this.getIndexedTipCursor();
+      let effectiveTipAgeMs = tipAgeMs;
+      if (
+        effectiveTipAgeMs === undefined &&
+        indexed.slot > 0 &&
+        BigInt(indexed.slot) >= this.ingestor.slotConfig.zeroSlot
+      ) {
+        const indexedPosixMs = Number(
+          slotToPosixMs(BigInt(indexed.slot), this.ingestor.slotConfig),
+        );
+        if (Number.isFinite(indexedPosixMs)) {
+          effectiveTipAgeMs = Math.max(0, this.nowMs() - indexedPosixMs);
+        }
+      }
       const lagSlots = Math.max(0, chainTip.slot - indexed.slot);
       const upstreamOk = upstreamConnected === undefined || upstreamConnected === true;
       const tipAgeOk =
         maxReadyTipAgeMs === undefined ||
-        tipAgeMs === undefined ||
-        tipAgeMs <= maxReadyTipAgeMs;
+        effectiveTipAgeMs === undefined ||
+        effectiveTipAgeMs <= maxReadyTipAgeMs;
       const ready = lagSlots <= this.ingestor.maxReadyLagSlots && upstreamOk && tipAgeOk;
 
       return {
@@ -1382,7 +1396,7 @@ export class CvsReadEngine {
           lagSlots,
           maxReadyLagSlots: this.ingestor.maxReadyLagSlots,
           ...(upstreamConnected !== undefined ? { upstreamConnected } : {}),
-          ...(tipAgeMs !== undefined ? { tipAgeMs } : {}),
+          ...(effectiveTipAgeMs !== undefined ? { tipAgeMs: effectiveTipAgeMs } : {}),
         },
       };
     } catch {

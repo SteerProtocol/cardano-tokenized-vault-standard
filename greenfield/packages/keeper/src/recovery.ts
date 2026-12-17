@@ -398,6 +398,7 @@ export class ExpiryRecoveryWorker {
         itemCount: chunk.length,
       });
     } catch (err) {
+      if (signal?.aborted) return;
       if (chunk.length === 1 && !isTransientProviderError(err)) {
         this.recordOutRefFailure(escrowRefs[0]!, now);
       }

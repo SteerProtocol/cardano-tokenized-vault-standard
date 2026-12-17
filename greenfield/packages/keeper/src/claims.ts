@@ -67,6 +67,7 @@ export interface ClaimDeliveryRunOptions {
 
 export interface ClaimDeliveryActionResult extends KeeperActionResult {
   readonly vaultId?: Hash28;
+  readonly vaultIds?: readonly Hash28[];
 }
 
 interface PreparedClaimEntry {
@@ -307,6 +308,7 @@ export class ClaimDeliveryWorker {
       results.push({
         kind: "error",
         ...(singleVaultId !== undefined ? { vaultId: singleVaultId } : {}),
+        vaultIds: batchVaultIds,
         itemCount: 0,
         error: msg,
       });
@@ -365,6 +367,7 @@ export class ClaimDeliveryWorker {
       results.push({
         kind: "submitted",
         ...(singleVaultId !== undefined ? { vaultId: singleVaultId } : {}),
+        vaultIds: batchVaultIds,
         txHash,
         itemCount: batch.length,
       });
@@ -381,6 +384,7 @@ export class ClaimDeliveryWorker {
       results.push({
         kind: "error",
         ...(singleVaultId !== undefined ? { vaultId: singleVaultId } : {}),
+        vaultIds: batchVaultIds,
         itemCount: 0,
         error: msg,
       });

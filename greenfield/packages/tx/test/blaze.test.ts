@@ -3363,6 +3363,12 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
     assert.deepEqual(resolvedRefs.managedLogic, { transactionId: "a3".repeat(32), outputIndex: 0 });
     assert.deepEqual(resolvedRefs.vaultMint, { transactionId: "a4".repeat(32), outputIndex: 2 });
     assert.equal(resolvedRefs.batchLogic, undefined);
+
+    // Stage 1 R1 [B-LOW-10]: buildStateUtxoFromRead rejects mismatched StateDatum.vaultId vs ConfigDatum.vaultId
+    assert.throws(
+      () => buildStateUtxoFromRead({ ...config, vaultId: "ef".repeat(28) }, readResp),
+      /does not match ConfigDatum vaultId/,
+    );
   });
 
   it("deriveWalletVerificationContextForPlan derives exact verification rules strictly from TxPlan and passes verifyWalletEffects", async () => {

@@ -6,10 +6,17 @@
 // `config_version_mismatch`, and structured `KeeperTelemetryEvent` telemetry hook.
 // STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
-import { decodePlutusData, hexToBytes, type Hash28 } from "@cvs/core";
+import {
+  TOKEN_CONFIG_HEX,
+  decodePlutusData,
+  encodePlutusDataHex,
+  hexToBytes,
+  type Address,
+  type Hash28,
+} from "@cvs/core";
 import type { CvsClient } from "@cvs/client";
-import { decodeConfigDatum } from "@cvs/schemas";
-import { hexEq, type TxAdapter } from "@cvs/tx";
+import { decodeConfigDatum, encodeConfigDatum } from "@cvs/schemas";
+import { assetKey, hexEq, type TxAdapter } from "@cvs/tx";
 import { ClaimDeliveryWorker } from "./claims.ts";
 import { EpochKeeperWorker } from "./epoch-keeper.ts";
 import { FeeCollectorWorker } from "./fee-collector.ts";
@@ -28,6 +35,7 @@ import type {
 } from "./types.ts";
 import {
   PendingSpendTracker,
+  configImmutableFieldsEqual,
   formatError,
   isBadInputsUtxoError,
   safeNowMs,
@@ -84,6 +92,11 @@ export interface KeeperRunnerOptions {
    * Defaults to `0` (disabled) for raw `KeeperRunner` instances; `runKeeperDaemon` sets `90_000` ms.
    */
   readonly pendingStateTtlMs?: number;
+  /**
+   * Cross-verify live `ConfigDatum` reloads against the on-chain `CONFIG` beacon UTxO at
+   * `Script(configGuard)`. Defaults to `true` for all live adapters (`adapter.name !== "in-memory-mock"`).
+   */
+  readonly verifyConfigReloadOnChain?: boolean;
   readonly maxBasisRetries?: number;
   readonly maxClaimsPerTx?: number;
   readonly maxRecoveriesPerTick?: number;
@@ -116,6 +129,8 @@ export class KeeperRunner {
   readonly feeCollector: FeeCollectorWorker;
 
   private readonly client: CvsClient;
+  private readonly adapter: TxAdapter;
+  private readonly verifyConfigReloadOnChain: boolean;
   private readonly vaults: VaultKeeperConfig[];
   private readonly pollIntervalMs: number;
   private readonly maxBackoffMs: number;
@@ -170,6 +185,9 @@ export class KeeperRunner {
     }
 
     this.client = opts.client;
+    this.adapter = opts.adapter;
+    this.verifyConfigReloadOnChain =
+      opts.verifyConfigReloadOnChain ?? opts.adapter.name !== "in-memory-mock";
     this.vaults = opts.vaults.map((v) =>
       v.nowMs === undefined && opts.nowMs !== undefined ? { ...v, nowMs: opts.nowMs } : v,
     );
@@ -403,6 +421,25 @@ export class KeeperRunner {
     return true;
   }
 
+  /** Returns `true` if ANY enabled worker circuit breaker is open (for a vault or globally). */
+  hasAnyCircuitOpen(nowMs?: bigint, vaultId?: Hash28): boolean {
+    const now = nowMs ?? this.currentNowMs();
+    if (vaultId !== undefined) {
+      const vault = this.getVaultConfig(vaultId);
+      if (vault === undefined) return false;
+      const enabled = this.getEnabledWorkersForVault(vault);
+      return enabled.some((w) => this.isStateOpen(this.getWorkerCircuit(vault.vaultId, w), now));
+    }
+    if (this.isStateOpen(this.claimsCircuit, now)) return true;
+    for (const v of this.vaults) {
+      const enabled = this.getEnabledWorkersForVault(v);
+      if (enabled.some((w) => this.isStateOpen(this.getWorkerCircuit(v.vaultId, w), now))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   resetCircuitBreaker(vaultId?: Hash28, worker?: VaultWorkerName): void {
     if (vaultId !== undefined && worker !== undefined) {
       const st = this.workerCircuits.get(workerCircuitKey(vaultId, worker));
@@ -495,10 +532,16 @@ export class KeeperRunner {
     if (this.pendingStateTtlMs <= 0 || spentStateRef === undefined || spentStateRef.length === 0) {
       return;
     }
+    const vk = vaultId.toLowerCase();
     const refLower = spentStateRef.toLowerCase();
     const nowNum = Number(this.currentNowMs());
+    const prevRef = this.pendingStateByVault.get(vk);
+    if (prevRef !== undefined && prevRef !== refLower) {
+      this.pendingStateTracker.clear(prevRef);
+    }
+    this.pendingStateTracker.prune(nowNum);
     this.pendingStateTracker.markSpent(refLower, nowNum, this.pendingStateTtlMs);
-    this.pendingStateByVault.set(vaultId.toLowerCase(), refLower);
+    this.pendingStateByVault.set(vk, refLower);
   }
 
   private async tryReloadVaultConfig(
@@ -525,6 +568,32 @@ export class KeeperRunner {
       }
       if (decoded.configVersion <= vault.config.configVersion) {
         return false;
+      }
+      if (!configImmutableFieldsEqual(vault.config, decoded)) {
+        return false;
+      }
+      if (this.verifyConfigReloadOnChain) {
+        const cfgGuardAddr: Address = {
+          paymentCredential: { type: "Script", hash: vault.config.modules.configGuard },
+          stakeCredential: null,
+        };
+        const onChainUtxos = await this.adapter.getUtxosAt(cfgGuardAddr);
+        const cfgBeaconKey = assetKey(vault.vaultId, TOKEN_CONFIG_HEX).toLowerCase();
+        const matching = onChainUtxos.filter(
+          (u) =>
+            u.datum !== null &&
+            Object.entries(u.value.assets).some(
+              ([k, q]) => k.toLowerCase() === cfgBeaconKey && q === 1n,
+            ),
+        );
+        if (matching.length !== 1 || matching[0]!.datum === null) {
+          return false;
+        }
+        const expectedCborHex = encodePlutusDataHex(encodeConfigDatum(decoded)).toLowerCase();
+        const onChainCborHex = encodePlutusDataHex(matching[0]!.datum).toLowerCase();
+        if (onChainCborHex !== expectedCborHex) {
+          return false;
+        }
       }
       const previousConfigVersion = vault.config.configVersion;
       this.vaults[vaultIndex] = { ...vault, config: decoded };
@@ -961,16 +1030,28 @@ export class KeeperRunner {
         });
         for (const res of resList) {
           claims.push(res);
-          const vk = res.vaultId?.toLowerCase();
+          const attributedKeys =
+            res.vaultIds !== undefined && res.vaultIds.length > 0
+              ? res.vaultIds.map((v) => v.toLowerCase())
+              : res.vaultId !== undefined
+                ? [res.vaultId.toLowerCase()]
+                : [];
           if (res.kind === "error") {
-            if (vk !== undefined && claimEligibleVaultKeys.has(vk)) {
-              claimFailedVaultKeys.add(vk);
-              workerFailed.add(`${vk}:claims`);
-            } else {
+            let matchedAny = false;
+            for (const vk of attributedKeys) {
+              if (claimEligibleVaultKeys.has(vk)) {
+                claimFailedVaultKeys.add(vk);
+                workerFailed.add(`${vk}:claims`);
+                matchedAny = true;
+              }
+            }
+            if (!matchedAny) {
               hasUnattributedClaimError = true;
             }
-          } else if (vk !== undefined) {
-            claimSucceededOrIdleVaultKeys.add(vk);
+          } else {
+            for (const vk of attributedKeys) {
+              claimSucceededOrIdleVaultKeys.add(vk);
+            }
           }
         }
         if (hasUnattributedClaimError && claimSucceededOrIdleVaultKeys.size === 0) {
@@ -1235,6 +1316,7 @@ export class KeeperRunner {
     if (this.running) return;
     this.running = true;
     this._startedAtMs = Date.now();
+    this._lastTickCompletedAtMs = null;
     this.loopGen += 1;
     const gen = this.loopGen;
     const controller = new AbortController();

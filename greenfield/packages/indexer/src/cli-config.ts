@@ -257,7 +257,7 @@ export const IndexerCliConfigSchema = z
     OGMIOS_IN_FLIGHT: intEnvSchema(1, 500, 100),
     OGMIOS_RECONNECT_MAX_MS: intEnvSchema(100, 600_000, 30_000),
     OGMIOS_CONNECT_TIMEOUT_MS: intEnvSchema(100, 300_000, 15_000),
-    OGMIOS_STALE_TIMEOUT_MS: optionalIntEnvSchema(1_000, 3_600_000),
+    OGMIOS_STALE_TIMEOUT_MS: optionalIntEnvSchema(0, 3_600_000),
     CVS_NETWORK: z.preprocess(
       (v) => emptyToUndefined(v) ?? "preview",
       z.enum(["preview", "preprod", "mainnet", "custom"]),
@@ -325,11 +325,13 @@ export const IndexerCliConfigSchema = z
     ogmiosReconnectMaxMs: raw.OGMIOS_RECONNECT_MAX_MS,
     ogmiosConnectTimeoutMs: raw.OGMIOS_CONNECT_TIMEOUT_MS,
     ogmiosStaleTimeoutMs:
-      raw.OGMIOS_STALE_TIMEOUT_MS !== undefined
-        ? raw.OGMIOS_STALE_TIMEOUT_MS
-        : raw.OGMIOS_URL !== undefined
-          ? 180_000
-          : undefined,
+      raw.OGMIOS_STALE_TIMEOUT_MS === 0
+        ? undefined
+        : raw.OGMIOS_STALE_TIMEOUT_MS !== undefined
+          ? raw.OGMIOS_STALE_TIMEOUT_MS
+          : raw.OGMIOS_URL !== undefined
+            ? 180_000
+            : undefined,
     network: raw.CVS_NETWORK as CvsNetworkName,
     host: raw.HOST,
     port: raw.PORT,

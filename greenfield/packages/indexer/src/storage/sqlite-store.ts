@@ -55,12 +55,6 @@ export class SqliteIndexerStore extends BaseIndexerStore {
     }
     this.sqlite.exec(SCHEMA_DDL);
     // Idempotent additive column upgrades for existing SQLite databases
-    const navCols = this.sqlite
-      .prepare("PRAGMA table_info(nav_snapshots)")
-      .all() as { name: string }[];
-    if (!navCols.some((c) => c.name === "invalidated_slot")) {
-      this.sqlite.exec("ALTER TABLE nav_snapshots ADD COLUMN invalidated_slot INTEGER");
-    }
     const stateCols = this.sqlite
       .prepare("PRAGMA table_info(vault_states)")
       .all() as { name: string }[];

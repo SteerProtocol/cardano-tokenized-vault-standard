@@ -2036,7 +2036,7 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
         {
           ref: { transactionId: "32".repeat(32), outputIndex: 0 },
           address: payerAddr,
-          value: mkValue(10_000_000n),
+          value: mkValue(30_000_000n),
           datum: null,
           referenceScriptHash: null,
         },
