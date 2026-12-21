@@ -1,8 +1,8 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "network": "preview",
   "startedAt": "2026-12-16T01:38:33.795Z",
-  "completedAt": "2026-12-16T03:14:32.693Z",
+  "completedAt": "2026-12-21T14:07:20.673Z",
   "passed": true,
   "manifestPath": "deployments/preview.manifest.json",
   "summary": {
@@ -52,6 +52,48 @@
       "sellScoopReceiptRef": "ce65791734255b0d31205380832b11cbdc4d0867d570e619eaa6518e42dbe881#1",
       "finalIdleAssets": "59701973",
       "finalOpenSlots": 0
+    },
+    "stage2FullOpsSuite": {
+      "startedAt": "2026-12-17T15:00:38.534Z",
+      "completedAt": "2026-12-21T14:07:20.673Z",
+      "passed": true,
+      "reconciliationMode": "per-tx-kupo-raw-cbor-vs-cvs-indexer-http-1-to-1",
+      "continuousSoakTelemetry": {
+        "durationHours": 95.1,
+        "indexer": {
+          "storage": "sqlite",
+          "finalSlot": 131206062,
+          "finalLagSlots": 0,
+          "rollbacksHandled": 115,
+          "ogmiosReconnectsRecovered": 43,
+          "rssBytes": 60768256,
+          "restarts": 0
+        },
+        "keeper": {
+          "addressIndex": 1,
+          "okTicks": 22747,
+          "consecutiveFailures": 0,
+          "circuitBreakersTripped": 0,
+          "restarts": 0
+        }
+      },
+      "tracksPassed": {
+        "track4A": "6/6",
+        "track4B": "7/7",
+        "track4C1": "2/2",
+        "track4C2": "4/4",
+        "track4D": "4/4",
+        "track4E1": "1/1",
+        "track4E2": "SKIPPED (no Preview CIP-113 core protocol deployment configured; covered by local real-UPLC suite)"
+      },
+      "finalOnChainVerify": {
+        "ok": true,
+        "blueprintHash": "e097f8b92d93694e597ffaf31a2f067f3adf840885804b64e9a52a3d06d9907c",
+        "globalRefScriptsLive": 14,
+        "registeredWithdrawScripts": 11,
+        "factoryLive": true,
+        "issues": []
+      }
     }
   },
   "transactions": [
@@ -339,5 +381,659 @@
         "finalOpenSlots": 0
       }
     }
-  ]
+  ],
+  "stage2Tracks": {
+    "track4A": {
+      "track": "Track 4A",
+      "vaultId": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2",
+      "startedAt": "2026-12-17T15:42:13.810Z",
+      "flows": [
+        {
+          "id": "4A.1",
+          "name": "SyncMint",
+          "txHash": "2dce92dad4c276ee00fdee4e2d26dc50400f2370b223a6cb925fa9368bd42882",
+          "slot": 130865503,
+          "txBytes": 1052,
+          "mem": "1262788",
+          "steps": "432981191",
+          "exactShares": "5000000000",
+          "grossAssets": "5000000"
+        },
+        {
+          "id": "4A.2",
+          "name": "SyncWithdraw",
+          "txHash": "2349ab509ddcbbb8f72876da17fb19ce287d5fc7680e86a5b42480410b13510b",
+          "slot": 130865557,
+          "txBytes": 1000,
+          "mem": "1258579",
+          "steps": "426474916",
+          "netAssets": "5000000",
+          "burnedShares": "5000000000"
+        },
+        {
+          "id": "4A.3",
+          "name": "DirectDelivery Async Deposit (autonomous keeper)",
+          "submitTx": {
+            "txHash": "0f25eb1ad1e4ea7118cc1c33ab810b4d72e1a4fa7efa219f4b2ef1eed8a0292b",
+            "slot": 130865577,
+            "txBytes": 454,
+            "mem": "0",
+            "steps": "0"
+          },
+          "keeperSettleTxHash": "407ead1802334e390083a140006bea9d0b6a543bf466adcb9ec739e5a1bf3bfb",
+          "offered": "10000000",
+          "mintedShares": "10000000000"
+        },
+        {
+          "id": "4A.4",
+          "name": "User CancelRequest",
+          "submitTx": {
+            "txHash": "c4badca86a952d68e1ff848c81e77217136082aeca885c19996bc5514a35c245",
+            "slot": 130865635,
+            "txBytes": 454,
+            "mem": "0",
+            "steps": "0"
+          },
+          "cancelTx": {
+            "txHash": "f78eca2508b3ab19501e16bf450839b85e129974157aefff7e650245c8fca533",
+            "slot": 130866140,
+            "txBytes": 514,
+            "mem": "234712",
+            "steps": "83784399",
+            "feeLovelace": "306090"
+          },
+          "refundedLovelace": "14000000"
+        },
+        {
+          "id": "4A.5",
+          "name": "Permissionless ExpireRequest (autonomous ExpiryRecoveryWorker)",
+          "submitTx": {
+            "txHash": "60b34cc923cf235fc4d862e83ec05d2cd0884d54f7e0d911493eeea2b033ceac",
+            "slot": 130866172,
+            "txBytes": 454,
+            "mem": "0",
+            "steps": "0",
+            "feeLovelace": "180021"
+          },
+          "requestRef": "60b34cc923cf235fc4d862e83ec05d2cd0884d54f7e0d911493eeea2b033ceac#0",
+          "keeperExpireTxHash": "aa3cce88163f8e9459ceb679754306faa2800cbc167a062b32f424cb4f5f448a"
+        },
+        {
+          "id": "4A.6",
+          "name": "User Self-Claim (claim_script)",
+          "submitTx": {
+            "txHash": "fc9aa1283e599548b03f3f4ce6bd8110ae41c042e0b6cbc1e730a11f994189bf",
+            "slot": 130866257,
+            "txBytes": 454,
+            "mem": "0",
+            "steps": "0",
+            "feeLovelace": "180021"
+          },
+          "claimRef": "4c1fbfe1d36615630b293ab4cbfc2eaec003754ee2ff403ab3e702d0b09b8feb#1",
+          "selfClaimTx": {
+            "txHash": "d6fbd735986ead0d64fb331bb7cf960d0546c56fb522717f8f243cd5b1c2d989",
+            "slot": 130866279,
+            "txBytes": 664,
+            "mem": "467954",
+            "steps": "160691206",
+            "feeLovelace": "287803"
+          },
+          "claimedShares": "10000000000"
+        }
+      ],
+      "completedAt": "2026-12-17T15:44:39.879Z",
+      "passed": true
+    },
+    "track4B": {
+      "track": "Track 4B",
+      "startedAt": "2026-12-21T03:46:06.000Z",
+      "vaultId": "272ed3da4e4645e59ed97bd9bae44bc7c15d3fe891aaa30f4c04ad04",
+      "vaultMintRef": "0af00d805fd8b1eb2213b5c2cd8e3bc7200a289b945351d01eae1ed160f31628#0",
+      "flows": [
+        {
+          "id": "4B.1",
+          "name": "Deploy Fee-Bearing Vault + Publish vault_mint",
+          "vaultId": "272ed3da4e4645e59ed97bd9bae44bc7c15d3fe891aaa30f4c04ad04",
+          "genesisTxHash": "639df9f7c4015c7f1ecc98d7cadd17cd7bd15810603a57ebd6e113fbc619869d",
+          "vaultMintRef": "0af00d805fd8b1eb2213b5c2cd8e3bc7200a289b945351d01eae1ed160f31628#0",
+          "initialStorageLovelace": "4081570"
+        },
+        {
+          "id": "4B.2",
+          "name": "SyncDeposit + TopUpReserve + UpdateMetadata",
+          "depositTx": {
+            "txHash": "357248a0d6c55109c1793361d9dca0453c5e3c0a1e2aae63675096009e84d0e4",
+            "slot": 131168897,
+            "txBytes": 1080,
+            "mem": "1333088",
+            "steps": "457768736"
+          },
+          "entryFeeAccrued": "149254",
+          "topupTx": {
+            "txHash": "76aed0f63a59dd2a372faf4eb31116e638af4e4899f5b2ac1c1af85ff79c62b2",
+            "slot": 131168911,
+            "txBytes": 859,
+            "mem": "1053999",
+            "steps": "360027799"
+          },
+          "metadataTx": {
+            "txHash": "e128828a3969f13f3bcd545945af1a770b274bd6c869635e66b5247197f67999",
+            "slot": 131168950,
+            "txBytes": 882,
+            "mem": "1648100",
+            "steps": "711563088"
+          }
+        },
+        {
+          "id": "4B.3",
+          "name": "SetPause(All) -> Eval Reject -> ClearPause -> SyncDeposit",
+          "pauseTx": {
+            "txHash": "3f074630009ffd71d0acfa39a879cd64077c1b36e73568c7171926e614435c60",
+            "slot": 131168963,
+            "txBytes": 918,
+            "mem": "1100799",
+            "steps": "377444262"
+          },
+          "pausedEvalRejected": true,
+          "clearPauseTx": {
+            "txHash": "a09b9d0bd725ba3d8c5876168dc4bb1407c97a74f4682356b9c424c555c059d0",
+            "slot": 131168972,
+            "txBytes": 893,
+            "mem": "1089827",
+            "steps": "374149442"
+          },
+          "postClearDepositTx": {
+            "txHash": "945f3e3681f84a45696fcd925f1dc6d2fec5958ebc5d4c64cf72e53df8e0393c",
+            "slot": 131168991,
+            "txBytes": 1088,
+            "mem": "1357202",
+            "steps": "466484680"
+          }
+        },
+        {
+          "id": "4B.4",
+          "name": "Timelocked UpdateConfig (exitBps 25->15, configVersion 1->2)",
+          "proposeTx": {
+            "txHash": "6594638c39058b6e6516cea1c7f949ae523858806f8838660d1c50b088ab0c29",
+            "slot": 131169445,
+            "txBytes": 2498,
+            "mem": "915995",
+            "steps": "348130275",
+            "feeLovelace": "553096"
+          },
+          "executeTx": {
+            "txHash": "234832da3d35e75ff02cb09ee7fcba37f3b3f1d60827433e27c54b35fc271478",
+            "slot": 131169624,
+            "txBytes": 1782,
+            "mem": "1743982",
+            "steps": "616897179",
+            "feeLovelace": "828940"
+          }
+        },
+        {
+          "id": "4B.5",
+          "name": "FeeCollectorWorker (ClaimUnderlying)",
+          "txHash": "97257623dbca7014f7cb6f1b4783e4a1fefda0b39b8ef93df1663f94ab161b29",
+          "slot": 131169656,
+          "owedFeesBefore": "174135",
+          "owedFeesAfter": "0"
+        },
+        {
+          "id": "4B.6",
+          "name": "SetHealth(Impaired) -> Eval Reject Deposit -> SyncRedeem -> SetHealth(Healthy)",
+          "impairedTx": {
+            "txHash": "a80b48e24edf3abbe507654f39bc6e46d0ce21047efc20165b9a5746ca294e3c",
+            "slot": 131169662,
+            "txBytes": 896,
+            "mem": "1100714",
+            "steps": "379341185",
+            "feeLovelace": "542841"
+          },
+          "impairedDepRejected": true,
+          "impairedDepError": "Some scripts of the transactions terminated with error(s).",
+          "impairedRedeemTx": {
+            "txHash": "58fb1487621f3371e72b393e50a74278457283321a1ef97b612f220ca6bc0a6b",
+            "slot": 131169729,
+            "txBytes": 1122,
+            "mem": "1396615",
+            "steps": "482745972",
+            "feeLovelace": "566154"
+          },
+          "restoreHealthyTx": {
+            "txHash": "ffabf6a47abf1201f507ad3712a8eed2f998cb3be5c88788adf03a141d440691",
+            "slot": 131169753,
+            "txBytes": 898,
+            "mem": "1188389",
+            "steps": "413029734",
+            "feeLovelace": "550417"
+          }
+        },
+        {
+          "id": "4B.7",
+          "name": "BeginClose -> 0%-Fee Full Drain -> FinalizeClose",
+          "beginCloseTx": {
+            "txHash": "adc16b9d9dba3f332d98a885513a1ee5e5334dc51055493b8b47fac70c0bf87b",
+            "slot": 131169825,
+            "txBytes": 924,
+            "mem": "1132711",
+            "steps": "391464064",
+            "feeLovelace": "546793"
+          },
+          "drainTx": {
+            "txHash": "df12ae30f77045ede1a5a0c2b3716af346fe315891da9ca1abba453e95230873",
+            "slot": 131169868,
+            "txBytes": 1027,
+            "mem": "1343474",
+            "steps": "462965860",
+            "feeLovelace": "557482"
+          },
+          "drainedShares": "29825870833",
+          "exitFeeWaived": true,
+          "finalizeCloseTx": {
+            "txHash": "a3fad16009f7a04887914f4ba0172d73b384c2b6935bb0aa8b41b0db9e4da2af",
+            "slot": 131169943,
+            "txBytes": 1146,
+            "mem": "1792376",
+            "steps": "596318839",
+            "feeLovelace": "931126"
+          },
+          "finalIndexerStatus": "closed"
+        }
+      ],
+      "completedAt": "2026-12-21T04:05:44.539Z",
+      "passed": true
+    },
+    "track4C1": {
+      "track": "Track 4C-1",
+      "vaultId": "8d82fd458836c0859154890f7bdbad24a84fcc031ab7566d944bc896",
+      "startedAt": "2026-12-21T04:19:18.688Z",
+      "flows": [
+        {
+          "id": "4C.1",
+          "name": "Live Manager Cancel (real Preview order.spend 8a7ecdaf...)",
+          "buyOrderTx": {
+            "txHash": "e956883397f19389c8123b61144c9862153a65f5295295841c5e8691740918e5",
+            "slot": 131170621,
+            "txBytes": 1834,
+            "mem": "2248419",
+            "steps": "802886248"
+          },
+          "cancelTx": {
+            "txHash": "8d608124c1ae4a801ba7e475b7ee3cc3a44c2491d4c1915dc2ac11da6ea6d8aa",
+            "slot": 131170649,
+            "txBytes": 4309,
+            "mem": "2116294",
+            "steps": "763917311"
+          },
+          "restoredIdleAssets": "59701973"
+        },
+        {
+          "id": "4C.2",
+          "name": "Live Permissionless Post-Deadline Recovery (Stranger idx=2 under PAUSE_STRATEGY)",
+          "slotId": "94bc81866e1ca2245a7ec5f7ffc3caabb37f75add5dd5981292733089f014d0a",
+          "strangerVkh": "85addd3989d280c28a2e7195858b524e06e2df2128c805d3392326be",
+          "fundStrangerTx": {
+            "txHash": "e579e2460fec65e0ede7c4972d49afee1da6a0cce7277d377a6018b187fae0a5",
+            "slot": 131170767
+          },
+          "buyOrderTx": {
+            "txHash": "2d3d901d459cfb591fa6e7cbbcb973d90b28dd40d4e0b56d9dd1c327f2f325b3",
+            "slot": 131170772,
+            "txBytes": 1782,
+            "mem": "2234419",
+            "steps": "798887708",
+            "feeLovelace": "847427"
+          },
+          "pauseTx": {
+            "txHash": "48e3338e61ac22850461503e84f1e8fe78923064793e3002c1a54a3156069e11",
+            "slot": 131170804,
+            "txBytes": 956,
+            "mem": "1095896",
+            "steps": "376056738",
+            "feeLovelace": "544966"
+          },
+          "permissionlessCancelTx": {
+            "txHash": "8a1f9afad0068007783d8b043c7e4852fd032ad1a668fd31ffc35b956baab4d8",
+            "slot": 131170922,
+            "txBytes": 4324,
+            "mem": "2109711",
+            "steps": "764237145",
+            "feeLovelace": "949581"
+          },
+          "clearPauseTx": {
+            "txHash": "e1e35707d2675be134e1faa68f9e04228431b5b85446ff9a8044b430a5c15cc8",
+            "slot": 131170937,
+            "txBytes": 842,
+            "mem": "1092712",
+            "steps": "376989386",
+            "feeLovelace": "539834"
+          },
+          "restoredIdleAssets": "59701973"
+        }
+      ],
+      "completedAt": "2026-12-21T04:22:19.259Z",
+      "passed": true
+    },
+    "track4C2": {
+      "track": "Track 4C-2",
+      "startedAt": "2026-12-21T04:29:25.000Z",
+      "pullOracleHash": "ca0e427bb3c619222428a2d97bed3cdd9798b0a314559dd19fa3c52f",
+      "pullOracleRef": "30e09d917221cf1a4807d210f67dbc089ad12c30ed8f0cb627abe7aba684591c#0",
+      "vaultId": "e93a870214798e07529a18d8b73068920baa8a97c94312590a1affff",
+      "vaultMintRef": "8ca8a8b1e34470c58df83ffe3e294e5830da7464e6830d59943ef4260e7cff42#0",
+      "flows": [
+        {
+          "id": "4C.3",
+          "name": "Parameterize, Publish & Register pull_oracle_valuation (2-of-3 Ed25519)",
+          "scriptHash": "ca0e427bb3c619222428a2d97bed3cdd9798b0a314559dd19fa3c52f",
+          "sizeBytes": 2860,
+          "refScriptTxHash": "30e09d917221cf1a4807d210f67dbc089ad12c30ed8f0cb627abe7aba684591c",
+          "refScriptOutputIndex": 0,
+          "registerTxHash": "9a9f9c3341bc6a501f79bd2166723a66f644848d56d28cae5c70982fe517520f",
+          "committeePubKeys": [
+            "883aa4d30c6a6fb3b85da8f51a0d5d93ea43e48a588431d851cae7992836bcbf",
+            "894cb3126adaf69bb52e350a9e13752b6202d6d2052711a3f2ceb70645e06d36",
+            "09e95a1a3df6de2300a7195f3eb62b1270459ede2ad4ca3927fcc6abaea6de42"
+          ],
+          "threshold": 2
+        },
+        {
+          "id": "4C.4",
+          "name": "Deploy Mode 2 ManagedVault + 401 Unauth Check + PullOracleNavPublisher -> O2 HMAC-SHA256",
+          "vaultId": "e93a870214798e07529a18d8b73068920baa8a97c94312590a1affff",
+          "genesisTxHash": "a510f9601ca3ea77fee16c86c4291341e252cb5d1c5245a12c95e4f824e24353",
+          "genesisSlot": 131171554,
+          "vaultMintRef": "8ca8a8b1e34470c58df83ffe3e294e5830da7464e6830d59943ef4260e7cff42#0",
+          "depUtxoRef": "7ebe2d9e18f4e66b091c300acadfb2481638647aad3f3d9cd15c79ba65db654b#0",
+          "unauthStatusCode": 401,
+          "snapshotId": 4,
+          "provenance": "pull_oracle"
+        },
+        {
+          "id": "4C.5",
+          "name": "Mode 2 SyncDeposit + CheckpointNAV + External-UTxO Invalidation",
+          "syncDepositTx": {
+            "txHash": "b031df8925189d605b17cb13ffcec374848116c46db6c7cd42874a433031bcb5",
+            "slot": 131171627,
+            "txBytes": 1375,
+            "mem": "1867301",
+            "steps": "740867820"
+          },
+          "checkpointNavTx": {
+            "txHash": "536af5a3d0072857db18071c0294de2f5a25a0113d496c76afd0518269e3c6ba",
+            "slot": 131171638,
+            "txBytes": 1195,
+            "mem": "1714388",
+            "steps": "703354022"
+          },
+          "spendDepTxHash": "dbf4b306b404943436bcb33ec319f77911afbb854dae29d1ce00aa9d78e039b6",
+          "spendDepSlot": 131171686,
+          "invalidatedNavStaleness": {
+            "ageMs": 77000,
+            "maxValuationAgeMs": 300000,
+            "isStale": true,
+            "invalidatedAtSlot": 131171686
+          }
+        },
+        {
+          "id": "4C.6",
+          "name": "Auto-Refresh Invalidated NAV -> BeginClose -> Full Drain -> FinalizeClose",
+          "refreshedSnapshotId": 5,
+          "beginCloseTx": {
+            "txHash": "d21e8d623ff3179b22e9869a989dff1f982e7cc74952dedcb2eacbfcbf20d91d",
+            "slot": 131171764,
+            "txBytes": 917,
+            "mem": "1134808",
+            "steps": "391148324"
+          },
+          "drainTx": {
+            "txHash": "165bb799fe7c9d39ea2a7ce9ad6ced5fd1cbb623a65695202f982da9a4378d8f",
+            "slot": 131171827,
+            "txBytes": 1333,
+            "mem": "1908457",
+            "steps": "753213106"
+          },
+          "finalizeCloseTx": {
+            "txHash": "fddf1b0bdaf2bc0afa8cde3d17cd90334b595a42fd3c401a98bd3dc2ae8b3adc",
+            "slot": 131172037,
+            "txBytes": 1145,
+            "mem": "1789199",
+            "steps": "582431503"
+          },
+          "finalIndexerStatus": "closed",
+          "closedSlot": 131172037
+        }
+      ],
+      "completedAt": "2026-12-21T04:40:37.000Z",
+      "passed": true
+    },
+    "track4D": {
+      "track": "Track 4D",
+      "vaultId": "f0b763f0b42916782d5bb8e45ea2782f00b71ac43de2931fe21cdda0",
+      "vaultMintRef": "255f28c59563667325a9697cec2caa4bb8cd62e8799ba369930a1c200af89eb0#0",
+      "startedAt": "2026-12-21T13:25:17.462Z",
+      "flows": [
+        {
+          "id": "4D.1",
+          "name": "Deploy Tier-2 Async ADA Vault + Publish vault_mint",
+          "vaultId": "f0b763f0b42916782d5bb8e45ea2782f00b71ac43de2931fe21cdda0",
+          "genesisTxHash": "0a481066efaa415ce817f2f028924992632d2e2625a36fed321786428b0912b4",
+          "genesisSlot": 131201651,
+          "vaultMintRef": "255f28c59563667325a9697cec2caa4bb8cd62e8799ba369930a1c200af89eb0#0",
+          "epochLogic": "58584d0448409c207b21231906546c221ed8b53e1074b590f5a72af0",
+          "epochBatchLogic": "cd2d1c309f94874100afa76e0ee3215356358af521de6b2ea883e6dc"
+        },
+        {
+          "id": "4D.3",
+          "name": "Permissionless Post-TTL AbortEpoch Under Real Preview Block Lag (Stranger idx=2)",
+          "strangerVkh": "85addd3989d280c28a2e7195858b524e06e2df2128c805d3392326be",
+          "sealedAt": "1797858722000",
+          "abortFloor": "1797858902000",
+          "submitTx": {
+            "txHash": "180b5a2c06290d49a33e526819c77aa8bff161d31f3b37ae9d0c7fe11dae9650",
+            "slot": 131202722,
+            "txBytes": 492
+          },
+          "sealTx": {
+            "txHash": "98e44b64e41a9c7c587a0be8a59a769ac34485c6f50a469554769bd4991db70b",
+            "slot": 131202736,
+            "action": "SealEpoch",
+            "itemCount": 1
+          },
+          "abortTx": {
+            "txHash": "8297c092743295905bf28ba2cdf9c5bbd6427df0291ba9d899aac7bd0f05780c",
+            "slot": 131203550,
+            "action": "AbortEpoch",
+            "itemCount": 1
+          },
+          "cancelAfterAbortTx": {
+            "txHash": "2b08234b3984f3dbcc0b4b9156bbb22c2e202c8375f27b6f0a14c4592246dc81",
+            "slot": 131203607,
+            "txBytes": 566,
+            "mem": "230518",
+            "steps": "81158922",
+            "feeLovelace": "307947"
+          }
+        },
+        {
+          "id": "4D.2",
+          "name": "Full Autonomous Tier-2 Epoch 1 (Deposit) & Epoch 2 (Full Redeem) Happy Paths",
+          "epoch1Deposit": {
+            "submitTx": {
+              "txHash": "1473c6395916b51ba68d610c985bfcb61f2d89a2652984a6c113b328a2920910",
+              "slot": 131203627,
+              "txBytes": 492,
+              "mem": "0",
+              "steps": "0",
+              "feeLovelace": "181693"
+            },
+            "sealTx": {
+              "txHash": "7f99a09b150c2418add9014c9b9f45aaeb6fccbcfe83a927b187f433bec8423c",
+              "slot": 131203635,
+              "action": "SealEpoch",
+              "itemCount": 1
+            },
+            "lockTx": {
+              "txHash": "d2e6da68187c729e89f349aa51798fdb4ec27762f45c2bbcbd3f352bbef1ebe4",
+              "slot": 131203682,
+              "action": "LockEpochReady",
+              "itemCount": 1
+            },
+            "settleTx": {
+              "txHash": "1798b8ec84312d62aa6c45e70c59b0d0b8bb7ad11a9ca822bf4a8a6745534be5",
+              "slot": 131203698,
+              "itemCount": 1
+            },
+            "deliverTx": {
+              "txHash": "4bb0a3dd4ddec7bd9548044b33f9c8d20c363e40b6ac3cefb5f8d85c7770619c",
+              "slot": 131203729,
+              "itemCount": 1
+            },
+            "completeTx": {
+              "txHash": "975469bcd5baec81953cc08627b9b486efccf9f59bc3e5e46985727f277ac16f",
+              "slot": 131203738,
+              "action": "CompleteEpoch",
+              "itemCount": 1
+            }
+          },
+          "epoch2Redeem": {
+            "submitTx": {
+              "txHash": "d782d6d992c27c6e83e0abcb154b16282940ce14604bacd950db975de6fee416",
+              "slot": 131203748,
+              "txBytes": 546,
+              "mem": "0",
+              "steps": "0",
+              "feeLovelace": "184069"
+            },
+            "sealTx": {
+              "txHash": "1e583355bfe155076ed540eaf73a63685d65a0355d5e095bd5fbe2f2f81fd263",
+              "slot": 131203772,
+              "action": "SealEpoch",
+              "itemCount": 1
+            },
+            "lockTx": {
+              "txHash": "7cce868c39685b0e1d899b4975fe0f62c4988ae32722de7b5a42fb257247d26f",
+              "slot": 131203800,
+              "action": "LockEpochReady",
+              "itemCount": 1
+            },
+            "settleTx": {
+              "txHash": "f8b89567f6e72a4cb8b02b498c9d3bf3d1d455ea0c0d59d706c9b56ea28c76d8",
+              "slot": 131203865,
+              "itemCount": 1
+            },
+            "deliverTx": {
+              "txHash": "796fed2f45fb63fabcea5e3d07cf52e46d9cc171ccdaa08445544f57e00f1bcc",
+              "slot": 131203910,
+              "itemCount": 1
+            },
+            "completeTx": {
+              "txHash": "39fd6e3aec1712d1ab9ea55eccc9e3a2c5670526751c1229ba2d1ad662a1151d",
+              "slot": 131203925,
+              "action": "CompleteEpoch",
+              "itemCount": 1
+            }
+          }
+        },
+        {
+          "id": "4D.4",
+          "name": "BeginClose -> FinalizeClose",
+          "beginCloseTx": {
+            "txHash": "2aea6631a2c3ed7603d8947fc723ee8469ac3e053e0fc81fcaf17e0ab5ea7ddb",
+            "slot": 131203935,
+            "txBytes": 909,
+            "mem": "1132740",
+            "steps": "393004078",
+            "feeLovelace": "546246"
+          },
+          "finalizeCloseTx": {
+            "txHash": "87ed31d4fa45fd9ace383d05359856987f7add1f8569093cc4173f77cfbe8586",
+            "slot": 131204201,
+            "txBytes": 1146,
+            "mem": "1784617",
+            "steps": "591585460",
+            "feeLovelace": "930337"
+          },
+          "finalIndexerStatus": "closed",
+          "closedSlot": 131204201
+        }
+      ],
+      "completedAt": "2026-12-21T13:36:43.348Z",
+      "passed": true
+    },
+    "track4E": {
+      "track": "Track 4E",
+      "startedAt": "2026-12-21T14:03:14.464Z",
+      "flows": [
+        {
+          "id": "4E.1",
+          "name": "NativeAsset Underlying (tUSDM) Cip68Default Full Lifecycle",
+          "tusdmPolicy": "b3615cbf62e8159a67ba66fd616efa1d855c6d7e856eea027ac7995d",
+          "tusdmNameHex": "745553444d",
+          "mintTx": {
+            "txHash": "4f80431a846d0788a61c1b5737770a09a47ed783588662168270ff70c3e633dd",
+            "slot": 131205802,
+            "mintedAmount": "1000000"
+          },
+          "vaultId": "0d25d47651484cae8eb8178e11b5f1201f163611c65ee5dd84b12642",
+          "genesisTxHash": "d2fd9dc35f87d79c919e2ae9ef614a63c16d51bd3fbcda2c281d4bf2727691b7",
+          "genesisSlot": 131205833,
+          "vaultMintRef": "fc7fe6abe5bebe339f768d9b163cd6c63c872024123b2a7e384792154919ce20#0",
+          "syncDepositTx": {
+            "txHash": "44378800f418f2705bef7ce26d4289200e52ecfe7387e2696243f9f74af45fd7",
+            "slot": 131205894,
+            "txBytes": 1214,
+            "mem": "1435777",
+            "steps": "487083343",
+            "feeLovelace": "572775"
+          },
+          "syncRedeemTx": {
+            "txHash": "8c88990baf5b0552ec8b1babbd411400e123a9973e8ca8ca4ee82f0f37f7761b",
+            "slot": 131205923,
+            "txBytes": 1164,
+            "mem": "1450509",
+            "steps": "481844194",
+            "feeLovelace": "571047"
+          },
+          "beginCloseTx": {
+            "txHash": "a14ae604a7e824df2c4a0f9e6457d79afea226de51135d611cde9721cb216474",
+            "slot": 131205951,
+            "txBytes": 974,
+            "mem": "1302523",
+            "steps": "442636913",
+            "feeLovelace": "562481"
+          },
+          "fullDrainTx": {
+            "txHash": "5398273e23bb610e41828826b4fa073d3e319bc9da9e86d623911ca861cd2e63",
+            "slot": 131206030,
+            "txBytes": 1076,
+            "mem": "1395763",
+            "steps": "469666560",
+            "feeLovelace": "563138"
+          },
+          "finalizeCloseTx": {
+            "txHash": "579c62f0e7c3e43672c7f7833054816b03a1a9ed8acfb9484afd89b62b3fd704",
+            "slot": 131206038,
+            "txBytes": 1189,
+            "mem": "1759308",
+            "steps": "574880952",
+            "feeLovelace": "929564"
+          },
+          "finalIndexerStatus": "closed",
+          "closedSlot": 131206038
+        },
+        {
+          "id": "4E.2",
+          "name": "CIP-113 Programmable Shares Preflight Check",
+          "status": "SKIPPED (no Preview CIP-113 core protocol deployment configured)",
+          "localUplcCoverage": "packages/testing/test/uplc-e2e.test.ts (full real Plutus V3 CIP-113 genesis, sync, async, claims & close)"
+        }
+      ],
+      "vaultId": "0d25d47651484cae8eb8178e11b5f1201f163611c65ee5dd84b12642",
+      "vaultMintRef": "fc7fe6abe5bebe339f768d9b163cd6c63c872024123b2a7e384792154919ce20#0",
+      "tusdmAsset": "b3615cbf62e8159a67ba66fd616efa1d855c6d7e856eea027ac7995d.745553444d",
+      "completedAt": "2026-12-21T14:07:20.673Z",
+      "passed": true
+    }
+  }
 }

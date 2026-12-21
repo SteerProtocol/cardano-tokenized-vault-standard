@@ -602,6 +602,12 @@ export type IterateOpenClaimsOptions = IterateOptions &
 export interface VerifiedSyncQuoteOptions extends ReadVaultOptions {
   readonly expectedBasis?: ExpectedBasis;
   readonly asOfPosixMs?: number;
+  /**
+   * When `true`, requests `include: ["snapshot", "nav", "context"]` so callers receive the
+   * ready-to-build UTxO/script context (`response.context`) in the same atomic basis-pinned read
+   * without a second `readVault` round-trip. Defaults to `false`.
+   */
+  readonly includeContext?: boolean;
 }
 
 export interface VerifiedSyncQuoteResult {
@@ -1205,7 +1211,7 @@ export class CvsClient {
       {
         ...(opts.expectedBasis !== undefined ? { expectedBasis: opts.expectedBasis } : {}),
         ...(opts.asOfPosixMs !== undefined ? { asOfPosixMs: opts.asOfPosixMs } : {}),
-        include: ["snapshot", "nav"],
+        include: opts.includeContext ? ["snapshot", "nav", "context"] : ["snapshot", "nav"],
         quotes: [{ op, amount: amount.toString() }],
       },
       {

@@ -393,9 +393,13 @@ function selectCleanAdaInputs(
 
 function pickSeedAndCollateral(
   utxos: readonly Utxo[],
-  minSeedLovelace: bigint,
+  minTotalLovelace: bigint,
   explicitSeed?: Utxo,
-): { readonly seedUtxo: Utxo; readonly collateralUtxo?: Utxo } {
+): {
+  readonly seedUtxo: Utxo;
+  readonly extraFundingInputs: readonly Utxo[];
+  readonly collateralUtxo?: Utxo;
+} {
   const pureAda = utxos
     .filter(isPureAdaUtxo)
     .sort((a, b) => (a.value.lovelace > b.value.lovelace ? -1 : a.value.lovelace < b.value.lovelace ? 1 : 0));
@@ -417,27 +421,55 @@ function pickSeedAndCollateral(
         `Explicit seedUtxo ${outRefKey(explicitSeed.ref)} must be pure ADA (no native assets)`,
       );
     }
-    if (explicitSeed.value.lovelace < minSeedLovelace) {
-      throw new Error(
-        `Explicit seedUtxo ${outRefKey(explicitSeed.ref)} has ${explicitSeed.value.lovelace} lovelace, need >= ${minSeedLovelace}`,
-      );
-    }
     seedUtxo = explicitSeed;
   } else {
-    seedUtxo = pureAda.find((u) => u.value.lovelace >= minSeedLovelace);
+    seedUtxo = pureAda[0];
   }
 
   if (!seedUtxo) {
     throw new Error(
-      `No suitable pure-ADA funding/seed UTxO with >= ${minSeedLovelace} lovelace found at payer address`,
+      `No suitable pure-ADA funding/seed UTxO with >= ${minTotalLovelace} lovelace found at payer address`,
     );
   }
 
   const seedKey = outRefKey(seedUtxo.ref);
-  const collateralUtxo = pureAda.find(
-    (u) => outRefKey(u.ref) !== seedKey && u.value.lovelace >= 3_000_000n,
-  );
-  return { seedUtxo, collateralUtxo };
+  const remainingPure = pureAda.filter((u) => outRefKey(u.ref) !== seedKey);
+
+  // Reserve a clean pure-ADA collateral UTxO (>= 5 ADA preferred, else >= 3 ADA) if possible
+  const preferredCol =
+    remainingPure.find((u) => u.value.lovelace >= 5_000_000n) ??
+    remainingPure.find((u) => u.value.lovelace >= 3_000_000n);
+  const colKey = preferredCol ? outRefKey(preferredCol.ref) : null;
+
+  const extraFundingInputs: Utxo[] = [];
+  let totalLovelace = seedUtxo.value.lovelace;
+
+  if (totalLovelace < minTotalLovelace) {
+    for (const u of remainingPure) {
+      if (colKey !== null && outRefKey(u.ref) === colKey) continue;
+      extraFundingInputs.push(u);
+      totalLovelace += u.value.lovelace;
+      if (totalLovelace >= minTotalLovelace) break;
+    }
+  }
+  if (totalLovelace < minTotalLovelace && preferredCol !== undefined) {
+    extraFundingInputs.push(preferredCol);
+    totalLovelace += preferredCol.value.lovelace;
+  }
+
+  if (totalLovelace < minTotalLovelace) {
+    throw new Error(
+      `Insufficient pure-ADA payer UTxOs for seed + funding: need >= ${minTotalLovelace} lovelace, available ${totalLovelace} lovelace across ${1 + extraFundingInputs.length} pure-ADA UTxO(s)`,
+    );
+  }
+
+  const extraKeySet = new Set(extraFundingInputs.map((u) => outRefKey(u.ref)));
+  const collateralUtxo =
+    preferredCol !== undefined && !extraKeySet.has(outRefKey(preferredCol.ref))
+      ? preferredCol
+      : remainingPure.find((u) => !extraKeySet.has(outRefKey(u.ref)) && u.value.lovelace >= 3_000_000n);
+
+  return { seedUtxo, extraFundingInputs, collateralUtxo };
 }
 
 function defaultSlotConfig(network: DeploymentNetwork, networkId: CardanoNetworkId): SlotConfig {
@@ -575,13 +607,18 @@ export class CvsDeployer {
     seedUtxo: Utxo,
     collateralUtxo: Utxo | undefined,
     extraDepositLovelace = 0n,
+    extraFundingInputs: readonly Utxo[] = [],
   ): TxPlan {
+    const existingKeys = new Set(plan.inputs.map((u) => outRefKey(u.ref)));
+    const addedFunding = extraFundingInputs.filter((u) => !existingKeys.has(outRefKey(u.ref)));
+    const mergedInputs = addedFunding.length > 0 ? [...plan.inputs, ...addedFunding] : plan.inputs;
+
     // Live BlazeTxAdapter handles fee balancing & change automatically in `.complete()`,
     // but we explicitly pass a pure-ADA collateral UTxO >= 5 ADA so Blaze's `prepareCollateral`
     // never picks a multi-asset UTxO (which `verifyWalletEffects` Check 6 rejects).
     if (this.adapter.name === "blaze-cardano") {
       if (plan.collateralInputs.length > 0) {
-        return plan;
+        return addedFunding.length > 0 ? { ...plan, inputs: mergedInputs } : plan;
       }
       const selectedCol =
         collateralUtxo !== undefined &&
@@ -591,13 +628,19 @@ export class CvsDeployer {
           : isPureAdaUtxo(seedUtxo) && seedUtxo.value.lovelace >= 5_000_000n
             ? seedUtxo
             : undefined;
-      return selectedCol ? { ...plan, collateralInputs: [selectedCol] } : plan;
+      return {
+        ...plan,
+        inputs: mergedInputs,
+        ...(selectedCol ? { collateralInputs: [selectedCol] } : {}),
+      };
     }
 
     const outputs: PlannedOutput[] = [...plan.outputs];
     const outputsLovelace = outputs.reduce((acc, o) => acc + o.value.lovelace, 0n);
     const fee = plan.feeLovelace > 0n ? plan.feeLovelace : DEFAULT_ESTIMATED_FEE_LOVELACE;
-    const changeLovelace = seedUtxo.value.lovelace - outputsLovelace - extraDepositLovelace - fee;
+    const totalFundingLovelace =
+      seedUtxo.value.lovelace + addedFunding.reduce((acc, u) => acc + u.value.lovelace, 0n);
+    const changeLovelace = totalFundingLovelace - outputsLovelace - extraDepositLovelace - fee;
 
     const hasSeedAssets = Object.keys(seedUtxo.value.assets).length > 0;
     if (changeLovelace >= 1_000_000n || (hasSeedAssets && changeLovelace > 0n)) {
@@ -628,6 +671,7 @@ export class CvsDeployer {
 
     return {
       ...plan,
+      inputs: mergedInputs,
       outputs,
       feeLovelace: fee,
       collateralInputs,
@@ -1253,7 +1297,7 @@ export class CvsDeployer {
       (exactRegistryMinAda > 3_000_000n ? exactRegistryMinAda : 3_000_000n);
 
     const payerUtxos = await this.adapter.getUtxosAt(this.payerAddress);
-    const { seedUtxo, collateralUtxo } = pickSeedAndCollateral(
+    const { seedUtxo, extraFundingInputs, collateralUtxo } = pickSeedAndCollateral(
       payerUtxos,
       registryLovelace + DEFAULT_ESTIMATED_FEE_LOVELACE + DEFAULT_CHANGE_BUFFER_LOVELACE,
       opts.seedUtxo,
@@ -1281,6 +1325,8 @@ export class CvsDeployer {
       },
       seedUtxo,
       collateralUtxo,
+      0n,
+      extraFundingInputs,
     );
 
     const regBeaconKey = assetKey(factoryPolicy, TOKEN_REGISTRY_HEX);
@@ -2048,7 +2094,7 @@ export class CvsDeployer {
     );
 
     const payerUtxos = await this.adapter.getUtxosAt(this.payerAddress);
-    let { seedUtxo, collateralUtxo } = pickSeedAndCollateral(
+    let { seedUtxo, extraFundingInputs, collateralUtxo } = pickSeedAndCollateral(
       payerUtxos,
       prelimMinSeedNeeded,
       opts.seedUtxo,
@@ -2067,8 +2113,10 @@ export class CvsDeployer {
         actualSizing.metadataLovelace,
         actualSizing.companionLovelace,
       );
-      if (seedUtxo.value.lovelace < actualMinSeedNeeded) {
-        ({ seedUtxo, collateralUtxo } = pickSeedAndCollateral(
+      const currentTotal =
+        seedUtxo.value.lovelace + extraFundingInputs.reduce((acc, u) => acc + u.value.lovelace, 0n);
+      if (currentTotal < actualMinSeedNeeded) {
+        ({ seedUtxo, extraFundingInputs, collateralUtxo } = pickSeedAndCollateral(
           payerUtxos,
           actualMinSeedNeeded,
           opts.seedUtxo,
@@ -2226,9 +2274,11 @@ export class CvsDeployer {
             issuanceLogicRef: issuanceRefOutRef,
           },
         };
-        // Re-pick an unspent collateral UTxO since `publishIssuanceRefScript` spent funding inputs
+        // Re-pick unspent extra funding & collateral UTxOs since `publishIssuanceRefScript` spent funding inputs
         const postPubUtxos = await this.adapter.getUtxosAt(this.payerAddress);
-        collateralUtxo = pickSeedAndCollateral(postPubUtxos, 0n, seedUtxo).collateralUtxo;
+        const refreshed = pickSeedAndCollateral(postPubUtxos, prelimMinSeedNeeded, seedUtxo);
+        extraFundingInputs = refreshed.extraFundingInputs;
+        collateralUtxo = refreshed.collateralUtxo;
       } else if (opts.atomicRegistryInsert) {
         providedScripts.push(issuanceScript.compiledCodeHex);
       }
@@ -2252,6 +2302,7 @@ export class CvsDeployer {
       seedUtxo,
       collateralUtxo,
       certDeposits,
+      extraFundingInputs,
     );
 
     const expectedMint: Record<string, bigint> = {

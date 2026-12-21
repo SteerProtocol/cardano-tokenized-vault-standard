@@ -3395,6 +3395,8 @@ export interface SetPauseParams {
   readonly newFlags: number; // 0..15
   readonly expiresAt: bigint | null;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
+  /** Uniform signer list alias (merged with `pauseSigners` when both are provided). */
+  readonly signers?: readonly Hash28[];
   readonly pauseSigners?: readonly Hash28[];
   readonly txLower?: bigint;
   readonly txUpper?: bigint;
@@ -3500,7 +3502,7 @@ export function buildSetPauseTx(p: SetPauseParams): TxPlan {
   applyRoleAuthWitness(
     { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
     p.auth,
-    p.pauseSigners,
+    mergeSignerLists(p.signers, p.pauseSigners),
   );
 
   return {
@@ -3913,6 +3915,8 @@ export interface SetHealthParams {
   readonly newHealth: HealthState;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   readonly signers?: readonly Hash28[];
+  /** Backwards-compatible alias for `signers` (merged when both are provided). */
+  readonly adminSigners?: readonly Hash28[];
   readonly valuation?: ValuationTxInput;
   readonly txLower?: bigint;
   readonly txUpper?: bigint;
@@ -4114,7 +4118,7 @@ export function buildSetHealthTx(params: SetHealthParams): TxPlan {
   applyRoleAuthWitness(
     { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
     params.auth,
-    params.signers,
+    mergeSignerLists(params.signers, params.adminSigners),
   );
 
   return {
@@ -4129,12 +4133,70 @@ export function buildSetHealthTx(params: SetHealthParams): TxPlan {
   };
 }
 
+function mergeSignerLists(
+  primary?: readonly Hash28[],
+  alias?: readonly Hash28[],
+): readonly Hash28[] | undefined {
+  if (!primary?.length && !alias?.length) return undefined;
+  if (!primary?.length) return alias;
+  if (!alias?.length) return primary;
+  return [...primary, ...alias];
+}
+
+/**
+ * Compute the exact minimum `addedStorageLovelace` required so the `ProposeUpdate` `CONFIG`
+ * output (which embeds `pendingUpdate`, roughly doubling datum size) satisfies Conway min-UTxO
+ * without Blaze silently inflating the output lovelace and failing `config_guard.ak`.
+ */
+export function computeProposeUpdateMinAddedLovelace(params: {
+  readonly configUtxo: Utxo;
+  readonly config: ConfigDatum;
+  readonly update: PendingConfigUpdate;
+  readonly coinsPerUtxoByte?: bigint;
+  readonly networkId?: CardanoNetworkId;
+}): bigint {
+  const coinsPerUtxoByte = params.coinsPerUtxoByte ?? DEFAULT_COINS_PER_UTXO_BYTE;
+  const networkId = params.networkId ?? 0;
+  let added = 0n;
+  for (let i = 0; i < 4; i++) {
+    const candidateCfg: ConfigDatum = {
+      ...params.config,
+      pendingUpdate: params.update,
+      storageLovelace: params.config.storageLovelace + added,
+    };
+    const minOut = computeOutputMinLovelace({
+      address: params.configUtxo.address,
+      assets: params.configUtxo.value.assets,
+      datum: encodeConfigDatum(candidateCfg),
+      coinsPerUtxoByte,
+      networkId,
+    });
+    const needed = minOut > params.configUtxo.value.lovelace ? minOut - params.configUtxo.value.lovelace : 0n;
+    if (needed === added) {
+      return needed;
+    }
+    added = needed;
+  }
+  return added;
+}
+
 export interface ProposeUpdateParams {
   readonly configUtxo: Utxo;
   readonly config: ConfigDatum;
   readonly update: PendingConfigUpdate;
+  /**
+   * Extra lovelace locked into the `CONFIG` UTxO to cover the enlarged `PendingConfigUpdate` datum.
+   * When omitted, automatically computed via `computeProposeUpdateMinAddedLovelace` so the output
+   * satisfies Conway min-UTxO cleanly. Pass `0n` explicitly only for synthetic tests or pre-padded UTxOs.
+   */
   readonly addedStorageLovelace?: bigint;
+  /** Protocol `coinsPerUtxoByte` used for automatic min-UTxO top-up & validation (default `4310n`). */
+  readonly coinsPerUtxoByte?: bigint;
+  /** Network ID (`0` testnet, `1` mainnet) used for min-UTxO output sizing (default `0`). */
+  readonly networkId?: CardanoNetworkId;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
+  /** Uniform signer list alias (merged with `adminSigners` when both are provided). */
+  readonly signers?: readonly Hash28[];
   readonly adminSigners?: readonly Hash28[];
   readonly txLower: bigint;
   readonly txUpper: bigint;
@@ -4158,9 +4220,21 @@ export function buildProposeUpdateTx(params: ProposeUpdateParams): TxPlan {
       `ProposeUpdate executableAfter (${params.update.executableAfter}) must be >= txUpper + timelockDelayMs (${txUpper + params.config.governance.timelockDelayMs})`,
     );
   }
-  const added = params.addedStorageLovelace ?? 0n;
+  const minAdded = computeProposeUpdateMinAddedLovelace({
+    configUtxo: params.configUtxo,
+    config: params.config,
+    update: params.update,
+    coinsPerUtxoByte: params.coinsPerUtxoByte,
+    networkId: params.networkId,
+  });
+  const added = params.addedStorageLovelace ?? minAdded;
   if (added < 0n || !validUQty(params.config.storageLovelace + added)) {
     throw new Error("ProposeUpdate addedStorageLovelace out of bounds");
+  }
+  if (params.addedStorageLovelace !== undefined && params.coinsPerUtxoByte !== undefined && added < minAdded) {
+    throw new Error(
+      `ProposeUpdate addedStorageLovelace (${added}) is below Conway min-UTxO requirement (${minAdded} lovelace needed at coinsPerUtxoByte=${params.coinsPerUtxoByte}); omit addedStorageLovelace to auto-size or pass >= ${minAdded}`,
+    );
   }
 
   validatePresetConfig({
@@ -4214,7 +4288,7 @@ export function buildProposeUpdateTx(params: ProposeUpdateParams): TxPlan {
   applyRoleAuthWitness(
     { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
     params.auth,
-    params.adminSigners,
+    mergeSignerLists(params.signers, params.adminSigners),
   );
 
   return {
@@ -4233,6 +4307,8 @@ export interface CancelUpdateParams {
   readonly configUtxo: Utxo;
   readonly config: ConfigDatum;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
+  /** Uniform signer list alias (merged with `adminSigners` when both are provided). */
+  readonly signers?: readonly Hash28[];
   readonly adminSigners?: readonly Hash28[];
   readonly globalRefs?: GlobalReferenceScripts;
 }
@@ -4274,7 +4350,7 @@ export function buildCancelUpdateTx(p: CancelUpdateParams): TxPlan {
   applyRoleAuthWitness(
     { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
     p.auth,
-    p.adminSigners,
+    mergeSignerLists(p.signers, p.adminSigners),
   );
 
   return {
@@ -4644,6 +4720,8 @@ export interface FinalizeCloseParams {
   readonly companionCustodyInputs?: readonly Utxo[];
   readonly sweepAddress: Address;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
+  /** Uniform signer list alias (merged with `adminSigners` when both are provided). */
+  readonly signers?: readonly Hash28[];
   readonly adminSigners?: readonly Hash28[];
   readonly cip113?: Cip113TxContext;
   readonly txLower: bigint;
@@ -4833,7 +4911,7 @@ export function buildFinalizeCloseTx(params: FinalizeCloseParams): TxPlan {
       }),
     },
     params.auth,
-    params.adminSigners,
+    mergeSignerLists(params.signers, params.adminSigners),
   );
 
   wireCip113PlbSpend({
@@ -4872,6 +4950,8 @@ export interface UpdateMetadataParams {
   readonly newMetadata: Cip68VaultMetadata;
   readonly addedLovelace?: bigint;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
+  /** Uniform signer list alias (merged with `metadataSigners` when both are provided). */
+  readonly signers?: readonly Hash28[];
   readonly metadataSigners?: readonly Hash28[];
   readonly globalRefs?: GlobalReferenceScripts;
 }
@@ -4984,7 +5064,7 @@ export function buildUpdateMetadataTx(p: UpdateMetadataParams): TxPlan {
   applyRoleAuthWitness(
     { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
     p.auth,
-    p.metadataSigners,
+    mergeSignerLists(p.signers, p.metadataSigners),
   );
 
   return {
@@ -5115,6 +5195,8 @@ export interface UpdateRegistryParams {
   readonly action: RegistryUpdateAction;
   readonly addedLovelace?: bigint;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
+  /** Uniform signer list alias (merged with `adminSigners` when both are provided). */
+  readonly signers?: readonly Hash28[];
   readonly adminSigners?: readonly Hash28[];
   readonly globalRefs?: GlobalReferenceScripts;
 }
@@ -5195,7 +5277,7 @@ export function buildUpdateRegistryTx(p: UpdateRegistryParams): TxPlan {
   applyRoleAuthWitness(
     { inputs, outputs, withdrawals, spendRedeemers, requiredSigners, refInputs },
     p.auth,
-    p.adminSigners,
+    mergeSignerLists(p.signers, p.adminSigners),
   );
 
   return {

@@ -9,6 +9,7 @@
       "@cvs/indexer": ["./packages/indexer/src/index.ts"],
       "@cvs/keeper": ["./packages/keeper/src/index.ts"],
       "@cvs/testing": ["./packages/testing/src/index.ts"],
+      "@cvs/testing/live": ["./packages/testing/src/live/harness.ts"],
       "@cvs/deploy": ["./packages/deploy/src/index.ts"],
       "@cvs/adapter-liqwid": ["./adapters/liqwid/src/index.ts"],
       "@cvs/adapter-sundaeswap-v4": ["./adapters/sundaeswap-v4/src/index.ts"]

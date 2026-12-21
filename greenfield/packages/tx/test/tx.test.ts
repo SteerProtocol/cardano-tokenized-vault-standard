@@ -66,6 +66,8 @@ import {
   buildUpdateRegistryTx,
   claimEscrowAddress,
   companionCustodyAddress,
+  computeOutputMinLovelace,
+  computeProposeUpdateMinAddedLovelace,
   createMockEd25519Keypair,
   cvsPresets,
   expectedStateAddress,
@@ -2534,5 +2536,206 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
       },
     };
     assert.equal(validPlbAddress(pointerPlbAddr, H_PLB, H_VID), false);
+  });
+
+  it("auto-sizes ProposeUpdate storageLovelace to Conway min-UTxO and supports uniform signers aliases across admin builders", () => {
+    const { cfg, st0, stateAddr } = makeAdaSyncConfig();
+    const configAddr = {
+      paymentCredential: { type: "Script" as const, hash: MODS.configGuard },
+      stakeCredential: null,
+    };
+    const configUtxo = mkUtxo(
+      "05",
+      0,
+      configAddr,
+      mkValue(2_000_000n, { [assetKey(H_VID, TOKEN_CONFIG_HEX)]: 1n }),
+      encodeConfigDatum(cfg),
+    );
+    const stateUtxo = mkUtxo(
+      "02",
+      0,
+      stateAddr,
+      mkValue(1_002_000_000n, { [assetKey(H_VID, TOKEN_STATE_HEX)]: 1n }),
+      encodeStateDatum(st0),
+    );
+    const executableAfter = 1_700_000_000_000n + cfg.governance.timelockDelayMs + 10_000n;
+    const update = {
+      executableAfter,
+      proposedTerms: {
+        ...cfg.terms,
+        fees: { ...cfg.terms.fees, entryBps: 75n, managementBps: 100n },
+      },
+      proposedModules: cfg.modules,
+      proposedGovernance: cfg.governance,
+    };
+
+    // 1. Auto-sizing when addedStorageLovelace is omitted satisfies Conway min-UTxO
+    const minAdded = computeProposeUpdateMinAddedLovelace({
+      configUtxo,
+      config: cfg,
+      update,
+      coinsPerUtxoByte: 4_310n,
+      networkId: 0,
+    });
+    assert.ok(minAdded > 0n, `Expected positive minAdded for doubled ConfigDatum, got ${minAdded}`);
+
+    const autoPlan = buildProposeUpdateTx({
+      configUtxo,
+      config: cfg,
+      update,
+      signers: [VKH_ADMIN],
+      txLower: 1_700_000_000_000n,
+      txUpper: 1_700_000_005_000n,
+    });
+    const autoOut = autoPlan.outputs[0]!;
+    const autoNextCfg = decodeConfigDatum(autoOut.datum!);
+    assert.equal(autoNextCfg.storageLovelace, cfg.storageLovelace + minAdded);
+    assert.equal(autoOut.value.lovelace, configUtxo.value.lovelace + minAdded);
+    const actualOutMin = computeOutputMinLovelace({
+      address: autoOut.address,
+      assets: autoOut.value.assets,
+      datum: autoOut.datum,
+      coinsPerUtxoByte: 4_310n,
+      networkId: 0,
+    });
+    assert.ok(
+      autoOut.value.lovelace >= actualOutMin,
+      `Auto-sized CONFIG output (${autoOut.value.lovelace}) must satisfy Conway min-UTxO (${actualOutMin})`,
+    );
+    assert.deepEqual(autoPlan.requiredSigners, [VKH_ADMIN]);
+
+    // 2. Explicit addedStorageLovelace: 0n stays 0n without coinsPerUtxoByte (legacy/synthetic compat)
+    const zeroPlan = buildProposeUpdateTx({
+      configUtxo,
+      config: cfg,
+      update,
+      addedStorageLovelace: 0n,
+      signers: [VKH_ADMIN],
+      txLower: 1_700_000_000_000n,
+      txUpper: 1_700_000_005_000n,
+    });
+    assert.equal(zeroPlan.outputs[0]!.value.lovelace, configUtxo.value.lovelace);
+    assert.equal(decodeConfigDatum(zeroPlan.outputs[0]!.datum!).storageLovelace, cfg.storageLovelace);
+
+    // 3. Explicit under-funded addedStorageLovelace WITH coinsPerUtxoByte throws actionable error
+    assert.throws(
+      () =>
+        buildProposeUpdateTx({
+          configUtxo,
+          config: cfg,
+          update,
+          addedStorageLovelace: 0n,
+          coinsPerUtxoByte: 4_310n,
+          networkId: 0,
+          signers: [VKH_ADMIN],
+          txLower: 1_700_000_000_000n,
+          txUpper: 1_700_000_005_000n,
+        }),
+      /below Conway min-UTxO requirement/,
+    );
+
+    // 4. Uniform `signers` / `adminSigners` aliases across all admin/role builders
+    const pendingConfigUtxo = mkUtxo("06", 0, configAddr, autoOut.value, autoOut.datum);
+
+    const cancelPlan = buildCancelUpdateTx({
+      configUtxo: pendingConfigUtxo,
+      config: autoNextCfg,
+      signers: [VKH_ADMIN],
+    });
+    assert.deepEqual(cancelPlan.requiredSigners, [VKH_ADMIN]);
+
+    const pausePlan = buildSetPauseTx({
+      config: cfg,
+      configRef: configUtxo.ref,
+      stateUtxo,
+      state: st0,
+      newFlags: PAUSE_ENTRY,
+      expiresAt: 1_700_001_000_000n,
+      signers: [VKH_ADMIN],
+      txLower: 1_700_000_000_000n,
+      txUpper: 1_700_000_010_000n,
+    });
+    assert.deepEqual(pausePlan.requiredSigners, [VKH_ADMIN]);
+
+    const healthPlan = buildSetHealthTx({
+      config: cfg,
+      configRef: configUtxo.ref,
+      stateUtxo,
+      state: st0,
+      newHealth: { kind: "Impaired" },
+      adminSigners: [VKH_ADMIN],
+    });
+    assert.deepEqual(healthPlan.requiredSigners, [VKH_ADMIN]);
+
+    const refName = refNftNameOf(cfg.terms.shareProfile);
+    const metaUtxo = mkUtxo(
+      "0a",
+      0,
+      { paymentCredential: { type: "Script", hash: MODS.metadataGuard }, stakeCredential: null },
+      mkValue(2_000_000n, { [assetKey(H_VID, refName)]: 1n }),
+      encodeCip68MetadataDatum({
+        name: "Steer ADA Vault",
+        description: "Desc",
+        ticker: "svADA",
+        decimals: 6,
+        logo: "ipfs://QmLogo",
+        vaultId: H_VID,
+        underlying: { kind: "Ada" },
+        factoryPolicy: null,
+      }),
+    );
+    const metaPlan = buildUpdateMetadataTx({
+      config: cfg,
+      configRef: configUtxo.ref,
+      metadataUtxo: metaUtxo,
+      newMetadata: {
+        name: "Steer ADA Vault v2",
+        description: "Desc",
+        ticker: "svADA",
+        decimals: 6,
+        logo: "ipfs://QmLogo",
+        vaultId: H_VID,
+        underlying: { kind: "Ada" },
+        factoryPolicy: null,
+      },
+      signers: [VKH_ADMIN],
+    });
+    assert.deepEqual(metaPlan.requiredSigners, [VKH_ADMIN]);
+
+    const closePlan = buildFinalizeCloseTx({
+      config: cfg,
+      configUtxo,
+      stateUtxo,
+      metadataUtxo: metaUtxo,
+      sweepAddress: VK_ADMIN_ADDR,
+      signers: [VKH_ADMIN],
+      txLower: 200_000n,
+      txUpper: 201_000n,
+    });
+    assert.deepEqual(closePlan.requiredSigners, [VKH_ADMIN]);
+
+    const regDatum: RegistryDatum = {
+      magic: CVS_MAGIC_HEX,
+      wireVersion: CVS_WIRE_VERSION,
+      factoryPolicy: H_FAC,
+      admin: { kind: "Key", vkh: VKH_ADMIN },
+      deployer: null,
+      approvedTemplates: [{ templateVersion: 1n, modules: MODS, active: true }],
+      metadataUri: "ipfs://QmReg",
+    };
+    const regUtxo = mkUtxo(
+      "0d",
+      0,
+      { paymentCredential: { type: "Script", hash: H_REG_GUARD }, stakeCredential: null },
+      mkValue(2_000_000n, { [assetKey(H_FAC, TOKEN_REGISTRY_HEX)]: 1n }),
+      encodeRegistryDatum(regDatum),
+    );
+    const regPlan = buildUpdateRegistryTx({
+      registryUtxo: regUtxo,
+      registry: regDatum,
+      action: { kind: "RotateDeployer", newDeployer: { kind: "Key", vkh: VKH_SETTLER } },
+      signers: [VKH_ADMIN],
+    });
+    assert.deepEqual(regPlan.requiredSigners, [VKH_ADMIN]);
   });
 });

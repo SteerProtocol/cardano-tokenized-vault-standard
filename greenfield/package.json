@@ -10,6 +10,7 @@
   "scripts": {
     "test": "node --conditions=@cvs/source --test 'packages/*/test/*.test.ts'",
     "test:dist": "node --test 'packages/*/test/*.test.ts'",
+    "test:live:preview": "LIVE_PREVIEW_E2E=1 node --conditions=@cvs/source --test 'packages/testing/test/live/*.live.test.ts' 'adapters/*/test/live/*.live.test.ts'",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -b tsconfig.build.json",
     "build:clean": "tsc -b --clean tsconfig.build.json tsconfig.adapters.build.json",

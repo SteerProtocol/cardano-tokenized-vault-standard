@@ -2405,4 +2405,151 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
     assert.ok(republishRes.factoryMintRef);
     assert.notEqual(republishRes.factoryMintRef.txHash, backfillRes.factoryMintRef.txHash);
   });
+
+  it("funds bootstrapFactory and deployVault across multiple fragmented pure-ADA UTxOs while keeping dedicated collateral", async () => {
+    const kp = await createMockEd25519Keypair();
+    const payerAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: kp.vkh },
+      stakeCredential: null,
+    };
+    const holderAddr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: "79".repeat(28) },
+      stakeCredential: null,
+    };
+
+    const fullManifest = buildCompleteValidManifest(holderAddr);
+    const liveOutputs: Utxo[] = [
+      // 6 small fragmented pure-ADA UTxOs (6 ADA each = 36 ADA total; NO single UTxO can fund a ~17 ADA vault deploy!)
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ref: { transactionId: `${(0x60 + i).toString(16).padStart(2, "0")}`.repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(6_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      })),
+    ];
+    const spentKeys = new Set<string>();
+    const inner = new InMemoryMockTxAdapter({
+      utxos: liveOutputs,
+      keypairs: [kp],
+      networkId: 0,
+      slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+    });
+    const submittedPlans: TxPlan[] = [];
+    const fragAdapter: TxAdapter = {
+      name: "fragmented-mock",
+      getProtocolParameters: () => inner.getProtocolParameters(),
+      async getUtxosAt(addr: Address) {
+        return liveOutputs.filter(
+          (u) =>
+            !spentKeys.has(`${u.ref.transactionId.toLowerCase()}#${u.ref.outputIndex}`) &&
+            u.address.paymentCredential.type === addr.paymentCredential.type &&
+            u.address.paymentCredential.hash.toLowerCase() === addr.paymentCredential.hash.toLowerCase(),
+        );
+      },
+      buildAndEvaluate: (plan) => inner.buildAndEvaluate(plan),
+      signTx: (ev) => inner.signTx(ev),
+      async submitTx(signed) {
+        submittedPlans.push(signed.evaluated.plan);
+        const txHash = await inner.submitTx(signed);
+        for (const inp of signed.evaluated.sortedInputs) {
+          spentKeys.add(`${inp.ref.transactionId.toLowerCase()}#${inp.ref.outputIndex}`);
+        }
+        signed.evaluated.plan.outputs.forEach((o, idx) => {
+          liveOutputs.push({
+            ref: { transactionId: txHash, outputIndex: idx },
+            address: o.address,
+            value: o.value,
+            datum: o.datum,
+            referenceScriptHash: o.referenceScriptHash,
+          });
+        });
+        return txHash;
+      },
+    };
+
+    const deployer = new CvsDeployer({
+      adapter: fragAdapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: kp.vkh,
+      holderAddress: holderAddr,
+      manifest: fullManifest,
+    });
+
+    // 1. deployVault succeeds even though every wallet UTxO is only 6 ADA (< ~17 ADA needed)
+    const vaultRes = await deployer.deployVault({
+      shareLabel: "fvADA",
+      underlying: { kind: "Ada" },
+      shareMode: "Cip68Default",
+      vaultKind: "sync",
+      publishIssuanceRefScript: false,
+    });
+    assert.ok(vaultRes.vaultId.length === 56);
+    assert.equal(submittedPlans.length, 1);
+    const initPlan = submittedPlans[0]!;
+    assert.ok(
+      initPlan.inputs.length >= 3,
+      `Expected fragmented deployVault to combine >= 3 UTxOs, got ${initPlan.inputs.length}`,
+    );
+    assert.equal(initPlan.collateralInputs.length, 1);
+    assert.ok(
+      !initPlan.inputs.some(
+        (inp) =>
+          inp.ref.transactionId === initPlan.collateralInputs[0]!.ref.transactionId &&
+          inp.ref.outputIndex === initPlan.collateralInputs[0]!.ref.outputIndex,
+      ),
+      "Dedicated collateral UTxO should remain disjoint from spending inputs when enough fragments exist",
+    );
+
+    // 2. Insufficient total pure-ADA still fails cleanly with actionable message
+    const brokeAdapter: TxAdapter = {
+      ...fragAdapter,
+      async getUtxosAt() {
+        return [
+          {
+            ref: { transactionId: "99".repeat(32), outputIndex: 0 },
+            address: payerAddr,
+            value: mkValue(4_000_000n),
+            datum: null,
+            referenceScriptHash: null,
+          },
+          {
+            ref: { transactionId: "9a".repeat(32), outputIndex: 0 },
+            address: payerAddr,
+            value: mkValue(4_000_000n),
+            datum: null,
+            referenceScriptHash: null,
+          },
+        ];
+      },
+    };
+    const brokeDeployer = new CvsDeployer({
+      adapter: brokeAdapter,
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      network: "preprod",
+      networkId: 0,
+      payerAddress: payerAddr,
+      payerKeyHash: kp.vkh,
+      holderAddress: holderAddr,
+      manifest: fullManifest,
+    });
+    await assert.rejects(
+      () =>
+        brokeDeployer.deployVault({
+          shareLabel: "ibADA",
+          underlying: { kind: "Ada" },
+          shareMode: "Cip68Default",
+          vaultKind: "sync",
+          publishIssuanceRefScript: false,
+        }),
+      /Insufficient pure-ADA payer UTxOs/,
+    );
+  });
 });

@@ -2122,4 +2122,53 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       Object.defineProperty(AbortSignal, "timeout", { value: origTimeout, configurable: true, writable: true });
     }
   });
+
+  it("verifiedSyncQuote supports includeContext: true to fetch context in one atomic readVault call", async () => {
+    const sentBodies: Array<{ readonly include?: readonly string[] }> = [];
+    const basis = makeBasis();
+    const snapshot = makeDirectSnapshot();
+    const nav = makeDirectNav(basis, snapshot.state.idleAssets);
+    const baseResponse = buildHonestReadResponse("previewDeposit", 10_000_000n, snapshot, nav, basis);
+    const contextFixture = {
+      configRef: REF_1,
+      stateRef: REF_2,
+      metadataRef: null,
+      registryRef: null,
+      companionCustodyRefs: [],
+      referenceScripts: {
+        stateGuard: REF_1,
+      },
+      registeredWithdrawScripts: [],
+      valuation: null,
+    };
+
+    const client = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { readonly include?: readonly string[] };
+        sentBodies.push(body);
+        const includeContext = body.include?.includes("context") ?? false;
+        return new Response(
+          JSON.stringify({
+            ...baseResponse,
+            ...(includeContext ? { context: contextFixture } : {}),
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    // Default behavior omits "context"
+    const withoutCtx = await client.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n);
+    assert.deepEqual(sentBodies[0]?.include, ["snapshot", "nav"]);
+    assert.equal(withoutCtx.response.context, undefined);
+
+    // Opt-in includeContext: true requests ["snapshot", "nav", "context"] and returns context
+    const withCtx = await client.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, {
+      includeContext: true,
+    });
+    assert.deepEqual(sentBodies[1]?.include, ["snapshot", "nav", "context"]);
+    assert.deepEqual(withCtx.response.context, contextFixture);
+    assert.equal(withCtx.quote.gross, "10000000");
+  });
 });
