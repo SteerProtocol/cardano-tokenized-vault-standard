@@ -34,6 +34,12 @@ import {
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const PREVIEW_FIXTURE_PATH = resolve(TEST_DIR, "../fixtures/preview-v4-usdr.json");
 
+const DEFAULT_SUNDAE_VAULT_ID: Hash28 =
+  "8d82fd458836c0859154890f7bdbad24a84fcc031ab7566d944bc896";
+const DEFAULT_SUNDAE_VAULT_MINT_REF: OutputReference = {
+  transactionId: "4bdc6a6325824e956a0f750246e30b061702444d991a99c76c0422e1e492b997",
+  outputIndex: 0,
+};
 const DEFAULT_SUNDAE_ADAPTER_HASH: Hash28 =
   "935378eec3ac1de18e1d255b474f56edfb5354207dbb8bea9cbc9969";
 const DEFAULT_SUNDAE_ADAPTER_REF: OutputReference = {
@@ -51,6 +57,19 @@ function parseOptionalOutRef(raw: string | undefined, fallback: OutputReference)
   const [txId, idxStr] = raw.split("#");
   assert.ok(txId && idxStr !== undefined, `Invalid OutputReference env value: ${raw}`);
   return { transactionId: txId.toLowerCase(), outputIndex: Number(idxStr) };
+}
+
+function anchoredWindow(
+  nowMs: bigint,
+  upperAnchorMs: bigint,
+  upperLeadMs: bigint,
+  maxTxValidityMs: bigint,
+): { readonly txLower: bigint; readonly txUpper: bigint } {
+  const txLower = upperAnchorMs > nowMs ? nowMs : nowMs - 15_000n;
+  const maxSpan = maxTxValidityMs - 2_000n;
+  const rawUpper = upperAnchorMs + upperLeadMs;
+  const txUpper = rawUpper - txLower > maxSpan ? txLower + maxSpan : rawUpper;
+  return { txLower, txUpper };
 }
 
 describe(
@@ -74,17 +93,24 @@ describe(
       const managedVault = ctx.previewManifest.vaults.find(
         (v) => v.valuationValidatorRef !== undefined,
       );
-      vaultId = ctx.env["LIVE_PREVIEW_SUNDAE_VAULT_ID"] ?? managedVault?.vaultId ?? "";
+      vaultId =
+        ctx.env["LIVE_PREVIEW_SUNDAE_VAULT_ID"] ??
+        managedVault?.vaultId ??
+        DEFAULT_SUNDAE_VAULT_ID;
       assert.ok(
         vaultId.length === 56,
-        "Requires a live Preview SundaeSwap V4 ManagedVault in deployments/preview.manifest.json or LIVE_PREVIEW_SUNDAE_VAULT_ID",
+        "Requires a valid 56-hex Preview SundaeSwap V4 ManagedVault ID",
       );
-      if (managedVault?.vaultMintRef) {
-        vaultMintRef = {
-          transactionId: managedVault.vaultMintRef.txHash,
-          outputIndex: managedVault.vaultMintRef.outputIndex,
-        };
-      }
+      const manifestVaultMintRef = managedVault?.vaultMintRef
+        ? {
+            transactionId: managedVault.vaultMintRef.txHash,
+            outputIndex: managedVault.vaultMintRef.outputIndex,
+          }
+        : DEFAULT_SUNDAE_VAULT_MINT_REF;
+      vaultMintRef = parseOptionalOutRef(
+        ctx.env["LIVE_PREVIEW_SUNDAE_VAULT_MINT_REF"],
+        manifestVaultMintRef,
+      );
       adapterHash = ctx.env["LIVE_PREVIEW_SUNDAE_ADAPTER_HASH"] ?? DEFAULT_SUNDAE_ADAPTER_HASH;
       adapterRef = parseOptionalOutRef(
         ctx.env["LIVE_PREVIEW_SUNDAE_ADAPTER_REF"],
@@ -107,7 +133,13 @@ describe(
       const managedLogic = baseline.onChainConfig.modules.managedLogic;
       assert.ok(managedLogic, "ManagedVault must configure managedLogic");
 
-      const { nowMs } = await getAnchoredNowMs(client);
+      const { nowMs, upperAnchorMs } = await getAnchoredNowMs(client);
+      const buyWin = anchoredWindow(
+        nowMs,
+        upperAnchorMs,
+        150_000n,
+        baseline.onChainConfig.terms.maxTxValidityMs,
+      );
       const buy = buildSundaeV4BuyOrderTx({
         config: baseline.onChainConfig,
         configRef: buildConfigRefFromRead(baseline.readRes),
@@ -120,11 +152,11 @@ describe(
         minTargetOut: UNFILLABLE_MIN_USDR,
         orderDeposit: ORDER_DEPOSIT,
         scooperFee: SCOOPER_FEE,
-        deadlinePosixMs: nowMs + 600_000n,
+        deadlinePosixMs: upperAnchorMs + 600_000n,
         globalRefs: ctx.mergedGlobalRefs(baseline.readRes, extraRefs),
         slotConfig: CARDANO_SLOT_CONFIGS.preview,
-        txLower: nowMs - 15_000n,
-        txUpper: nowMs + 100_000n,
+        txLower: buyWin.txLower,
+        txUpper: buyWin.txUpper,
         auth: { kind: "Key", vkh: operator.vkh },
         signers: [operator.vkh],
       });
@@ -150,7 +182,13 @@ describe(
         1,
         PREVIEW_USDR_V4_ADAPTER_CONFIG.orderScript,
       );
-      const { nowMs: cancelNow } = await getAnchoredNowMs(client);
+      const { nowMs: cancelNow, upperAnchorMs: cancelUpper } = await getAnchoredNowMs(client);
+      const cancelWin = anchoredWindow(
+        cancelNow,
+        cancelUpper,
+        150_000n,
+        afterBuy.onChainConfig.terms.maxTxValidityMs,
+      );
       const cancel = buildSundaeV4CancelBuyTx({
         config: afterBuy.onChainConfig,
         configRef: buildConfigRefFromRead(afterBuy.readRes),
@@ -163,8 +201,8 @@ describe(
         providedScripts: [orderScriptCborHex],
         globalRefs: ctx.mergedGlobalRefs(afterBuy.readRes, extraRefs),
         slotConfig: CARDANO_SLOT_CONFIGS.preview,
-        txLower: cancelNow - 15_000n,
-        txUpper: cancelNow + 100_000n,
+        txLower: cancelWin.txLower,
+        txUpper: cancelWin.txUpper,
         auth: { kind: "Key", vkh: operator.vkh },
         signers: [operator.vkh],
       });
@@ -199,9 +237,17 @@ describe(
       const managedLogic = baseline.onChainConfig.modules.managedLogic;
       assert.ok(managedLogic, "ManagedVault must configure managedLogic");
 
-      // 1. Allocate Buy Hop 1 with short 100s deadline
-      const { nowMs } = await getAnchoredNowMs(client);
-      const deadlinePosixMs = nowMs + 100_000n;
+      // 1. Allocate Buy Hop 1 with short 150s deadline anchored to wall-clock/tip upper bound
+      const { nowMs, upperAnchorMs } = await getAnchoredNowMs(client);
+      const deadlinePosixMs = upperAnchorMs + 150_000n;
+      const buyWin = anchoredWindow(
+        nowMs,
+        upperAnchorMs,
+        120_000n,
+        baseline.onChainConfig.terms.maxTxValidityMs,
+      );
+      const boundedBuyUpper =
+        buyWin.txUpper >= deadlinePosixMs ? deadlinePosixMs - 5_000n : buyWin.txUpper;
       const buy = buildSundaeV4BuyOrderTx({
         config: baseline.onChainConfig,
         configRef: buildConfigRefFromRead(baseline.readRes),
@@ -217,8 +263,8 @@ describe(
         deadlinePosixMs,
         globalRefs: ctx.mergedGlobalRefs(baseline.readRes, extraRefs),
         slotConfig: CARDANO_SLOT_CONFIGS.preview,
-        txLower: nowMs - 15_000n,
-        txUpper: nowMs + 75_000n,
+        txLower: buyWin.txLower,
+        txUpper: boundedBuyUpper,
         auth: { kind: "Key", vkh: operator.vkh },
         signers: [operator.vkh],
       });
@@ -239,7 +285,13 @@ describe(
       });
 
       // 2. Activate PAUSE_STRATEGY so manager operations are blocked
-      const { nowMs: pauseNow } = await getAnchoredNowMs(client);
+      const { nowMs: pauseNow, upperAnchorMs: pauseUpper } = await getAnchoredNowMs(client);
+      const pauseWin = anchoredWindow(
+        pauseNow,
+        pauseUpper,
+        120_000n,
+        afterBuy.onChainConfig.terms.maxTxValidityMs,
+      );
       await buildVerifySubmit(
         ctx,
         operator,
@@ -252,8 +304,8 @@ describe(
           newFlags: PAUSE_STRATEGY,
           expiresAt: deadlinePosixMs + 300_000n,
           signers: [operator.vkh],
-          txLower: pauseNow - 15_000n,
-          txUpper: pauseNow + 100_000n,
+          txLower: pauseWin.txLower,
+          txUpper: pauseWin.txUpper,
           slotConfig: CARDANO_SLOT_CONFIGS.preview,
           globalRefs: ctx.mergedGlobalRefs(afterBuy.readRes, extraRefs),
         }),
@@ -273,13 +325,19 @@ describe(
       });
 
       // 3. Wait past deadline, then Stranger wallet executes permissionless cancel with ZERO manager auth!
-      const nowPerm = await waitUntilChainTimeMs(client, deadlinePosixMs, "SundaeV4.OrderDeadline");
+      await waitUntilChainTimeMs(client, deadlinePosixMs, "SundaeV4.OrderDeadline");
+      const { upperAnchorMs: permUpper } = await getAnchoredNowMs(client);
       const orderUtxo = await fetchScriptUtxoFromKupo(
         ctx,
         buyTx.txHash,
         1,
         PREVIEW_USDR_V4_ADAPTER_CONFIG.orderScript,
       );
+      const permLower = deadlinePosixMs + 2_000n;
+      const permMaxSpan = afterPause.onChainConfig.terms.maxTxValidityMs - 2_000n;
+      const rawPermUpper = (permUpper > permLower ? permUpper : permLower) + 120_000n;
+      const permBoundedUpper =
+        rawPermUpper - permLower > permMaxSpan ? permLower + permMaxSpan : rawPermUpper;
       const permCancel = buildSundaeV4CancelBuyTx({
         config: afterPause.onChainConfig,
         configRef: buildConfigRefFromRead(afterPause.readRes),
@@ -292,8 +350,8 @@ describe(
         providedScripts: [orderScriptCborHex],
         globalRefs: ctx.mergedGlobalRefs(afterPause.readRes, extraRefs),
         slotConfig: CARDANO_SLOT_CONFIGS.preview,
-        txLower: deadlinePosixMs + 2_000n,
-        txUpper: nowPerm + 100_000n,
+        txLower: permLower,
+        txUpper: permBoundedUpper,
         signers: [stranger.vkh],
       });
       await buildVerifySubmit(ctx, stranger, "SundaeV4.PermissionlessStrangerCancel", permCancel.plan, {
@@ -314,7 +372,13 @@ describe(
       });
 
       // 4. ClearPause to restore healthy unpaused vault state
-      const { nowMs: clearNow } = await getAnchoredNowMs(client);
+      const { nowMs: clearNow, upperAnchorMs: clearUpper } = await getAnchoredNowMs(client);
+      const clearWin = anchoredWindow(
+        clearNow,
+        clearUpper,
+        120_000n,
+        afterPerm.onChainConfig.terms.maxTxValidityMs,
+      );
       await buildVerifySubmit(
         ctx,
         operator,
@@ -327,8 +391,8 @@ describe(
           newFlags: 0,
           expiresAt: null,
           signers: [operator.vkh],
-          txLower: clearNow - 15_000n,
-          txUpper: clearNow + 100_000n,
+          txLower: clearWin.txLower,
+          txUpper: clearWin.txUpper,
           slotConfig: CARDANO_SLOT_CONFIGS.preview,
           globalRefs: ctx.mergedGlobalRefs(afterPerm.readRes, extraRefs),
         }),

@@ -17,6 +17,8 @@ import {
   closeAndFinalizeVault,
   getAnchoredNowMs,
   isLivePreviewEnabled,
+  kupoAssetQty,
+  kupoJson,
   loadLivePreviewContext,
   mintNativeTestToken,
   pickAdaInputs,
@@ -25,6 +27,7 @@ import {
   shareAssetKeyParts,
   waitForIndexerSlot,
   waitForTxConfirmedOnKupo,
+  type KupoMatchDto,
   type LivePreviewContext,
 } from "../../src/live/harness.ts";
 
@@ -105,7 +108,7 @@ describe(
       const cfgDep = decodeConfigFromRead(qDep.response);
       const stDep = decodeStateFromRead(qDep.response);
       const depUtxos = await operator.adapter.getUtxosAt(operator.address);
-      const { nowMs: depNow } = await getAnchoredNowMs(client);
+      const { nowMs: depNow, upperAnchorMs: depUpper } = await getAnchoredNowMs(client);
 
       await buildVerifySubmit(
         ctx,
@@ -123,8 +126,8 @@ describe(
             ...pickAssetInputs(depUtxos, tusdm.dotKey, depGross),
             ...pickAdaInputs(depUtxos, 5_000_000n),
           ],
-          txLower: depNow - 15_000n,
-          txUpper: depNow + 100_000n,
+          txLower: depUpper > depNow ? depNow : depNow - 15_000n,
+          txUpper: depUpper + 120_000n,
           slotConfig: CARDANO_SLOT_CONFIGS.preview,
           globalRefs: ctx.mergedGlobalRefs(qDep.response, extraRefs),
         }),
@@ -154,7 +157,7 @@ describe(
       const cfgRed = decodeConfigFromRead(qRed.response);
       const stRed = decodeStateFromRead(qRed.response);
       const redUtxos = await operator.adapter.getUtxosAt(operator.address);
-      const { nowMs: redNow } = await getAnchoredNowMs(client);
+      const { nowMs: redNow, upperAnchorMs: redUpper } = await getAnchoredNowMs(client);
 
       await buildVerifySubmit(
         ctx,
@@ -172,8 +175,8 @@ describe(
             ...pickAssetInputs(redUtxos, share.dotKey, redShares),
             ...pickAdaInputs(redUtxos, 5_000_000n),
           ],
-          txLower: redNow - 15_000n,
-          txUpper: redNow + 100_000n,
+          txLower: redUpper > redNow ? redNow : redNow - 15_000n,
+          txUpper: redUpper + 120_000n,
           slotConfig: CARDANO_SLOT_CONFIGS.preview,
           globalRefs: ctx.mergedGlobalRefs(qRed.response, extraRefs),
         }),
@@ -197,6 +200,21 @@ describe(
 
       // 3. BeginClose -> Full Drain (recovers 100% of tUSDM) -> FinalizeClose (3/3 beacons burned)
       await closeAndFinalizeVault(ctx, vaultId, { globalRefsExtra: extraRefs });
+
+      // Verify 100% of tUSDM returned to operator wallet after FinalizeClose
+      const postCloseUtxos = await kupoJson<KupoMatchDto[]>(
+        ctx,
+        `/matches/${ctx.operatorAddrBech32}?unspent`,
+      );
+      const postCloseTusdm = postCloseUtxos.reduce(
+        (acc, u) => acc + kupoAssetQty(u.value.assets, tusdm.policyId, tusdm.nameHex),
+        0n,
+      );
+      assert.equal(
+        postCloseTusdm,
+        startTusdm,
+        `Post-close operator tUSDM balance (${postCloseTusdm}) must equal initial balance (${startTusdm})`,
+      );
     });
 
     it("checks CIP-113 Preview core protocol preflight configuration", () => {

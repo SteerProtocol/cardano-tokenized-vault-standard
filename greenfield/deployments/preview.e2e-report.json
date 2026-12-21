@@ -386,7 +386,7 @@
     "track4A": {
       "track": "Track 4A",
       "vaultId": "f2ceca9d7f9f9e1842f5772a78d2b97fe8671fac42cb61e8eb1321e2",
-      "startedAt": "2026-12-17T15:42:13.810Z",
+      "startedAt": "2026-12-17T15:31:00.000Z",
       "flows": [
         {
           "id": "4A.1",
@@ -646,7 +646,7 @@
     "track4C1": {
       "track": "Track 4C-1",
       "vaultId": "8d82fd458836c0859154890f7bdbad24a84fcc031ab7566d944bc896",
-      "startedAt": "2026-12-21T04:19:18.688Z",
+      "startedAt": "2026-12-21T04:16:30.000Z",
       "flows": [
         {
           "id": "4C.1",
@@ -811,7 +811,7 @@
       "track": "Track 4D",
       "vaultId": "f0b763f0b42916782d5bb8e45ea2782f00b71ac43de2931fe21cdda0",
       "vaultMintRef": "255f28c59563667325a9697cec2caa4bb8cd62e8799ba369930a1c200af89eb0#0",
-      "startedAt": "2026-12-21T13:25:17.462Z",
+      "startedAt": "2026-12-21T12:53:30.000Z",
       "flows": [
         {
           "id": "4D.1",

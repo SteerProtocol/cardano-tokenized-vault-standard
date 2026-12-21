@@ -21,6 +21,7 @@ import { PullOracleNavPublisher, createEd25519CommitteeAttestor } from "@cvs/kee
 import {
   buildVerifySubmit,
   closeAndFinalizeVault,
+  ensureWalletFunded,
   getAnchoredNowMs,
   isLivePreviewEnabled,
   loadLivePreviewContext,
@@ -45,11 +46,15 @@ function generateCommitteeMember(): { readonly pubKeyHex: string; readonly pkcs8
 
 function fitWindowToValidity(
   nowMs: bigint,
+  upperAnchorMs: bigint,
   validity: { readonly validFrom: bigint; readonly validTo: bigint },
   maxTxWindowMs = 100_000n,
 ): { readonly txLower: bigint; readonly txUpper: bigint } {
-  const txLower = nowMs - 15_000n < validity.validFrom ? validity.validFrom : nowMs - 15_000n;
-  const txUpper = nowMs + maxTxWindowMs > validity.validTo ? validity.validTo : nowMs + maxTxWindowMs;
+  const rawLower = upperAnchorMs > nowMs ? nowMs : nowMs - 15_000n;
+  const txLower = rawLower < validity.validFrom ? validity.validFrom : rawLower;
+  const rawUpper = upperAnchorMs + maxTxWindowMs;
+  const cappedUpper = rawUpper - txLower > maxTxWindowMs ? txLower + maxTxWindowMs : rawUpper;
+  const txUpper = cappedUpper > validity.validTo ? validity.validTo : cappedUpper;
   assert.ok(
     txLower < txUpper,
     `Cannot fit tx validity inside envelope [${validity.validFrom}, ${validity.validTo}] at now=${nowMs}`,
@@ -64,7 +69,7 @@ describe(
     let ctx: LivePreviewContext;
 
     before(async () => {
-      ctx = await loadLivePreviewContext();
+      ctx = await loadLivePreviewContext({ includeStranger: true });
     });
 
     after(async () => {
@@ -72,7 +77,9 @@ describe(
     });
 
     it("publishes 2-of-3 Ed25519 pull_oracle_valuation, enforces 401 auth, pushes HMAC NAV, executes SyncDeposit + CheckpointNAV, invalidates on external UTxO spend, and closes", async () => {
-      const { client, operator } = ctx;
+      const { client, operator, stranger } = ctx;
+      assert.ok(stranger, "Stranger wallet must be initialized to isolate external dependency UTxO");
+      await ensureWalletFunded(ctx, operator, stranger, 10_000_000n);
       const deployer = ctx.createDeployer("managed-pull-oracle.manifest.json");
 
       // 1. Parameterize, publish & register 2-of-3 Ed25519 pull_oracle_valuation validator
@@ -96,13 +103,15 @@ describe(
         outputIndex: pubOracle.refScript.outputIndex,
       };
 
-      // 2. Deploy ephemeral Mode 2 ManagedVault
+      // 2. Deploy ephemeral Mode 2 ManagedVault (explicit Preview networkDomain = computeNetworkDomain(2))
+      const previewNetworkDomain = computeNetworkDomain(2);
       const deployRes = await deployer.deployVault({
         shareMode: "Cip68Default",
         vaultKind: "sync",
         factoryRegistered: false,
         underlying: { kind: "Ada" },
         shareLabel: "svMGDPO",
+        networkDomain: previewNetworkDomain,
         maxTxValidityMs: 120_000n,
         maxRequestTtlMs: 30_000n,
         managed: {
@@ -154,7 +163,8 @@ describe(
       });
       assert.equal(unauthRes.status, 401, "Unauthenticated NAV snapshot push must return 401");
 
-      // 4. Create a dedicated external dependency UTxO (2 tADA) to test live spend-invalidation
+      // 4. Create a dedicated external dependency UTxO (2 tADA) on stranger.address so operator
+      //    Blaze coin selection during SyncDeposit/CheckpointNAV can NEVER accidentally spend it!
       const createDepPlan: TxPlan = {
         intent: "ManagedPullOracle.CreateExternalDep",
         inputs: [],
@@ -162,7 +172,7 @@ describe(
         referenceInputs: [],
         outputs: [
           {
-            address: operator.address,
+            address: stranger.address,
             value: { lovelace: 2_000_000n, assets: {} },
             datum: null,
             referenceScriptHash: null,
@@ -182,16 +192,26 @@ describe(
         proposalProcedures: [],
         donationLovelace: 0n,
       };
-      const depEval = await operator.adapter.buildAndEvaluate(createDepPlan);
-      const depTxHash = await operator.adapter.submitTx(await operator.adapter.signTx(depEval));
-      const depConf = await waitForTxConfirmedOnKupo(ctx, depTxHash, 0);
-      await waitForIndexerSlot(client, depConf.slot);
-      const depOutRefStr = `${depTxHash.toLowerCase()}#0`;
-      const excludedDeps = new Set([depOutRefStr]);
+      const depTxSummary = await buildVerifySubmit(
+        ctx,
+        operator,
+        "Managed.CreateExternalDep",
+        createDepPlan,
+        {
+          userCredentials: operator.wallet.userCredentials,
+          allowedUserStakeCredentials: operator.wallet.allowedUserStakeCredentials,
+          expectedMint: {},
+          allowedSigners: [operator.vkh],
+          allowedWithdrawZeroScripts: [],
+          networkId: 0,
+          maxFeeLovelace: 5_000_000n,
+        },
+      );
+      const depOutRefStr = `${depTxSummary.txHash.toLowerCase()}#0`;
 
       // 5. Publish signed 2-of-3 ValuationEnvelope via PullOracleNavPublisher -> HMAC-SHA256
       const attestor = createEd25519CommitteeAttestor({
-        networkDomain: computeNetworkDomain(2),
+        networkDomain: deployRes.config.terms.networkDomain,
         signers: [
           { index: 0, privateKeyPkcs8Der: m0.pkcs8Der },
           { index: 2, privateKeyPkcs8Der: m2.pkcs8Der },
@@ -228,7 +248,7 @@ describe(
         },
         { nowMs: pubNow },
       );
-      assert.equal(pubRes.kind, "published", `Expected published NAV snapshot, got ${JSON.stringify(pubRes)}`);
+      assert.equal(pubRes.kind, "submitted", `Expected submitted NAV snapshot, got ${JSON.stringify(pubRes)}`);
 
       const navAfterPub = await client.getNav(vaultId);
       assert.equal(navAfterPub.provenance, "pull_oracle");
@@ -243,8 +263,8 @@ describe(
       const envDep = decodeValuationEnvelope(
         decodePlutusData(hexToBytes(qDep.response.context.valuationEnvelopeCbor)),
       );
-      const { nowMs: depNow } = await getAnchoredNowMs(client);
-      const depWin = fitWindowToValidity(depNow, envDep.claims[0]!.validity);
+      const { nowMs: depNow, upperAnchorMs: depUpper } = await getAnchoredNowMs(client);
+      const depWin = fitWindowToValidity(depNow, depUpper, envDep.claims[0]!.validity);
 
       await buildVerifySubmit(
         ctx,
@@ -261,7 +281,6 @@ describe(
           userInputs: pickAdaInputs(
             await operator.adapter.getUtxosAt(operator.address),
             depGross + 5_000_000n,
-            excludedDeps,
           ),
           valuation: { envelope: envDep, refScript: pullOracleRef },
           txLower: depWin.txLower,
@@ -275,6 +294,7 @@ describe(
           expectedMint: { [share.assetKey]: qDep.local.shares },
           allowedSigners: [operator.vkh],
           allowedWithdrawZeroScripts: [syncLogic, pullOracleHash],
+          valuationValidatorScriptHash: pullOracleHash,
           networkId: 0,
           maxFeeLovelace: 5_000_000n,
         },
@@ -290,8 +310,8 @@ describe(
       const envCp = decodeValuationEnvelope(
         decodePlutusData(hexToBytes(rCp.context.valuationEnvelopeCbor)),
       );
-      const { nowMs: cpNow } = await getAnchoredNowMs(client);
-      const cpWin = fitWindowToValidity(cpNow, envCp.claims[0]!.validity);
+      const { nowMs: cpNow, upperAnchorMs: cpUpper } = await getAnchoredNowMs(client);
+      const cpWin = fitWindowToValidity(cpNow, cpUpper, envCp.claims[0]!.validity);
 
       await buildVerifySubmit(
         ctx,
@@ -303,6 +323,7 @@ describe(
           stateUtxo: buildStateUtxoFromRead(afterDep.onChainConfig, rCp),
           state: afterDep.onChainState,
           valuation: { envelope: envCp, refScript: pullOracleRef },
+          signers: [operator.vkh],
           txLower: cpWin.txLower,
           txUpper: cpWin.txUpper,
           slotConfig: CARDANO_SLOT_CONFIGS.preview,
@@ -312,31 +333,43 @@ describe(
           userCredentials: operator.wallet.userCredentials,
           allowedUserStakeCredentials: operator.wallet.allowedUserStakeCredentials,
           expectedMint: {},
-          allowedSigners: [],
+          allowedSigners: [operator.vkh],
           allowedWithdrawZeroScripts: [managedLogic, pullOracleHash],
+          managedLogicScriptHash: managedLogic,
+          valuationValidatorScriptHash: pullOracleHash,
           networkId: 0,
           maxFeeLovelace: 5_000_000n,
         },
       );
       await reconcileVaultOnChain(ctx, vaultId, "Managed.AfterCheckpointNAV", { sequence: 2n });
 
-      // 8. Spend the external dependency UTxO -> prove immediate indexer invalidation (`isStale === true`)
-      const opUtxos = await operator.adapter.getUtxosAt(operator.address);
-      const depUtxo = opUtxos.find(
+      // 8. Spend the external dependency UTxO from stranger wallet -> prove immediate indexer invalidation (`isStale === true`)
+      const strangerUtxos = await stranger.adapter.getUtxosAt(stranger.address);
+      const depUtxo = strangerUtxos.find(
         (u) => `${u.ref.transactionId.toLowerCase()}#${u.ref.outputIndex}` === depOutRefStr,
       );
-      assert.ok(depUtxo, `Expected external dependency UTxO ${depOutRefStr} on operator wallet`);
-      const spendDepEval = await operator.adapter.buildAndEvaluate({
-        ...createDepPlan,
-        intent: "ManagedPullOracle.SpendExternalDep",
-        inputs: [depUtxo],
-        outputs: [],
-      });
-      const spendDepTxHash = await operator.adapter.submitTx(
-        await operator.adapter.signTx(spendDepEval),
+      assert.ok(depUtxo, `Expected external dependency UTxO ${depOutRefStr} on stranger wallet`);
+      await buildVerifySubmit(
+        ctx,
+        stranger,
+        "Managed.SpendExternalDep",
+        {
+          ...createDepPlan,
+          intent: "ManagedPullOracle.SpendExternalDep",
+          inputs: [depUtxo],
+          outputs: [],
+          requiredSigners: [stranger.vkh],
+        },
+        {
+          userCredentials: stranger.wallet.userCredentials,
+          allowedUserStakeCredentials: stranger.wallet.allowedUserStakeCredentials,
+          expectedMint: {},
+          allowedSigners: [stranger.vkh],
+          allowedWithdrawZeroScripts: [],
+          networkId: 0,
+          maxFeeLovelace: 5_000_000n,
+        },
       );
-      const spendDepConf = await waitForTxConfirmedOnKupo(ctx, spendDepTxHash, 0);
-      await waitForIndexerSlot(client, spendDepConf.slot);
 
       const navInvalidated = await client.getNav(vaultId);
       assert.equal(
@@ -356,7 +389,7 @@ describe(
         valuation: async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context", "nav"] });
           const { nowMs: refNow } = await getAnchoredNowMs(client);
-          await navPublisher.runVault(
+          const refPub = await navPublisher.runVault(
             {
               vaultId,
               config: decodeConfigFromRead(r),
@@ -376,13 +409,18 @@ describe(
             },
             { nowMs: refNow },
           );
+          assert.equal(
+            refPub.kind,
+            "submitted",
+            `Expected refreshed NAV snapshot to submit, got ${JSON.stringify(refPub)}`,
+          );
           const fresh = await client.readVault(vaultId, { include: ["snapshot", "context", "nav"] });
           assert.ok(fresh.context?.valuationEnvelopeCbor, "Expected refreshed valuationEnvelopeCbor");
           const env = decodeValuationEnvelope(
             decodePlutusData(hexToBytes(fresh.context.valuationEnvelopeCbor)),
           );
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          const win = fitWindowToValidity(n, env.claims[0]!.validity);
+          const { nowMs: n, upperAnchorMs: u } = await getAnchoredNowMs(client);
+          const win = fitWindowToValidity(n, u, env.claims[0]!.validity);
           return {
             valuation: { envelope: env, refScript: pullOracleRef },
             validatorHash: pullOracleHash,

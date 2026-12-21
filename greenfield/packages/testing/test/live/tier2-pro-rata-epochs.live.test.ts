@@ -63,7 +63,7 @@ describe(
         underlying: { kind: "Ada" },
         shareLabel: "svEPOCH",
         maxTxValidityMs: 120_000n,
-        maxRequestTtlMs: 180_000n,
+        maxRequestTtlMs: 300_000n,
         epochDrainTimeoutMs: 120_000n,
         settlers: [{ kind: "Key", vkh: operator.vkh }],
         governance: {
@@ -133,7 +133,6 @@ describe(
         cfg: ConfigDatum,
         readRes: VaultReadResponse,
         validityWindowMs: bigint,
-        nowMs?: () => bigint,
       ): VaultKeeperConfig => ({
         vaultId,
         config: cfg,
@@ -144,7 +143,6 @@ describe(
           minRequestsToSeal: 1,
           sealIntervalMs: 0n,
         },
-        ...(nowMs ? { nowMs } : {}),
       });
 
       const depositGross = 20_000_000n;
@@ -157,7 +155,7 @@ describe(
           epochPhase: "EpochOpen",
           epochId: 0n,
         });
-        const { nowMs } = await getAnchoredNowMs(client);
+        const { upperAnchorMs } = await getAnchoredNowMs(client);
         await buildVerifySubmit(
           ctx,
           operator,
@@ -173,7 +171,7 @@ describe(
             settlerFee,
             controller: { kind: "Key", vkh: operator.vkh },
             refundAddress: operator.address,
-            deadlinePosixMs: nowMs + 175_000n,
+            deadlinePosixMs: upperAnchorMs + 285_000n,
             epochId: 0n,
             allowPartialFill: false,
             userInputs: pickAdaInputs(
@@ -199,8 +197,7 @@ describe(
 
         await runWorkerAndConfirm(ctx, "Epoch0.SealEpoch", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 75_000n, () => n));
+          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 100_000n));
         });
         await reconcileVaultOnChain(ctx, vaultId, "Epoch0.AfterSeal", {
           epochPhase: "EpochSealed",
@@ -209,8 +206,7 @@ describe(
 
         await runWorkerAndConfirm(ctx, "Epoch0.LockEpochReady", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 110_000n, () => n));
+          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 110_000n));
         });
         await reconcileVaultOnChain(ctx, vaultId, "Epoch0.AfterLockReady", {
           epochPhase: "EpochReady",
@@ -219,8 +215,7 @@ describe(
 
         await runWorkerAndConfirm(ctx, "Epoch0.BatchSettle", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          return batchWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 75_000n, () => n));
+          return batchWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 95_000n));
         });
         await reconcileVaultOnChain(ctx, vaultId, "Epoch0.AfterBatchSettle", {
           epochPhase: "EpochReady",
@@ -244,8 +239,7 @@ describe(
 
         await runWorkerAndConfirm(ctx, "Epoch0.CompleteEpoch", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 110_000n, () => n));
+          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 110_000n));
         });
         await reconcileVaultOnChain(ctx, vaultId, "Epoch0.AfterComplete", {
           epochPhase: "EpochOpen",
@@ -262,7 +256,7 @@ describe(
           epochId: 1n,
         });
         const allShares = pre.onChainState.economicSupply;
-        const { nowMs } = await getAnchoredNowMs(client);
+        const { upperAnchorMs } = await getAnchoredNowMs(client);
         const allUtxos = await operator.adapter.getUtxosAt(operator.address);
         await buildVerifySubmit(
           ctx,
@@ -279,7 +273,7 @@ describe(
             settlerFee,
             controller: { kind: "Key", vkh: operator.vkh },
             refundAddress: operator.address,
-            deadlinePosixMs: nowMs + 175_000n,
+            deadlinePosixMs: upperAnchorMs + 285_000n,
             epochId: 1n,
             allowPartialFill: true,
             userInputs: [
@@ -305,18 +299,15 @@ describe(
 
         await runWorkerAndConfirm(ctx, "Epoch1.SealEpoch", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 75_000n, () => n));
+          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 100_000n));
         });
         await runWorkerAndConfirm(ctx, "Epoch1.LockEpochReady", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 110_000n, () => n));
+          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 110_000n));
         });
         await runWorkerAndConfirm(ctx, "Epoch1.BatchSettle", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          return batchWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 75_000n, () => n));
+          return batchWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 95_000n));
         });
         await runWorkerAndConfirm(ctx, "Epoch1.DeliverClaims", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
@@ -324,8 +315,7 @@ describe(
         });
         await runWorkerAndConfirm(ctx, "Epoch1.CompleteEpoch", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 110_000n, () => n));
+          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 110_000n));
         });
         await reconcileVaultOnChain(ctx, vaultId, "Epoch1.AfterComplete", {
           epochPhase: "EpochOpen",
@@ -344,7 +334,7 @@ describe(
           epochPhase: "EpochOpen",
           epochId: 2n,
         });
-        const { nowMs } = await getAnchoredNowMs(client);
+        const { upperAnchorMs } = await getAnchoredNowMs(client);
         const abortReqTx = await buildVerifySubmit(
           ctx,
           operator,
@@ -360,7 +350,7 @@ describe(
             settlerFee,
             controller: { kind: "Key", vkh: operator.vkh },
             refundAddress: operator.address,
-            deadlinePosixMs: nowMs + 170_000n,
+            deadlinePosixMs: upperAnchorMs + 285_000n,
             epochId: 2n,
             allowPartialFill: false,
             userInputs: pickAdaInputs(
@@ -381,8 +371,7 @@ describe(
 
         await runWorkerAndConfirm(ctx, "Epoch2.SealEpoch", async () => {
           const r = await client.readVault(vaultId, { include: ["snapshot", "context"] });
-          const { nowMs: n } = await getAnchoredNowMs(client);
-          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 75_000n, () => n));
+          return epochWorker.runVault(mkKeeperCfg(decodeConfigFromRead(r), r, 100_000n));
         });
         const afterSeal = await reconcileVaultOnChain(ctx, vaultId, "Epoch2.AfterSeal", {
           epochPhase: "EpochSealed",
@@ -391,7 +380,7 @@ describe(
         assert.ok(afterSeal.onChainState.epoch?.sealedAt != null, "Sealed epoch must have sealedAt");
         const abortFloor =
           afterSeal.onChainState.epoch.sealedAt + afterSeal.onChainConfig.terms.maxRequestTtlMs;
-        await waitUntilChainTimeMs(client, abortFloor, "Epoch2.AbortEpochFloor");
+        await waitUntilChainTimeMs(client, abortFloor, "Epoch2.AbortEpochFloor", 480_000);
 
         // Stranger wallet runs with real Date.now() to verify minLowerFloor clamping under Preview lag
         const abortSummary = await runWorkerAndConfirm(

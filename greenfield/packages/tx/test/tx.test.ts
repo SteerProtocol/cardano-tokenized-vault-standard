@@ -71,6 +71,7 @@ import {
   createMockEd25519Keypair,
   cvsPresets,
   expectedStateAddress,
+  mergeSignerLists,
   mkValue,
   plGlobalTransferRedeemer,
   posixMsToSlot,
@@ -2617,7 +2618,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     assert.equal(zeroPlan.outputs[0]!.value.lovelace, configUtxo.value.lovelace);
     assert.equal(decodeConfigDatum(zeroPlan.outputs[0]!.datum!).storageLovelace, cfg.storageLovelace);
 
-    // 3. Explicit under-funded addedStorageLovelace WITH coinsPerUtxoByte throws actionable error
+    // 3. Explicit under-funded addedStorageLovelace throws (both with coinsPerUtxoByte AND positive without it)
     assert.throws(
       () =>
         buildProposeUpdateTx({
@@ -2633,8 +2634,97 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
         }),
       /below Conway min-UTxO requirement/,
     );
+    assert.throws(
+      () =>
+        buildProposeUpdateTx({
+          configUtxo,
+          config: cfg,
+          update,
+          addedStorageLovelace: 100n,
+          signers: [VKH_ADMIN],
+          txLower: 1_700_000_000_000n,
+          txUpper: 1_700_000_005_000n,
+        }),
+      /below Conway min-UTxO requirement/,
+    );
+    assert.throws(
+      () =>
+        buildProposeUpdateTx({
+          configUtxo,
+          config: cfg,
+          update,
+          addedStorageLovelace: -1n,
+          signers: [VKH_ADMIN],
+          txLower: 1_700_000_000_000n,
+          txUpper: 1_700_000_005_000n,
+        }),
+      /addedStorageLovelace out of bounds/,
+    );
 
-    // 4. Uniform `signers` / `adminSigners` aliases across all admin/role builders
+    // 3b. Pre-padded configUtxo returns minAdded=0n; extra asset + stake cred & invalid coinsPerUtxoByte<=0n
+    const paddedConfigUtxo = mkUtxo(
+      "05",
+      0,
+      {
+        paymentCredential: configAddr.paymentCredential,
+        stakeCredential: { type: "Inline", credential: { type: "VerificationKey", hash: VKH_ADMIN } },
+      },
+      mkValue(20_000_000n, {
+        [assetKey(H_VID, TOKEN_CONFIG_HEX)]: 1n,
+        [assetKey(H_FAC, H_VID)]: 1n,
+      }),
+      encodeConfigDatum(cfg),
+    );
+    assert.equal(
+      computeProposeUpdateMinAddedLovelace({ configUtxo: paddedConfigUtxo, config: cfg, update }),
+      0n,
+    );
+    assert.throws(
+      () =>
+        computeProposeUpdateMinAddedLovelace({
+          configUtxo,
+          config: cfg,
+          update,
+          coinsPerUtxoByte: 0n,
+        }),
+      /coinsPerUtxoByte/,
+    );
+    const explicitValidPlan = buildProposeUpdateTx({
+      configUtxo,
+      config: cfg,
+      update,
+      addedStorageLovelace: minAdded + 500_000n,
+      coinsPerUtxoByte: 4_310n,
+      signers: [VKH_ADMIN.toUpperCase()],
+      adminSigners: [VKH_ADMIN, VKH_SETTLER],
+      auth: { kind: "Key", vkh: VKH_ADMIN },
+      txLower: 1_700_000_000_000n,
+      txUpper: 1_700_000_005_000n,
+    });
+    assert.equal(explicitValidPlan.outputs[0]!.value.lovelace, configUtxo.value.lovelace + minAdded + 500_000n);
+    assert.deepEqual(explicitValidPlan.requiredSigners, [VKH_ADMIN, VKH_SETTLER]);
+
+    // 3b. Direct mergeSignerLists dedup (case-insensitive) & large-lovelace CBOR width convergence
+    assert.deepEqual(
+      mergeSignerLists([VKH_ADMIN.toUpperCase(), VKH_SETTLER], [VKH_ADMIN, VKH_SETTLER.toUpperCase()]),
+      [VKH_ADMIN, VKH_SETTLER],
+    );
+    const largeConfigUtxo = mkUtxo(
+      "05",
+      1,
+      configAddr,
+      mkValue(5_000_000_000n, { [assetKey(H_VID, TOKEN_CONFIG_HEX)]: 1n }),
+      encodeConfigDatum({ ...cfg, storageLovelace: 5_000_000_000n }),
+    );
+    const largeMinAdded = computeProposeUpdateMinAddedLovelace({
+      configUtxo: largeConfigUtxo,
+      config: { ...cfg, storageLovelace: 5_000_000_000n },
+      update,
+      coinsPerUtxoByte: 4_310n,
+    });
+    assert.equal(largeMinAdded, 0n);
+
+    // 4. Uniform `signers` / `adminSigners` aliases across all admin/role & async builders
     const pendingConfigUtxo = mkUtxo("06", 0, configAddr, autoOut.value, autoOut.datum);
 
     const cancelPlan = buildCancelUpdateTx({
@@ -2652,10 +2742,11 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
       newFlags: PAUSE_ENTRY,
       expiresAt: 1_700_001_000_000n,
       signers: [VKH_ADMIN],
+      pauseSigners: [VKH_ADMIN.toUpperCase(), VKH_SETTLER],
       txLower: 1_700_000_000_000n,
       txUpper: 1_700_000_010_000n,
     });
-    assert.deepEqual(pausePlan.requiredSigners, [VKH_ADMIN]);
+    assert.deepEqual(pausePlan.requiredSigners, [VKH_ADMIN, VKH_SETTLER]);
 
     const healthPlan = buildSetHealthTx({
       config: cfg,
@@ -2737,5 +2828,35 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
       signers: [VKH_ADMIN],
     });
     assert.deepEqual(regPlan.requiredSigners, [VKH_ADMIN]);
+
+    // 4b. Async recovery builders accept uniform `signers` alias too
+    const reqUtxo = mkUtxo(
+      "0e",
+      0,
+      { paymentCredential: { type: "Script", hash: MODS.requestGuard }, stakeCredential: null },
+      mkValue(5_000_000n),
+    );
+    const recReqPlan = buildRecoverRequestTx({
+      requestGuardHash: MODS.requestGuard,
+      requestUtxo: reqUtxo,
+      refundAddress: VK_USER_ADDR,
+      mode: "Cancel",
+      signers: [VKH_USER],
+    });
+    assert.deepEqual(recReqPlan.requiredSigners, [VKH_USER]);
+
+    const orphanEscrow = mkUtxo(
+      "0f",
+      0,
+      requestEscrowAddress(H_PLB, MODS.requestGuard),
+      mkValue(2_000_000n, { [USDM_KEY]: 1_000_000n }),
+    );
+    const recEscPlan = buildRecoverRequestEscrowTx({
+      requestGuardHash: MODS.requestGuard,
+      items: [{ escrowUtxo: orphanEscrow, refundAddress: PLB_USER_ADDR, cip113Protocol: CIP113_REF }],
+      mode: "Cancel",
+      signers: [VKH_USER],
+    });
+    assert.deepEqual(recEscPlan.requiredSigners, [VKH_USER]);
   });
 });

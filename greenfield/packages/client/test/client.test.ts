@@ -29,6 +29,7 @@ import {
   type SyncPreviewOp,
   type SyncQuoteItem,
   type VaultConfigDto,
+  type VaultContextDto,
   type VaultDetailResponse,
   type VaultMetaDto,
   type VaultNavReportDto,
@@ -2123,23 +2124,22 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     }
   });
 
-  it("verifiedSyncQuote supports includeContext: true to fetch context in one atomic readVault call", async () => {
+  it("verifiedSyncQuote supports includeContext: true, validates context coherence, and rejects missing/stale context", async () => {
     const sentBodies: Array<{ readonly include?: readonly string[] }> = [];
     const basis = makeBasis();
     const snapshot = makeDirectSnapshot();
     const nav = makeDirectNav(basis, snapshot.state.idleAssets);
     const baseResponse = buildHonestReadResponse("previewDeposit", 10_000_000n, snapshot, nav, basis);
-    const contextFixture = {
-      configRef: REF_1,
-      stateRef: REF_2,
-      metadataRef: null,
-      registryRef: null,
-      companionCustodyRefs: [],
+    const validContext: VaultContextDto = {
+      configUtxo: { utxoRef: REF_1, lovelace: "2000000", datumCbor: "d87980" },
+      stateUtxo: { utxoRef: basis.stateRef!, lovelace: "52000000", datumCbor: "d87980" },
+      metadataUtxo: null,
+      registryUtxo: null,
+      cip113CustodyUtxos: [],
       referenceScripts: {
         stateGuard: REF_1,
       },
-      registeredWithdrawScripts: [],
-      valuation: null,
+      valuationEnvelopeCbor: null,
     };
 
     const client = new CvsClient({
@@ -2151,24 +2151,213 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
         return new Response(
           JSON.stringify({
             ...baseResponse,
-            ...(includeContext ? { context: contextFixture } : {}),
+            ...(includeContext ? { context: validContext } : {}),
           }),
           { status: 200 },
         );
       },
     });
 
-    // Default behavior omits "context"
+    // Default and explicit includeContext: false omit "context"
     const withoutCtx = await client.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n);
     assert.deepEqual(sentBodies[0]?.include, ["snapshot", "nav"]);
     assert.equal(withoutCtx.response.context, undefined);
 
-    // Opt-in includeContext: true requests ["snapshot", "nav", "context"] and returns context
+    const falseCtx = await client.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, {
+      includeContext: false,
+    });
+    assert.deepEqual(sentBodies[1]?.include, ["snapshot", "nav"]);
+    assert.equal(falseCtx.response.context, undefined);
+
+    // Opt-in includeContext: true requests ["snapshot", "nav", "context"] and returns validated context
     const withCtx = await client.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, {
       includeContext: true,
     });
-    assert.deepEqual(sentBodies[1]?.include, ["snapshot", "nav", "context"]);
-    assert.deepEqual(withCtx.response.context, contextFixture);
+    assert.deepEqual(sentBodies[2]?.include, ["snapshot", "nav", "context"]);
+    assert.deepEqual(withCtx.response.context, validContext);
     assert.equal(withCtx.quote.gross, "10000000");
+
+    // Fail-closed: missing context when includeContext: true
+    const missingCtxClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () => new Response(JSON.stringify(baseResponse), { status: 200 }),
+    });
+    await assert.rejects(
+      () => missingCtxClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, { includeContext: true }),
+      /missing required context/,
+    );
+
+    // Fail-closed: stale context.stateUtxo.utxoRef !== basis.stateRef
+    const staleCtxClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            ...baseResponse,
+            context: {
+              ...validContext,
+              stateUtxo: { utxoRef: REF_2, lovelace: "52000000", datumCbor: "d87980" },
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => staleCtxClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, { includeContext: true }),
+      /does not match basis\.stateRef/,
+    );
+
+    // Fail-closed: mismatched context.configUtxo.utxoRef !== snapshot.config.utxoRef
+    const badCfgCtxClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            ...baseResponse,
+            snapshot: {
+              ...baseResponse.snapshot!,
+              config: {
+                ...baseResponse.snapshot!.config,
+                utxoRef: REF_1,
+              },
+            },
+            context: {
+              ...validContext,
+              configUtxo: { utxoRef: REF_2, lovelace: "2000000", datumCbor: "d87980" },
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => badCfgCtxClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, { includeContext: true }),
+      /does not match snapshot\.config\.utxoRef/,
+    );
+
+    // Opt-in includeContext: true accepts compliant vault_custody cip113CustodyUtxos entries
+    const validCustodyEntry = {
+      utxoRef: REF_2,
+      vaultId: H_VID,
+      role: "vault_custody" as const,
+      status: "unspent" as const,
+      pairedRef: null,
+      programmableLogicBase: H_FACTORY,
+      stakeScriptHash: H_SHARE_POLICY,
+      assetPolicy: H_ASSET_POLICY,
+      assetName: "5553444d",
+      quantity: "1000000",
+      lovelace: "2000000",
+    };
+    const validCustodyClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            ...baseResponse,
+            context: {
+              ...validContext,
+              cip113CustodyUtxos: [validCustodyEntry],
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    const withCustody = await validCustodyClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, {
+      includeContext: true,
+    });
+    assert.deepEqual(withCustody.response.context?.cip113CustodyUtxos, [validCustodyEntry]);
+
+    // Fail-closed: invalid cip113CustodyUtxos role rejected (e.g. non-normative "companion_custody")
+    const badRoleCustodyClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            ...baseResponse,
+            context: {
+              ...validContext,
+              cip113CustodyUtxos: [
+                {
+                  ...validCustodyEntry,
+                  role: "companion_custody",
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => badRoleCustodyClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, { includeContext: true }),
+      /Invalid context\.cip113CustodyUtxos\[0\]\.role/,
+    );
+
+    // Fail-closed: cross-vault cip113CustodyUtxos entry rejected
+    const badCustodyClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            ...baseResponse,
+            context: {
+              ...validContext,
+              cip113CustodyUtxos: [
+                {
+                  utxoRef: REF_2,
+                  vaultId: "ff".repeat(28),
+                  assetPolicy: H_ASSET_POLICY,
+                  assetName: "5553444d",
+                  quantity: "1000000",
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => badCustodyClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, { includeContext: true }),
+      /cip113CustodyUtxos\[0\]\.vaultId/,
+    );
+
+    // Fail-closed: malformed referenceScripts OutRef rejected
+    const badRefScriptsClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            ...baseResponse,
+            context: {
+              ...validContext,
+              referenceScripts: { stateGuard: "not-an-outref" },
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => badRefScriptsClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, { includeContext: true }),
+      /context\.referenceScripts\.stateGuard/,
+    );
+
+    // Fail-closed: malformed metadataUtxo rejected
+    const badMetaClient = new CvsClient({
+      baseUrl: "https://indexer.steer.finance",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            ...baseResponse,
+            context: {
+              ...validContext,
+              metadataUtxo: { utxoRef: REF_2, lovelace: "not-a-bigint" },
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    await assert.rejects(
+      () => badMetaClient.verifiedSyncQuote(H_VID, "previewDeposit", 10_000_000n, { includeContext: true }),
+      /Invalid UQty decimal string/,
+    );
   });
 });

@@ -255,7 +255,7 @@ function validateEpochId(epochId: string | bigint | number): string {
   return parseUQty(epochId).toString();
 }
 
-function validateOutRef(ref: string, fieldName: string): OutRefString {
+function validateOutRef(ref: unknown, fieldName: string): OutRefString {
   if (typeof ref !== "string" || !OUTREF_RE.test(ref)) {
     throw new Error(`Invalid ${fieldName} (expected "<64-hex>#<index>"): ${String(ref)}`);
   }
@@ -1289,6 +1289,120 @@ export class CvsClient {
     if (res.basis.stateRef === null) {
       throw new Error(`Active vault ${id} must have non-null basis.stateRef`);
     }
+    if (opts.includeContext) {
+      const ctxObj = res.context;
+      if (!isRecord(ctxObj)) {
+        throw new Error("VaultReadResponse missing required context when includeContext=true");
+      }
+      const validateContextUtxoRef = (raw: unknown, label: string): string => {
+        if (!isRecord(raw) || typeof raw.utxoRef !== "string") {
+          throw new Error(`VaultReadResponse ${label} must be an object with utxoRef`);
+        }
+        const outRef = validateOutRef(raw.utxoRef, `${label}.utxoRef`);
+        if (raw.address !== undefined && typeof raw.address !== "string") {
+          throw new Error(`Invalid ${label}.address`);
+        }
+        if (raw.lovelace !== undefined) {
+          parseUQty(raw.lovelace);
+        }
+        if (raw.datumCbor !== undefined && raw.datumCbor !== null) {
+          if (typeof raw.datumCbor !== "string" || !/^(?:[0-9a-fA-F]{2})+$/.test(raw.datumCbor)) {
+            throw new Error(`Invalid hex ${label}.datumCbor`);
+          }
+        }
+        if (raw.assets !== undefined) {
+          if (!isRecord(raw.assets)) {
+            throw new Error(`Invalid ${label}.assets map`);
+          }
+          for (const [assetId, qty] of Object.entries(raw.assets)) {
+            if (!/^[0-9a-fA-F]{56}\.(?:[0-9a-fA-F]{2})*$/.test(assetId)) {
+              throw new Error(`Invalid asset key in ${label}.assets: ${assetId}`);
+            }
+            parseUQty(qty);
+          }
+        }
+        return outRef;
+      };
+
+      const ctxConfigRef = validateContextUtxoRef(ctxObj.configUtxo, "context.configUtxo");
+      if (config.utxoRef !== undefined) {
+        const snapConfigRef = validateOutRef(config.utxoRef, "snapshot.config.utxoRef");
+        if (ctxConfigRef !== snapConfigRef) {
+          throw new Error(
+            `VaultReadResponse context.configUtxo.utxoRef (${ctxConfigRef}) does not match snapshot.config.utxoRef (${snapConfigRef})`,
+          );
+        }
+      }
+      const ctxStateRef = validateContextUtxoRef(ctxObj.stateUtxo, "context.stateUtxo");
+      if (ctxStateRef !== res.basis.stateRef.toLowerCase()) {
+        throw new Error(
+          `VaultReadResponse context.stateUtxo.utxoRef (${ctxStateRef}) does not match basis.stateRef (${res.basis.stateRef})`,
+        );
+      }
+      if (ctxObj.metadataUtxo === undefined) {
+        throw new Error("VaultReadResponse context.metadataUtxo must be null or UtxoRef");
+      }
+      if (ctxObj.metadataUtxo !== null) {
+        validateContextUtxoRef(ctxObj.metadataUtxo, "context.metadataUtxo");
+      }
+      if (ctxObj.registryUtxo !== undefined && ctxObj.registryUtxo !== null) {
+        validateContextUtxoRef(ctxObj.registryUtxo, "context.registryUtxo");
+      }
+      if (!Array.isArray(ctxObj.cip113CustodyUtxos)) {
+        throw new Error("VaultReadResponse context.cip113CustodyUtxos must be an array");
+      }
+      for (let i = 0; i < ctxObj.cip113CustodyUtxos.length; i++) {
+        const item = ctxObj.cip113CustodyUtxos[i];
+        if (!isRecord(item)) {
+          throw new Error(`VaultReadResponse context.cip113CustodyUtxos[${i}] must be an object`);
+        }
+        validateOutRef(item.utxoRef, `context.cip113CustodyUtxos[${i}].utxoRef`);
+        if (typeof item.vaultId !== "string" || item.vaultId.toLowerCase() !== id) {
+          throw new Error(
+            `VaultReadResponse context.cip113CustodyUtxos[${i}].vaultId mismatch: expected ${id}, got ${String(item.vaultId)}`,
+          );
+        }
+        if (
+          item.role !== "vault_custody" &&
+          item.role !== "request_escrow" &&
+          item.role !== "claim_escrow"
+        ) {
+          throw new Error(`Invalid context.cip113CustodyUtxos[${i}].role: ${String(item.role)}`);
+        }
+        if (item.status !== "unspent" && item.status !== "spent") {
+          throw new Error(`Invalid context.cip113CustodyUtxos[${i}].status: ${String(item.status)}`);
+        }
+        if (item.pairedRef !== null) {
+          validateOutRef(item.pairedRef, `context.cip113CustodyUtxos[${i}].pairedRef`);
+        }
+        for (const f of ["programmableLogicBase", "stakeScriptHash", "assetPolicy"] as const) {
+          if (typeof item[f] !== "string" || !HEX28_RE.test(item[f])) {
+            throw new Error(`Invalid context.cip113CustodyUtxos[${i}].${f}`);
+          }
+        }
+        if (typeof item.assetName !== "string" || !ASSET_NAME_HEX_RE.test(item.assetName)) {
+          throw new Error(`Invalid context.cip113CustodyUtxos[${i}].assetName`);
+        }
+        parseUQty(item.quantity);
+        parseUQty(item.lovelace);
+      }
+      if (!isRecord(ctxObj.referenceScripts)) {
+        throw new Error("VaultReadResponse context.referenceScripts must be an object");
+      }
+      for (const [k, v] of Object.entries(ctxObj.referenceScripts)) {
+        if (v !== null) {
+          validateOutRef(v, `context.referenceScripts.${k}`);
+        }
+      }
+      if (ctxObj.valuationEnvelopeCbor !== undefined && ctxObj.valuationEnvelopeCbor !== null) {
+        if (
+          typeof ctxObj.valuationEnvelopeCbor !== "string" ||
+          !/^(?:[0-9a-fA-F]{2})+$/.test(ctxObj.valuationEnvelopeCbor)
+        ) {
+          throw new Error("Invalid hex context.valuationEnvelopeCbor");
+        }
+      }
+    }
     if (!isValidBasisCursor(nav.basis) || !basisEqual(nav.basis, res.basis)) {
       throw new Error("NAV report basis does not match atomic read response basis");
     }
@@ -1458,6 +1572,14 @@ export class CvsClient {
         throw new Error(
           `ManagedVault sync quote requires "onchain_valuation" or "pull_oracle" provenance, got "${String(nav.provenance)}"`,
         );
+      }
+      if (opts.includeContext && nav.provenance === "pull_oracle") {
+        const envCbor = res.context?.valuationEnvelopeCbor;
+        if (typeof envCbor !== "string" || !/^(?:[0-9a-fA-F]{2})+$/.test(envCbor)) {
+          throw new Error(
+            "ManagedVault pull_oracle read response with includeContext=true missing valid context.valuationEnvelopeCbor",
+          );
+        }
       }
       if (!isRecord(nav.staleness) || typeof nav.staleness.isStale !== "boolean") {
         throw new Error("ManagedVault NAV missing staleness metadata");

@@ -2481,7 +2481,319 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
       manifest: fullManifest,
     });
 
-    // 1. deployVault succeeds even though every wallet UTxO is only 6 ADA (< ~17 ADA needed)
+    // 1. bootstrapFactory succeeds on fragmented pure-ADA UTxOs (e.g. 2 × 4 ADA = 8 ADA)
+    {
+      const facLive: Utxo[] = [
+        {
+          ref: { transactionId: "51".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(4_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+        {
+          ref: { transactionId: "52".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(4_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+        {
+          ref: { transactionId: "53".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(5_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+      ];
+      const facInner = new InMemoryMockTxAdapter({
+        utxos: facLive,
+        keypairs: [kp],
+        networkId: 0,
+        slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+      });
+      const facPlans: TxPlan[] = [];
+      const facAdapter: TxAdapter = {
+        name: "frag-factory-mock",
+        getProtocolParameters: () => facInner.getProtocolParameters(),
+        getUtxosAt: (addr) => facInner.getUtxosAt(addr),
+        buildAndEvaluate: (plan) => {
+          facPlans.push(plan);
+          return facInner.buildAndEvaluate(plan);
+        },
+        signTx: (ev) => facInner.signTx(ev),
+        submitTx: (s) => facInner.submitTx(s),
+      };
+      const facDeployer = new CvsDeployer({
+        adapter: facAdapter,
+        blueprint: BLUEPRINT,
+        blueprintHash: BLUEPRINT_HASH,
+        compilerVersion: COMPILER_VERSION,
+        network: "preprod",
+        networkId: 0,
+        payerAddress: payerAddr,
+        payerKeyHash: kp.vkh,
+        holderAddress: holderAddr,
+        manifest: { ...fullManifest, factory: undefined },
+      });
+      const facRes = await facDeployer.bootstrapFactory({ publishFactoryMintRef: false });
+      assert.equal(facRes.skipped, false);
+      assert.ok(facPlans[0]!.inputs.length >= 2, "Expected fragmented bootstrapFactory to combine >= 2 UTxOs");
+      assert.ok(facPlans[0]!.collateralInputs.length >= 1, "Expected non-empty collateral on fragmented bootstrapFactory");
+    }
+
+    // 2. [10 ADA, 9 ADA, 5 ADA] preserves SMALLEST qualifying 5 ADA UTxO as disjoint collateral!
+    {
+      const asymLive: Utxo[] = [
+        {
+          ref: { transactionId: "54".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(10_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+        {
+          ref: { transactionId: "55".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(9_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+        {
+          ref: { transactionId: "56".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(5_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+      ];
+      const asymInner = new InMemoryMockTxAdapter({
+        utxos: asymLive,
+        keypairs: [kp],
+        networkId: 0,
+        slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+      });
+      const asymPlans: TxPlan[] = [];
+      const asymAdapter: TxAdapter = {
+        name: "asym-mock",
+        getProtocolParameters: () => asymInner.getProtocolParameters(),
+        getUtxosAt: (addr) => asymInner.getUtxosAt(addr),
+        buildAndEvaluate: (plan) => {
+          asymPlans.push(plan);
+          return asymInner.buildAndEvaluate(plan);
+        },
+        signTx: (ev) => asymInner.signTx(ev),
+        submitTx: (s) => asymInner.submitTx(s),
+      };
+      const asymDeployer = new CvsDeployer({
+        adapter: asymAdapter,
+        blueprint: BLUEPRINT,
+        blueprintHash: BLUEPRINT_HASH,
+        compilerVersion: COMPILER_VERSION,
+        network: "preprod",
+        networkId: 0,
+        payerAddress: payerAddr,
+        payerKeyHash: kp.vkh,
+        holderAddress: holderAddr,
+        manifest: fullManifest,
+      });
+      await asymDeployer.deployVault({
+        shareLabel: "asADA",
+        underlying: { kind: "Ada" },
+        shareMode: "Cip68Default",
+        vaultKind: "sync",
+        publishIssuanceRefScript: false,
+      });
+      const asymPlan = asymPlans[0]!;
+      assert.equal(asymPlan.inputs.length, 2, "Should spend [10 ADA, 9 ADA] and preserve 5 ADA collateral");
+      assert.equal(asymPlan.collateralInputs.length, 1);
+      assert.equal(asymPlan.collateralInputs[0]!.value.lovelace, 5_000_000n);
+    }
+
+    // 3. Tight wallet [4, 4, 4, 4, 4] ADA falls back to non-empty collateral cleanly
+    {
+      const tightLive: Utxo[] = Array.from({ length: 5 }, (_, i) => ({
+        ref: { transactionId: `${(0x70 + i).toString(16).padStart(2, "0")}`.repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(4_000_000n),
+        datum: null,
+        referenceScriptHash: null,
+      }));
+      const tightInner = new InMemoryMockTxAdapter({
+        utxos: tightLive,
+        keypairs: [kp],
+        networkId: 0,
+        slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+      });
+      const tightPlans: TxPlan[] = [];
+      const tightAdapter: TxAdapter = {
+        name: "tight-mock",
+        getProtocolParameters: () => tightInner.getProtocolParameters(),
+        getUtxosAt: (addr) => tightInner.getUtxosAt(addr),
+        buildAndEvaluate: (plan) => {
+          tightPlans.push(plan);
+          return tightInner.buildAndEvaluate(plan);
+        },
+        signTx: (ev) => tightInner.signTx(ev),
+        submitTx: (s) => tightInner.submitTx(s),
+      };
+      const tightDeployer = new CvsDeployer({
+        adapter: tightAdapter,
+        blueprint: BLUEPRINT,
+        blueprintHash: BLUEPRINT_HASH,
+        compilerVersion: COMPILER_VERSION,
+        network: "preprod",
+        networkId: 0,
+        payerAddress: payerAddr,
+        payerKeyHash: kp.vkh,
+        holderAddress: holderAddr,
+        manifest: fullManifest,
+      });
+      await tightDeployer.deployVault({
+        shareLabel: "tgADA",
+        underlying: { kind: "Ada" },
+        shareMode: "Cip68Default",
+        vaultKind: "sync",
+        publishIssuanceRefScript: false,
+      });
+      assert.ok(tightPlans[0]!.collateralInputs.length >= 1, "Tight wallet must still attach pure-ADA collateral");
+    }
+
+    // 3b. Sub-3-ADA fragments [2.5 ADA × 8] exercise multi-UTxO collateral fallback (2 inputs >= 3 ADA)
+    {
+      const microLive: Utxo[] = Array.from({ length: 8 }, (_, i) => ({
+        ref: { transactionId: `${(0x78 + i).toString(16).padStart(2, "0")}`.repeat(32), outputIndex: 0 },
+        address: payerAddr,
+        value: mkValue(2_500_000n),
+        datum: null,
+        referenceScriptHash: null,
+      }));
+      const microInner = new InMemoryMockTxAdapter({
+        utxos: microLive,
+        keypairs: [kp],
+        networkId: 0,
+        slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+      });
+      const microPlans: TxPlan[] = [];
+      const microAdapter: TxAdapter = {
+        name: "micro-mock",
+        getProtocolParameters: () => microInner.getProtocolParameters(),
+        getUtxosAt: (addr) => microInner.getUtxosAt(addr),
+        buildAndEvaluate: (plan) => {
+          microPlans.push(plan);
+          return microInner.buildAndEvaluate(plan);
+        },
+        signTx: (ev) => microInner.signTx(ev),
+        submitTx: (s) => microInner.submitTx(s),
+      };
+      const microDeployer = new CvsDeployer({
+        adapter: microAdapter,
+        blueprint: BLUEPRINT,
+        blueprintHash: BLUEPRINT_HASH,
+        compilerVersion: COMPILER_VERSION,
+        network: "preprod",
+        networkId: 0,
+        payerAddress: payerAddr,
+        payerKeyHash: kp.vkh,
+        holderAddress: holderAddr,
+        manifest: fullManifest,
+      });
+      await microDeployer.deployVault({
+        shareLabel: "mcADA",
+        underlying: { kind: "Ada" },
+        shareMode: "Cip68Default",
+        vaultKind: "sync",
+        publishIssuanceRefScript: false,
+      });
+      assert.equal(microPlans[0]!.collateralInputs.length, 2, "2.5 ADA fragments must combine 2 inputs for >= 3 ADA collateral");
+    }
+
+    // 3c. High collateralPercentage (200%) + elevated coinsPerUtxoByte (8620) respects Check 6 maxCollateralLovelace
+    {
+      const highParamUtxos: Utxo[] = [
+        {
+          ref: { transactionId: "7a".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(30_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+        {
+          ref: { transactionId: "7b".repeat(32), outputIndex: 0 },
+          address: payerAddr,
+          value: mkValue(6_000_000n),
+          datum: null,
+          referenceScriptHash: null,
+        },
+      ];
+      const highInner = new InMemoryMockTxAdapter({
+        utxos: highParamUtxos,
+        keypairs: [kp],
+        networkId: 0,
+        slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+      });
+      const highPlans: TxPlan[] = [];
+      const highAdapter: TxAdapter = {
+        name: "high-pparams-mock",
+        async getProtocolParameters() {
+          const base = await highInner.getProtocolParameters();
+          return {
+            ...base,
+            coinsPerUtxoByte: 8_620n,
+            collateralPercentage: 200,
+          };
+        },
+        getUtxosAt: (addr) => highInner.getUtxosAt(addr),
+        buildAndEvaluate: (plan) => {
+          highPlans.push(plan);
+          return highInner.buildAndEvaluate(plan);
+        },
+        signTx: (ev) => highInner.signTx(ev),
+        submitTx: (s) => highInner.submitTx(s),
+      };
+      const highDeployer = new CvsDeployer({
+        adapter: highAdapter,
+        blueprint: BLUEPRINT,
+        blueprintHash: BLUEPRINT_HASH,
+        compilerVersion: COMPILER_VERSION,
+        network: "preprod",
+        networkId: 0,
+        payerAddress: payerAddr,
+        payerKeyHash: kp.vkh,
+        holderAddress: holderAddr,
+        manifest: fullManifest,
+      });
+      await highDeployer.deployVault({
+        shareLabel: "hpADA",
+        underlying: { kind: "Ada" },
+        shareMode: "Cip68Default",
+        vaultKind: "sync",
+        publishIssuanceRefScript: false,
+      });
+      assert.ok(highPlans[0]!.collateralInputs.length >= 1, "High-pparam deploy must attach valid collateral");
+    }
+
+    // 4. Rejects explicitSeed not owned by payerAddress
+    await assert.rejects(
+      () =>
+        deployer.deployVault({
+          shareLabel: "fgADA",
+          underlying: { kind: "Ada" },
+          shareMode: "Cip68Default",
+          vaultKind: "sync",
+          publishIssuanceRefScript: false,
+          seedUtxo: {
+            ref: { transactionId: "88".repeat(32), outputIndex: 0 },
+            address: holderAddr,
+            value: mkValue(25_000_000n),
+            datum: null,
+            referenceScriptHash: null,
+          },
+        }),
+      /does not belong to payerAddress/,
+    );
+
+    // 5. deployVault succeeds even though every wallet UTxO is only 6 ADA (< ~17 ADA needed)
     const vaultRes = await deployer.deployVault({
       shareLabel: "fvADA",
       underlying: { kind: "Ada" },

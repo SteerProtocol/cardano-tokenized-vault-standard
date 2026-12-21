@@ -2014,6 +2014,8 @@ export interface RecoverRequestParams {
   readonly refundAddress: Address;
   readonly mode: "Cancel" | "ExpiryRefund";
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
+  /** Uniform signer list alias (merged with `controllerSigner` when both are provided). */
+  readonly signers?: readonly Hash28[];
   readonly controllerSigner?: Hash28;
   readonly cip113Protocol?: Cip113ProtocolRef;
   readonly cip113?: Cip113AssetContext;
@@ -2088,7 +2090,7 @@ export function buildRecoverRequestTx(p: RecoverRequestParams): TxPlan {
       plbScriptHashes: collectPlbBases({ extraProtocols }),
     },
     p.auth,
-    [p.controllerSigner],
+    mergeSignerLists(p.signers, p.controllerSigner !== undefined ? [p.controllerSigner] : undefined),
   );
 
   if (p.pairedEscrowUtxo) {
@@ -2130,6 +2132,8 @@ export interface RecoverRequestEscrowParams {
   readonly items: readonly RecoverRequestEscrowItem[];
   readonly mode?: "Cancel" | "ExpiryRefund";
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
+  /** Uniform signer list alias (merged with `controllerSigners` when both are provided). */
+  readonly signers?: readonly Hash28[];
   readonly controllerSigners?: readonly Hash28[];
   readonly cip113Protocol?: Cip113ProtocolRef;
   readonly cip113Asset?: Cip113AssetContext;
@@ -2232,7 +2236,7 @@ export function buildRecoverRequestEscrowTx(p: RecoverRequestEscrowParams): TxPl
       plbScriptHashes: collectPlbBases({ cip113: p.cip113, extraProtocols }),
     },
     p.auth,
-    p.controllerSigners,
+    mergeSignerLists(p.signers, p.controllerSigners),
   );
 
   wireCip113PlbSpend({
@@ -2278,6 +2282,8 @@ export interface SettleBatchParams {
   readonly settlerRewardAddress?: Address;
   readonly settlerRewardMinLovelace?: bigint;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
+  /** Uniform signer list alias (merged with `settlerSigners` when both are provided). */
+  readonly signers?: readonly Hash28[];
   readonly settlerSigners?: readonly Hash28[];
   readonly companionCustodyInputs?: readonly Utxo[];
   readonly valuation?: ValuationTxInput;
@@ -2869,7 +2875,7 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
       }),
     },
     p.auth,
-    p.settlerSigners,
+    mergeSignerLists(p.signers, p.settlerSigners),
   );
 
   // Unified CIP-113 PLB wiring (handles zero-idleDelta netted batches AND both underlying/share rails!)
@@ -4133,14 +4139,49 @@ export function buildSetHealthTx(params: SetHealthParams): TxPlan {
   };
 }
 
-function mergeSignerLists(
+export function mergeSignerLists(
   primary?: readonly Hash28[],
   alias?: readonly Hash28[],
 ): readonly Hash28[] | undefined {
   if (!primary?.length && !alias?.length) return undefined;
-  if (!primary?.length) return alias;
-  if (!alias?.length) return primary;
-  return [...primary, ...alias];
+  const combined: Hash28[] = [];
+  for (const list of [primary, alias]) {
+    if (!list) continue;
+    for (const signer of list) {
+      if (!combined.some((existing) => hexEq(existing, signer))) {
+        combined.push(signer.toLowerCase());
+      }
+    }
+  }
+  return combined.length > 0 ? combined : undefined;
+}
+
+function computeExactOutputMinLovelaceForValue(params: {
+  readonly address: Address;
+  readonly lovelace: bigint;
+  readonly assets?: Readonly<Record<string, bigint>>;
+  readonly datum?: PlutusData | null;
+  readonly coinsPerUtxoByte: bigint;
+  readonly networkId: CardanoNetworkId;
+}): bigint {
+  if (params.coinsPerUtxoByte <= 0n) {
+    throw new Error(
+      `computeProposeUpdateMinAddedLovelace: coinsPerUtxoByte must be positive (got ${params.coinsPerUtxoByte})`,
+    );
+  }
+  const normalizedAssets = params.assets
+    ? mergeValues(mkValue(0n), mkValue(0n, params.assets)).assets
+    : {};
+  const encodedArr = encodeConwayTxOutputsCbor(params.networkId, [
+    {
+      address: params.address,
+      value: mkValue(params.lovelace, normalizedAssets),
+      datum: params.datum ?? null,
+      referenceScript: null,
+    },
+  ]);
+  const outputCborByteLen = encodedArr.length - 1;
+  return params.coinsPerUtxoByte * BigInt(160 + outputCborByteLen);
 }
 
 /**
@@ -4156,16 +4197,25 @@ export function computeProposeUpdateMinAddedLovelace(params: {
   readonly networkId?: CardanoNetworkId;
 }): bigint {
   const coinsPerUtxoByte = params.coinsPerUtxoByte ?? DEFAULT_COINS_PER_UTXO_BYTE;
+  if (coinsPerUtxoByte <= 0n) {
+    throw new Error(
+      `computeProposeUpdateMinAddedLovelace: coinsPerUtxoByte must be positive (got ${coinsPerUtxoByte})`,
+    );
+  }
   const networkId = params.networkId ?? 0;
   let added = 0n;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
+    if (!validUQty(params.config.storageLovelace + added)) {
+      throw new Error("ProposeUpdate addedStorageLovelace out of bounds");
+    }
     const candidateCfg: ConfigDatum = {
       ...params.config,
       pendingUpdate: params.update,
       storageLovelace: params.config.storageLovelace + added,
     };
-    const minOut = computeOutputMinLovelace({
+    const minOut = computeExactOutputMinLovelaceForValue({
       address: params.configUtxo.address,
+      lovelace: params.configUtxo.value.lovelace + added,
       assets: params.configUtxo.value.assets,
       datum: encodeConfigDatum(candidateCfg),
       coinsPerUtxoByte,
@@ -4176,6 +4226,9 @@ export function computeProposeUpdateMinAddedLovelace(params: {
       return needed;
     }
     added = needed;
+  }
+  if (!validUQty(params.config.storageLovelace + added)) {
+    throw new Error("ProposeUpdate addedStorageLovelace out of bounds");
   }
   return added;
 }
@@ -4220,21 +4273,11 @@ export function buildProposeUpdateTx(params: ProposeUpdateParams): TxPlan {
       `ProposeUpdate executableAfter (${params.update.executableAfter}) must be >= txUpper + timelockDelayMs (${txUpper + params.config.governance.timelockDelayMs})`,
     );
   }
-  const minAdded = computeProposeUpdateMinAddedLovelace({
-    configUtxo: params.configUtxo,
-    config: params.config,
-    update: params.update,
-    coinsPerUtxoByte: params.coinsPerUtxoByte,
-    networkId: params.networkId,
-  });
-  const added = params.addedStorageLovelace ?? minAdded;
-  if (added < 0n || !validUQty(params.config.storageLovelace + added)) {
+  if (
+    params.addedStorageLovelace !== undefined &&
+    (params.addedStorageLovelace < 0n || !validUQty(params.config.storageLovelace + params.addedStorageLovelace))
+  ) {
     throw new Error("ProposeUpdate addedStorageLovelace out of bounds");
-  }
-  if (params.addedStorageLovelace !== undefined && params.coinsPerUtxoByte !== undefined && added < minAdded) {
-    throw new Error(
-      `ProposeUpdate addedStorageLovelace (${added}) is below Conway min-UTxO requirement (${minAdded} lovelace needed at coinsPerUtxoByte=${params.coinsPerUtxoByte}); omit addedStorageLovelace to auto-size or pass >= ${minAdded}`,
-    );
   }
 
   validatePresetConfig({
@@ -4255,18 +4298,61 @@ export function buildProposeUpdateTx(params: ProposeUpdateParams): TxPlan {
     throw new Error("ProposeUpdate violates immutable vault fields");
   }
 
+  // Skip min-UTxO calculation only for explicit `addedStorageLovelace: 0n` without `coinsPerUtxoByte`
+  // (preserves synthetic/pre-padded compatibility while validating all auto-sized or positive top-ups).
+  const skipMinCheck =
+    params.addedStorageLovelace === 0n && params.coinsPerUtxoByte === undefined;
+  const minAdded = skipMinCheck
+    ? 0n
+    : computeProposeUpdateMinAddedLovelace({
+        configUtxo: params.configUtxo,
+        config: params.config,
+        update: params.update,
+        coinsPerUtxoByte: params.coinsPerUtxoByte,
+        networkId: params.networkId,
+      });
+  const added = params.addedStorageLovelace ?? minAdded;
+  if (added < 0n || !validUQty(params.config.storageLovelace + added)) {
+    throw new Error("ProposeUpdate addedStorageLovelace out of bounds");
+  }
+  if (!skipMinCheck && added < minAdded) {
+    const rate = params.coinsPerUtxoByte ?? DEFAULT_COINS_PER_UTXO_BYTE;
+    throw new Error(
+      `ProposeUpdate addedStorageLovelace (${added}) is below Conway min-UTxO requirement (${minAdded} lovelace needed at coinsPerUtxoByte=${rate}); omit addedStorageLovelace to auto-size or pass >= ${minAdded}`,
+    );
+  }
+
   const nextCfg: ConfigDatum = {
     ...params.config,
     pendingUpdate: params.update,
     storageLovelace: params.config.storageLovelace + added,
   };
+  const nextCfgDatum = encodeConfigDatum(nextCfg);
+  if (!skipMinCheck && params.addedStorageLovelace !== undefined) {
+    const rate = params.coinsPerUtxoByte ?? DEFAULT_COINS_PER_UTXO_BYTE;
+    const actualLovelace = params.configUtxo.value.lovelace + added;
+    const actualMinOut = computeExactOutputMinLovelaceForValue({
+      address: params.configUtxo.address,
+      lovelace: actualLovelace,
+      assets: params.configUtxo.value.assets,
+      datum: nextCfgDatum,
+      coinsPerUtxoByte: rate,
+      networkId: params.networkId ?? 0,
+    });
+    if (actualLovelace < actualMinOut) {
+      const actualMinAdded = actualMinOut - params.configUtxo.value.lovelace;
+      throw new Error(
+        `ProposeUpdate addedStorageLovelace (${added}) is below Conway min-UTxO requirement (${actualMinAdded} lovelace needed at coinsPerUtxoByte=${rate})`,
+      );
+    }
+  }
 
   const inputs: Utxo[] = [params.configUtxo];
   const outputs: PlannedOutput[] = [
     {
       address: params.configUtxo.address,
       value: addAssetToValue(params.configUtxo.value, { kind: "Ada" }, added),
-      datum: encodeConfigDatum(nextCfg),
+      datum: nextCfgDatum,
       referenceScriptHash: null,
     },
   ];

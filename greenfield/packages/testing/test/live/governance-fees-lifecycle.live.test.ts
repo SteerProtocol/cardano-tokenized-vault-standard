@@ -44,6 +44,39 @@ import {
   type LivePreviewContext,
 } from "../../src/live/harness.ts";
 
+function anchoredWindow(
+  nowMs: bigint,
+  upperAnchorMs: bigint,
+  opts: {
+    readonly minLower?: bigint;
+    readonly maxWidthMs?: bigint;
+    readonly upperLeadMs?: bigint;
+    readonly alignLowerToSecond?: boolean;
+  } = {},
+): { readonly txLower: bigint; readonly txUpper: bigint } {
+  const upperLeadMs = opts.upperLeadMs ?? 120_000n;
+  let txLower = upperAnchorMs > nowMs ? nowMs : nowMs - 15_000n;
+  if (opts.minLower !== undefined && txLower < opts.minLower) {
+    txLower = opts.minLower;
+  }
+  if (opts.maxWidthMs !== undefined) {
+    const minLowerForHeadroom = upperAnchorMs + 30_000n - opts.maxWidthMs;
+    if (txLower < minLowerForHeadroom && minLowerForHeadroom <= upperAnchorMs) {
+      txLower = minLowerForHeadroom;
+    }
+  }
+  if (opts.alignLowerToSecond) {
+    // Round UP to whole second so aligned lower never drops below minLower
+    txLower = ((txLower + 999n) / 1_000n) * 1_000n;
+  }
+  const baseUpper = upperAnchorMs > txLower ? upperAnchorMs : txLower;
+  let txUpper = baseUpper + upperLeadMs;
+  if (opts.maxWidthMs !== undefined && txUpper - txLower > opts.maxWidthMs) {
+    txUpper = txLower + opts.maxWidthMs;
+  }
+  return { txLower, txUpper };
+}
+
 describe(
   "Live Preview: Governance, Pause, Fees, Health Transitions & Lifecycle Close",
   { skip: !isLivePreviewEnabled(), timeout: 1_200_000 },
@@ -124,7 +157,11 @@ describe(
         });
         const cfgDep = decodeConfigFromRead(qDep.response);
         const stDep = decodeStateFromRead(qDep.response);
-        const { nowMs } = await getAnchoredNowMs(client);
+        const { nowMs, upperAnchorMs } = await getAnchoredNowMs(client);
+        const depWin = anchoredWindow(nowMs, upperAnchorMs, {
+          minLower: stDep.fees?.lastFeeTimestamp,
+          maxWidthMs: 115_000n,
+        });
 
         await buildVerifySubmit(
           ctx,
@@ -142,8 +179,8 @@ describe(
               await operator.adapter.getUtxosAt(operator.address),
               depGross + 5_000_000n,
             ),
-            txLower: nowMs - 20_000n,
-            txUpper: nowMs + 90_000n,
+            txLower: depWin.txLower,
+            txUpper: depWin.txUpper,
             slotConfig: CARDANO_SLOT_CONFIGS.preview,
             globalRefs: ctx.mergedGlobalRefs(qDep.response, extraRefs),
           }),
@@ -164,7 +201,8 @@ describe(
 
         // TopUpReserve (+2 tADA)
         const topupAdded = 2_000_000n;
-        const { nowMs: nowTop } = await getAnchoredNowMs(client);
+        const { nowMs: nowTop, upperAnchorMs: upperTop } = await getAnchoredNowMs(client);
+        const topWin = anchoredWindow(nowTop, upperTop);
         await buildVerifySubmit(
           ctx,
           operator,
@@ -175,8 +213,8 @@ describe(
             stateUtxo: buildStateUtxoFromRead(afterDep.onChainConfig, afterDep.readRes),
             state: afterDep.onChainState,
             addedLovelace: topupAdded,
-            txLower: nowTop - 20_000n,
-            txUpper: nowTop + 90_000n,
+            txLower: topWin.txLower,
+            txUpper: topWin.txUpper,
             slotConfig: CARDANO_SLOT_CONFIGS.preview,
             globalRefs: ctx.mergedGlobalRefs(afterDep.readRes, extraRefs),
           }),
@@ -236,7 +274,8 @@ describe(
       {
         const pre = await reconcileVaultOnChain(ctx, vaultId, "PrePause");
         const allFlags = PAUSE_ENTRY | PAUSE_EXIT | PAUSE_STRATEGY | PAUSE_ASYNC_REQUEST;
-        const { nowMs } = await getAnchoredNowMs(client);
+        const { nowMs, upperAnchorMs } = await getAnchoredNowMs(client);
+        const pauseWin = anchoredWindow(nowMs, upperAnchorMs);
 
         await buildVerifySubmit(
           ctx,
@@ -248,10 +287,10 @@ describe(
             stateUtxo: buildStateUtxoFromRead(pre.onChainConfig, pre.readRes),
             state: pre.onChainState,
             newFlags: allFlags,
-            expiresAt: nowMs + 480_000n,
+            expiresAt: pauseWin.txUpper + 390_000n,
             signers: [operator.vkh],
-            txLower: nowMs - 20_000n,
-            txUpper: nowMs + 90_000n,
+            txLower: pauseWin.txLower,
+            txUpper: pauseWin.txUpper,
             slotConfig: CARDANO_SLOT_CONFIGS.preview,
             globalRefs: ctx.mergedGlobalRefs(pre.readRes, extraRefs),
           }),
@@ -271,7 +310,11 @@ describe(
         });
 
         // Negative live Plutus evaluation: deposit MUST fail while paused
-        const { nowMs: nowNeg } = await getAnchoredNowMs(client);
+        const { nowMs: nowNeg, upperAnchorMs: upperNeg } = await getAnchoredNowMs(client);
+        const negPauseWin = anchoredWindow(nowNeg, upperNeg, {
+          minLower: afterPause.onChainState.fees?.lastFeeTimestamp,
+          maxWidthMs: 115_000n,
+        });
         const illegalDepPlan = buildSyncTx({
           config: afterPause.onChainConfig,
           configRef: buildConfigRefFromRead(afterPause.readRes),
@@ -281,8 +324,8 @@ describe(
           receiver: operator.address,
           receiverLovelace: 2_000_000n,
           userInputs: pickAdaInputs(await operator.adapter.getUtxosAt(operator.address), 10_000_000n),
-          txLower: nowNeg - 20_000n,
-          txUpper: nowNeg + 90_000n,
+          txLower: negPauseWin.txLower,
+          txUpper: negPauseWin.txUpper,
           slotConfig: CARDANO_SLOT_CONFIGS.preview,
           globalRefs: ctx.mergedGlobalRefs(afterPause.readRes, extraRefs),
         });
@@ -292,7 +335,8 @@ describe(
         );
 
         // ClearPause
-        const { nowMs: nowClr } = await getAnchoredNowMs(client);
+        const { nowMs: nowClr, upperAnchorMs: upperClr } = await getAnchoredNowMs(client);
+        const clrWin = anchoredWindow(nowClr, upperClr);
         await buildVerifySubmit(
           ctx,
           operator,
@@ -305,8 +349,8 @@ describe(
             newFlags: 0,
             expiresAt: null,
             signers: [operator.vkh],
-            txLower: nowClr - 20_000n,
-            txUpper: nowClr + 90_000n,
+            txLower: clrWin.txLower,
+            txUpper: clrWin.txUpper,
             slotConfig: CARDANO_SLOT_CONFIGS.preview,
             globalRefs: ctx.mergedGlobalRefs(afterPause.readRes, extraRefs),
           }),
@@ -320,60 +364,67 @@ describe(
             maxFeeLovelace: 5_000_000n,
           },
         );
-        await reconcileVaultOnChain(ctx, vaultId, "AfterClearPause", {
+        const afterClear = await reconcileVaultOnChain(ctx, vaultId, "AfterClearPause", {
           sequence: 4n,
           pauseFlags: 0,
         });
 
-        // Post-ClearPause SyncDeposit succeeds cleanly
+        // Post-ClearPause SyncDeposit succeeds cleanly (anchor quote asOfPosixMs to txLower to prevent management-fee drift)
+        const { nowMs: nowA, upperAnchorMs: upperA } = await getAnchoredNowMs(client);
+        const postClearWin = anchoredWindow(nowA, upperA, {
+          minLower: afterClear.onChainState.fees?.lastFeeTimestamp,
+          maxWidthMs: 115_000n,
+          alignLowerToSecond: true,
+        });
         const qAfter = await client.verifiedSyncQuote(vaultId, "previewDeposit", 5_000_000n, {
           includeContext: true,
+          asOfPosixMs: Number(postClearWin.txLower),
         });
         const cfgA = decodeConfigFromRead(qAfter.response);
         const stA = decodeStateFromRead(qAfter.response);
-        const { nowMs: nowA } = await getAnchoredNowMs(client);
-        await buildVerifySubmit(
-          ctx,
-          operator,
-          "PostClearPauseSyncDeposit",
-          buildSyncTx({
-            config: cfgA,
-            configRef: buildConfigRefFromRead(qAfter.response),
-            stateUtxo: buildStateUtxoFromRead(cfgA, qAfter.response),
-            state: stA,
-            op: {
-              kind: "Deposit",
-              grossAssets: 5_000_000n,
-              minShares: qAfter.local.shares > 5_000_000n ? qAfter.local.shares - 5_000_000n : 1n,
-            },
-            receiver: operator.address,
-            receiverLovelace: 2_000_000n,
-            userInputs: pickAdaInputs(await operator.adapter.getUtxosAt(operator.address), 10_000_000n),
-            txLower: nowA - 20_000n,
-            txUpper: nowA + 90_000n,
-            slotConfig: CARDANO_SLOT_CONFIGS.preview,
-            globalRefs: ctx.mergedGlobalRefs(qAfter.response, extraRefs),
-          }),
-          {
-            userCredentials: operator.wallet.userCredentials,
-            allowedUserStakeCredentials: operator.wallet.allowedUserStakeCredentials,
-            expectedMint: { [share.assetKey]: qAfter.local.shares },
-            allowedSigners: [operator.vkh],
-            allowedWithdrawZeroScripts: [syncLogic],
-            networkId: 0,
-            maxFeeLovelace: 5_000_000n,
+        const minPostClearShares =
+          qAfter.local.shares > 5_000_000n ? qAfter.local.shares - 5_000_000n : 1n;
+        const postClearPlan = buildSyncTx({
+          config: cfgA,
+          configRef: buildConfigRefFromRead(qAfter.response),
+          stateUtxo: buildStateUtxoFromRead(cfgA, qAfter.response),
+          state: stA,
+          op: {
+            kind: "Deposit",
+            grossAssets: 5_000_000n,
+            minShares: minPostClearShares,
           },
+          receiver: operator.address,
+          receiverLovelace: 2_000_000n,
+          userInputs: pickAdaInputs(await operator.adapter.getUtxosAt(operator.address), 10_000_000n),
+          txLower: postClearWin.txLower,
+          txUpper: postClearWin.txUpper,
+          slotConfig: CARDANO_SLOT_CONFIGS.preview,
+          globalRefs: ctx.mergedGlobalRefs(qAfter.response, extraRefs),
+        });
+        const mintedPostClear = postClearPlan.mints[0]?.tokens[share.name] ?? 0n;
+        assert.ok(
+          mintedPostClear >= minPostClearShares,
+          `Minted shares (${mintedPostClear}) must meet minShares (${minPostClearShares})`,
         );
+        await buildVerifySubmit(ctx, operator, "PostClearPauseSyncDeposit", postClearPlan, {
+          userCredentials: operator.wallet.userCredentials,
+          allowedUserStakeCredentials: operator.wallet.allowedUserStakeCredentials,
+          expectedMint: { [share.assetKey]: mintedPostClear },
+          allowedSigners: [operator.vkh],
+          allowedWithdrawZeroScripts: [syncLogic],
+          networkId: 0,
+          maxFeeLovelace: 5_000_000n,
+        });
         await reconcileVaultOnChain(ctx, vaultId, "AfterPostClearDeposit", { sequence: 5n });
       }
 
       // 3. Timelocked ProposeUpdate (auto-sized storageLovelace!) -> ExecuteUpdate (exitBps 25 -> 15)
       {
         const pre = await reconcileVaultOnChain(ctx, vaultId, "PreProposeUpdate");
-        const { nowMs } = await getAnchoredNowMs(client);
-        const txLower = nowMs - 15_000n;
-        const txUpper = nowMs + 100_000n;
-        const executableAfter = txUpper + pre.onChainConfig.governance.timelockDelayMs + 5_000n;
+        const { nowMs, upperAnchorMs } = await getAnchoredNowMs(client);
+        const propWin = anchoredWindow(nowMs, upperAnchorMs);
+        const executableAfter = propWin.txUpper + pre.onChainConfig.governance.timelockDelayMs + 5_000n;
 
         await buildVerifySubmit(
           ctx,
@@ -392,8 +443,8 @@ describe(
               executableAfter,
             },
             signers: [operator.vkh],
-            txLower,
-            txUpper,
+            txLower: propWin.txLower,
+            txUpper: propWin.txUpper,
             slotConfig: CARDANO_SLOT_CONFIGS.preview,
             globalRefs: ctx.mergedGlobalRefs(pre.readRes, extraRefs),
           }),
@@ -412,11 +463,14 @@ describe(
           configVersion: 1n,
         });
 
-        const nowExec = await waitUntilChainTimeMs(client, executableAfter, "ExecuteUpdate");
+        await waitUntilChainTimeMs(client, executableAfter, "ExecuteUpdate");
+        const { nowMs: nowExec, upperAnchorMs: upperExec } = await getAnchoredNowMs(client);
         const rExec = await client.readVault(vaultId, { include: ["snapshot", "context"] });
         const cfgExec = decodeConfigFromRead(rExec);
         const stExec = decodeStateFromRead(rExec);
-        const execLower = nowExec - 5_000n > executableAfter ? nowExec - 5_000n : executableAfter + 1_000n;
+        const execWin = anchoredWindow(nowExec, upperExec, {
+          minLower: executableAfter + 1_000n,
+        });
 
         await buildVerifySubmit(
           ctx,
@@ -427,8 +481,8 @@ describe(
             config: cfgExec,
             stateUtxo: buildStateUtxoFromRead(cfgExec, rExec),
             state: stExec,
-            txLower: execLower,
-            txUpper: execLower + 110_000n,
+            txLower: execWin.txLower,
+            txUpper: execWin.txUpper,
             slotConfig: CARDANO_SLOT_CONFIGS.preview,
             globalRefs: ctx.mergedGlobalRefs(rExec, extraRefs),
           }),
@@ -480,7 +534,8 @@ describe(
       // 5. SetHealth(Impaired) -> Reject Deposit & Allow SyncRedeem -> SetHealth(Healthy)
       {
         const pre = await reconcileVaultOnChain(ctx, vaultId, "PreImpaired");
-        const { nowMs } = await getAnchoredNowMs(client);
+        const { nowMs, upperAnchorMs } = await getAnchoredNowMs(client);
+        const impWin = anchoredWindow(nowMs, upperAnchorMs);
         await buildVerifySubmit(
           ctx,
           operator,
@@ -492,8 +547,8 @@ describe(
             state: pre.onChainState,
             newHealth: { kind: "Impaired" },
             signers: [operator.vkh],
-            txLower: nowMs - 20_000n,
-            txUpper: nowMs + 90_000n,
+            txLower: impWin.txLower,
+            txUpper: impWin.txUpper,
             slotConfig: CARDANO_SLOT_CONFIGS.preview,
             globalRefs: ctx.mergedGlobalRefs(pre.readRes, extraRefs),
           }),
@@ -512,29 +567,31 @@ describe(
           healthKind: "Impaired",
         });
 
-        // Deposit MUST fail live Plutus evaluation under Impaired
-        const { nowMs: nowNeg } = await getAnchoredNowMs(client);
+        // Deposit MUST fail live Plutus evaluation under Impaired (build plan OUTSIDE assert.rejects)
+        const { nowMs: nowNeg, upperAnchorMs: upperNeg } = await getAnchoredNowMs(client);
+        const negImpWin = anchoredWindow(nowNeg, upperNeg, {
+          minLower: afterImp.onChainState.fees?.lastFeeTimestamp,
+          maxWidthMs: 115_000n,
+        });
+        const illegalImpDepPlan = buildSyncTx({
+          config: afterImp.onChainConfig,
+          configRef: buildConfigRefFromRead(afterImp.readRes),
+          stateUtxo: buildStateUtxoFromRead(afterImp.onChainConfig, afterImp.readRes),
+          state: { ...afterImp.onChainState, health: { kind: "Healthy" } },
+          op: { kind: "Deposit", grossAssets: 5_000_000n, minShares: 1n },
+          receiver: operator.address,
+          receiverLovelace: 2_000_000n,
+          userInputs: pickAdaInputs(
+            await operator.adapter.getUtxosAt(operator.address),
+            10_000_000n,
+          ),
+          txLower: negImpWin.txLower,
+          txUpper: negImpWin.txUpper,
+          slotConfig: CARDANO_SLOT_CONFIGS.preview,
+          globalRefs: ctx.mergedGlobalRefs(afterImp.readRes, extraRefs),
+        });
         await assert.rejects(
-          async () =>
-            operator.adapter.buildAndEvaluate(
-              buildSyncTx({
-                config: afterImp.onChainConfig,
-                configRef: buildConfigRefFromRead(afterImp.readRes),
-                stateUtxo: buildStateUtxoFromRead(afterImp.onChainConfig, afterImp.readRes),
-                state: { ...afterImp.onChainState, health: { kind: "Healthy" } },
-                op: { kind: "Deposit", grossAssets: 5_000_000n, minShares: 1n },
-                receiver: operator.address,
-                receiverLovelace: 2_000_000n,
-                userInputs: pickAdaInputs(
-                  await operator.adapter.getUtxosAt(operator.address),
-                  10_000_000n,
-                ),
-                txLower: nowNeg - 20_000n,
-                txUpper: nowNeg + 90_000n,
-                slotConfig: CARDANO_SLOT_CONFIGS.preview,
-                globalRefs: ctx.mergedGlobalRefs(afterImp.readRes, extraRefs),
-              }),
-            ),
+          () => operator.adapter.buildAndEvaluate(illegalImpDepPlan),
           "Live Plutus evaluation must reject SyncDeposit under Impaired",
         );
 
@@ -545,7 +602,11 @@ describe(
         });
         const cfgRed = decodeConfigFromRead(qRed.response);
         const stRed = decodeStateFromRead(qRed.response);
-        const { nowMs: nowRed } = await getAnchoredNowMs(client);
+        const { nowMs: nowRed, upperAnchorMs: upperRed } = await getAnchoredNowMs(client);
+        const redWin = anchoredWindow(nowRed, upperRed, {
+          minLower: stRed.fees?.lastFeeTimestamp,
+          maxWidthMs: 115_000n,
+        });
         await buildVerifySubmit(
           ctx,
           operator,
@@ -566,8 +627,8 @@ describe(
               share.dotKey,
               redeemShares,
             ),
-            txLower: nowRed - 20_000n,
-            txUpper: nowRed + 90_000n,
+            txLower: redWin.txLower,
+            txUpper: redWin.txUpper,
             slotConfig: CARDANO_SLOT_CONFIGS.preview,
             globalRefs: ctx.mergedGlobalRefs(qRed.response, extraRefs),
           }),
@@ -587,7 +648,11 @@ describe(
         });
 
         // Restore Healthy
-        const { nowMs: nowH } = await getAnchoredNowMs(client);
+        const { nowMs: nowH, upperAnchorMs: upperH } = await getAnchoredNowMs(client);
+        const healthyWin = anchoredWindow(nowH, upperH, {
+          minLower: afterImpRed.onChainState.fees?.lastFeeTimestamp,
+          maxWidthMs: 115_000n,
+        });
         await buildVerifySubmit(
           ctx,
           operator,
@@ -599,8 +664,8 @@ describe(
             state: afterImpRed.onChainState,
             newHealth: { kind: "Healthy" },
             signers: [operator.vkh],
-            txLower: nowH - 20_000n,
-            txUpper: nowH + 90_000n,
+            txLower: healthyWin.txLower,
+            txUpper: healthyWin.txUpper,
             slotConfig: CARDANO_SLOT_CONFIGS.preview,
             globalRefs: ctx.mergedGlobalRefs(afterImpRed.readRes, extraRefs),
           }),

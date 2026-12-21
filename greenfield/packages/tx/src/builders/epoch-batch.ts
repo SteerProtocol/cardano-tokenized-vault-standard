@@ -23,7 +23,7 @@ import {
 } from "../cip113.ts";
 import {
   addWithdrawalDedup, applyRoleAuthWitness, assertStateConfigAndSequence, collectPlbBases,
-  collectRefInputs, emptyPlanBase, outRefKey, snapTxValidity, wireCip113PlbSpend,
+  collectRefInputs, emptyPlanBase, mergeSignerLists, outRefKey, snapTxValidity, wireCip113PlbSpend,
   wireCompanionCustodyDelta, wireShareSupplyDelta, type SettleBatchParams,
 } from "../builders.ts";
 
@@ -544,7 +544,7 @@ export function buildEpochSettleBatchTx(p: SettleBatchParams): TxPlan {
       plbScriptHashes: collectPlbBases({ underlyingCip113: terms.underlyingCip113, shareProfile: terms.shareProfile, cip113: p.cip113 }),
     },
     p.auth,
-    p.settlerSigners,
+    mergeSignerLists(p.signers, p.settlerSigners),
   );
   wireCip113PlbSpend({
     inputs, spendRedeemers, withdrawals, refInputs, globalRefs: p.globalRefs,

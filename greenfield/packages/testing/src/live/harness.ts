@@ -17,6 +17,8 @@ import {
   bech32Encode,
   decodePlutusData,
   hexToBytes,
+  owedFeesOf,
+  quoteRedeem,
   utf8ToBytes,
   type Address,
   type ConfigDatum,
@@ -38,6 +40,7 @@ import {
   buildWalletFromConfig,
   createLiveKeeperAdapter,
   parseKeeperCliConfig,
+  withTimeout,
   type KeeperCliConfig,
   type LiveKeeperAdapterHandle,
 } from "@cvs/keeper";
@@ -192,6 +195,36 @@ function addressToTestnetBech32(addr: Address): string {
   return bech32Encode("addr_test", hexToBytes(addrHex));
 }
 
+function firstNonEmpty(...values: ReadonlyArray<string | undefined>): string {
+  for (const v of values) {
+    if (typeof v === "string" && v.trim().length > 0) return v.trim();
+  }
+  return "";
+}
+
+export function normalizeKupoAssetKey(rawKey: string): string {
+  const lower = rawKey.toLowerCase();
+  return lower.includes(".") ? lower : `${lower}.`;
+}
+
+export function kupoAssetQty(
+  assets: Readonly<Record<string, number | string>> | undefined,
+  policy: Hash28,
+  name: HexString,
+): bigint {
+  if (!assets) return 0n;
+  const p = policy.toLowerCase();
+  const n = name.toLowerCase();
+  const dotKey = `${p}.${n}`;
+  if (assets[dotKey] !== undefined) return BigInt(assets[dotKey]!);
+  if (n.length === 0 && assets[p] !== undefined) return BigInt(assets[p]!);
+  for (const [k, v] of Object.entries(assets)) {
+    const norm = normalizeKupoAssetKey(k);
+    if (norm === dotKey) return BigInt(v);
+  }
+  return 0n;
+}
+
 export async function loadLivePreviewContext(
   opts: LivePreviewOptions = {},
 ): Promise<LivePreviewContext> {
@@ -207,27 +240,31 @@ export async function loadLivePreviewContext(
     if (typeof v === "string") mergedEnv[k] = v;
   }
 
-  const kupoUrl = (mergedEnv["KUPO_URL"] ?? "").replace(/\/+$/, "");
-  const ogmiosUrl = mergedEnv["OGMIOS_URL"] ?? "";
-  const seedPhrase = mergedEnv["KEEPER_SEED_PHRASE"] ?? mergedEnv["DEPLOYER_SEED_PHRASE"] ?? "";
+  const kupoUrl = firstNonEmpty(mergedEnv["KUPO_URL"]).replace(/\/+$/, "");
+  const ogmiosUrl = firstNonEmpty(mergedEnv["OGMIOS_URL"]);
+  const seedPhrase = firstNonEmpty(mergedEnv["KEEPER_SEED_PHRASE"], mergedEnv["DEPLOYER_SEED_PHRASE"]);
   if (!kupoUrl || !ogmiosUrl || !seedPhrase) {
     throw new Error(
       `Live Preview tests require KUPO_URL, OGMIOS_URL, and DEPLOYER_SEED_PHRASE (or KEEPER_SEED_PHRASE) in ${envFilePath} or process.env`,
     );
   }
 
-  const indexerUrl = (
-    opts.indexerUrl ??
-    mergedEnv["CVS_INDEXER_URL"] ??
-    mergedEnv["INDEXER_URL"] ??
-    "http://127.0.0.1:18080"
+  const indexerUrl = firstNonEmpty(
+    opts.indexerUrl,
+    mergedEnv["CVS_INDEXER_URL"],
+    mergedEnv["INDEXER_URL"],
+    "http://127.0.0.1:18080",
   ).replace(/\/+$/, "");
-  const keeperMetricsUrl =
-    mergedEnv["CVS_KEEPER_METRICS_URL"] ?? "http://127.0.0.1:18082/metrics";
-  const kupoHeaders: Record<string, string> = mergedEnv["KUPO_API_KEY"]
-    ? { "dmtr-api-key": mergedEnv["KUPO_API_KEY"] }
-    : {};
-  const hmacSecret = mergedEnv["INTERNAL_NAV_HMAC_SECRET"] ?? "cvs-live-preview-dev-hmac-secret";
+  const keeperMetricsUrl = firstNonEmpty(
+    mergedEnv["CVS_KEEPER_METRICS_URL"],
+    "http://127.0.0.1:18082/metrics",
+  );
+  const kupoApiKey = firstNonEmpty(mergedEnv["KUPO_API_KEY"]);
+  const kupoHeaders: Record<string, string> = kupoApiKey ? { "dmtr-api-key": kupoApiKey } : {};
+  const hmacSecret = firstNonEmpty(
+    mergedEnv["INTERNAL_NAV_HMAC_SECRET"],
+    "cvs-live-preview-dev-hmac-secret",
+  );
 
   const blueprintPath = opts.blueprintPath ?? join(GREENFIELD_ROOT, "contracts/plutus.json");
   const manifestPath = opts.manifestPath ?? join(GREENFIELD_ROOT, "deployments/preview.manifest.json");
@@ -239,103 +276,122 @@ export async function loadLivePreviewContext(
   const baseGlobalRefs = toGlobalReferenceScripts(previewManifest);
 
   const tmpDir = mkdtempSync(join(tmpdir(), "cvs-live-preview-"));
-  const emptyVaultsConfigPath = join(tmpDir, "keeper-vaults.json");
-  writeFileSync(emptyVaultsConfigPath, JSON.stringify({ vaults: [] }), "utf8");
-
-  const client = new CvsClient({ baseUrl: indexerUrl });
-  const operatorIndex = mergedEnv["LIVE_PREVIEW_OPERATOR_INDEX"] ?? "1";
-  const { config: operatorKeeperConfig } = parseKeeperCliConfig([], {
-    ...mergedEnv,
-    INDEXER_URL: indexerUrl,
-    KEEPER_SEED_PHRASE: seedPhrase,
-    KEEPER_ADDRESS_INDEX: operatorIndex,
-    MANIFEST_PATH: manifestPath,
-    KEEPER_VAULTS_CONFIG: emptyVaultsConfigPath,
-  });
-  const operator = await createLiveKeeperAdapter(operatorKeeperConfig);
-  const operatorAddrBech32 = addressToTestnetBech32(operator.address);
-
+  let operator: LiveKeeperAdapterHandle | undefined;
   let stranger: LiveKeeperAdapterHandle | undefined;
-  let strangerAddrBech32: string | undefined;
-  if (opts.includeStranger) {
-    const strangerIndex = mergedEnv["LIVE_PREVIEW_STRANGER_INDEX"] ?? "2";
-    const { config: strangerCfg } = parseKeeperCliConfig([], {
-      ...mergedEnv,
+  try {
+    const emptyVaultsConfigPath = join(tmpDir, "keeper-vaults.json");
+    writeFileSync(emptyVaultsConfigPath, JSON.stringify({ vaults: [] }), "utf8");
+
+    const ogmiosApiKey = firstNonEmpty(mergedEnv["OGMIOS_API_KEY"]);
+    const baseKeeperEnv: Record<string, string | undefined> = {
+      CVS_NETWORK: "preview",
       INDEXER_URL: indexerUrl,
+      KUPO_URL: kupoUrl,
+      ...(kupoApiKey ? { KUPO_API_KEY: kupoApiKey } : {}),
+      OGMIOS_URL: ogmiosUrl,
+      ...(ogmiosApiKey ? { OGMIOS_API_KEY: ogmiosApiKey } : {}),
       KEEPER_SEED_PHRASE: seedPhrase,
-      KEEPER_ADDRESS_INDEX: strangerIndex,
       MANIFEST_PATH: manifestPath,
       KEEPER_VAULTS_CONFIG: emptyVaultsConfigPath,
+    };
+
+    const client = new CvsClient({ baseUrl: indexerUrl });
+    const operatorIndex = firstNonEmpty(mergedEnv["LIVE_PREVIEW_OPERATOR_INDEX"], "1");
+    const { config: operatorKeeperConfig } = parseKeeperCliConfig([], {
+      ...baseKeeperEnv,
+      KEEPER_ADDRESS_INDEX: operatorIndex,
     });
-    stranger = await createLiveKeeperAdapter(strangerCfg);
-    strangerAddrBech32 = addressToTestnetBech32(stranger.address);
-    assert.notEqual(
-      stranger.vkh,
-      operator.vkh,
-      "Stranger wallet VKH must differ from operator wallet VKH",
-    );
-  }
+    operator = await createLiveKeeperAdapter(operatorKeeperConfig);
+    const operatorAddrBech32 = addressToTestnetBech32(operator.address);
 
-  const ctx: LivePreviewContext = {
-    env: mergedEnv,
-    indexerUrl,
-    keeperMetricsUrl,
-    kupoUrl,
-    kupoHeaders,
-    ogmiosUrl,
-    hmacSecret,
-    blueprint,
-    blueprintHash,
-    compilerVersion,
-    previewManifest,
-    baseGlobalRefs,
-    client,
-    operator,
-    operatorKeeperConfig,
-    operatorAddrBech32,
-    stranger,
-    strangerAddrBech32,
-    tmpDir,
-    createDeployer(scratchManifestName = "ephemeral.manifest.json"): CvsDeployer {
-      return new CvsDeployer({
-        adapter: operator.adapter,
-        blueprint,
-        blueprintHash,
-        compilerVersion,
-        network: "preview",
-        networkId: 0,
-        slotConfig: CARDANO_SLOT_CONFIGS.preview,
-        payerAddress: operator.address,
-        payerKeyHash: operator.vkh,
-        holderAddress: operator.address,
-        manifest: {
-          ...previewManifest,
-          holderAddressHex: encodeCardanoAddressHex(0, operator.address),
-        },
-        manifestPath: join(tmpDir, scratchManifestName),
-        awaitConfirmation: async (txHash) => {
-          await waitForTxConfirmedOnKupo(ctx, txHash, 0);
-        },
+    let strangerAddrBech32: string | undefined;
+    if (opts.includeStranger) {
+      const strangerIndex = firstNonEmpty(mergedEnv["LIVE_PREVIEW_STRANGER_INDEX"], "2");
+      const { config: strangerCfg } = parseKeeperCliConfig([], {
+        ...baseKeeperEnv,
+        KEEPER_ADDRESS_INDEX: strangerIndex,
       });
-    },
-    mergedGlobalRefs(
-      readRes: VaultReadResponse,
-      extra: Partial<GlobalReferenceScripts> = {},
-    ): GlobalReferenceScripts {
-      return {
-        ...baseGlobalRefs,
-        ...resolveGlobalRefsFromRead(readRes),
-        ...extra,
-      };
-    },
-    async cleanup(): Promise<void> {
-      const handles = stranger ? [operator.cleanup(), stranger.cleanup()] : [operator.cleanup()];
-      await Promise.allSettled(handles);
-      rmSync(tmpDir, { recursive: true, force: true });
-    },
-  };
+      stranger = await createLiveKeeperAdapter(strangerCfg);
+      strangerAddrBech32 = addressToTestnetBech32(stranger.address);
+      assert.notEqual(
+        stranger.vkh,
+        operator.vkh,
+        "Stranger wallet VKH must differ from operator wallet VKH",
+      );
+    }
 
-  return ctx;
+    const initializedOp = operator;
+    const initializedStranger = stranger;
+    const ctx: LivePreviewContext = {
+      env: mergedEnv,
+      indexerUrl,
+      keeperMetricsUrl,
+      kupoUrl,
+      kupoHeaders,
+      ogmiosUrl,
+      hmacSecret,
+      blueprint,
+      blueprintHash,
+      compilerVersion,
+      previewManifest,
+      baseGlobalRefs,
+      client,
+      operator: initializedOp,
+      operatorKeeperConfig,
+      operatorAddrBech32,
+      stranger: initializedStranger,
+      strangerAddrBech32,
+      tmpDir,
+      createDeployer(scratchManifestName = "ephemeral.manifest.json"): CvsDeployer {
+        return new CvsDeployer({
+          adapter: initializedOp.adapter,
+          blueprint,
+          blueprintHash,
+          compilerVersion,
+          network: "preview",
+          networkId: 0,
+          slotConfig: CARDANO_SLOT_CONFIGS.preview,
+          payerAddress: initializedOp.address,
+          payerKeyHash: initializedOp.vkh,
+          holderAddress: initializedOp.address,
+          manifest: {
+            ...previewManifest,
+            holderAddressHex: encodeCardanoAddressHex(0, initializedOp.address),
+          },
+          manifestPath: join(tmpDir, scratchManifestName),
+          awaitConfirmation: async (txHash) => {
+            await waitForTxConfirmedOnKupo(ctx, txHash, 0);
+          },
+        });
+      },
+      mergedGlobalRefs(
+        readRes: VaultReadResponse,
+        extra: Partial<GlobalReferenceScripts> = {},
+      ): GlobalReferenceScripts {
+        return {
+          ...baseGlobalRefs,
+          ...resolveGlobalRefsFromRead(readRes),
+          ...extra,
+        };
+      },
+      async cleanup(): Promise<void> {
+        const handles = initializedStranger
+          ? [initializedOp.cleanup(), initializedStranger.cleanup()]
+          : [initializedOp.cleanup()];
+        await Promise.allSettled(handles);
+        rmSync(tmpDir, { recursive: true, force: true });
+      },
+    };
+
+    return ctx;
+  } catch (err) {
+    const cleanups: Promise<void>[] = [];
+    if (operator) cleanups.push(operator.cleanup());
+    if (stranger) cleanups.push(stranger.cleanup());
+    await Promise.allSettled(cleanups);
+    rmSync(tmpDir, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 export function sumExUnits(
@@ -371,12 +427,13 @@ export function pickAdaInputs(
   minLovelace: bigint,
   excludeRefs: ReadonlySet<string> = new Set(),
 ): readonly Utxo[] {
+  const normalizedExcludes = new Set([...excludeRefs].map((r) => r.toLowerCase()));
   const pure = utxos
     .filter(
       (u) =>
         u.referenceScriptHash === null &&
         Object.keys(u.value.assets).length === 0 &&
-        !excludeRefs.has(`${u.ref.transactionId.toLowerCase()}#${u.ref.outputIndex}`),
+        !normalizedExcludes.has(`${u.ref.transactionId.toLowerCase()}#${u.ref.outputIndex}`),
     )
     .sort((a, b) =>
       a.value.lovelace > b.value.lovelace ? -1 : a.value.lovelace < b.value.lovelace ? 1 : 0,
@@ -398,11 +455,20 @@ export function pickAssetInputs(
   assetDotKey: string,
   minQty: bigint,
 ): readonly Utxo[] {
+  const targetKey = normalizeKupoAssetKey(assetDotKey);
   const picked: Utxo[] = [];
   let sum = 0n;
   for (const u of utxos) {
     if (u.referenceScriptHash !== null) continue;
-    const qty = u.value.assets[assetDotKey] ?? 0n;
+    let qty = u.value.assets[targetKey] ?? 0n;
+    if (qty === 0n) {
+      for (const [k, v] of Object.entries(u.value.assets)) {
+        if (normalizeKupoAssetKey(k) === targetKey) {
+          qty = v;
+          break;
+        }
+      }
+    }
     if (qty > 0n) {
       picked.push(u);
       sum += qty;
@@ -410,24 +476,49 @@ export function pickAssetInputs(
     }
   }
   if (sum < minQty) {
-    throw new Error(`Insufficient asset ${assetDotKey} (${sum} < ${minQty}) on wallet`);
+    throw new Error(`Insufficient asset ${targetKey} (${sum} < ${minQty}) on wallet`);
   }
   return picked;
 }
 
-export async function kupoJson<T>(ctx: LivePreviewContext, path: string): Promise<T> {
+class KupoNonRetryableHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "KupoNonRetryableHttpError";
+    this.status = status;
+  }
+}
+
+export async function kupoJson<T>(
+  ctx: LivePreviewContext,
+  path: string,
+  timeoutMs = 15_000,
+): Promise<T> {
   let lastErr: unknown;
+  const boundedTimeout = Math.max(1_000, timeoutMs);
   for (let i = 0; i < 3; i++) {
     try {
       const res = await fetch(`${ctx.kupoUrl}${path}`, {
         headers: ctx.kupoHeaders,
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(boundedTimeout),
       });
-      if (!res.ok) throw new Error(`Kupo ${path} HTTP ${res.status}`);
+      if (!res.ok) {
+        const snippet = (await res.text().catch(() => "")).slice(0, 200);
+        const detail = snippet ? `: ${snippet}` : "";
+        const err = new Error(`Kupo ${path} HTTP ${res.status}${detail}`);
+        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+          throw new KupoNonRetryableHttpError(res.status, err.message);
+        }
+        throw err;
+      }
       return (await res.json()) as T;
     } catch (err) {
+      if (err instanceof KupoNonRetryableHttpError) throw err;
       lastErr = err;
-      await new Promise((r) => setTimeout(r, 2_000));
+      if (i < 2) {
+        await new Promise((r) => setTimeout(r, 2_000));
+      }
     }
   }
   throw lastErr;
@@ -441,17 +532,34 @@ export async function waitForTxConfirmedOnKupo(
 ): Promise<{ readonly slot: number; readonly headerHash: string }> {
   const target = txHash.toLowerCase();
   const deadline = Date.now() + timeoutMs;
+  let lastErr: string | null = null;
   while (Date.now() < deadline) {
-    const matches = await kupoJson<KupoMatchDto[]>(ctx, `/matches/${outputIndex}@${target}`);
-    if (Array.isArray(matches) && matches.length > 0) {
-      return {
-        slot: Number(matches[0]!.created_at.slot_no),
-        headerHash: matches[0]!.created_at.header_hash,
-      };
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    try {
+      const matches = await kupoJson<KupoMatchDto[]>(
+        ctx,
+        `/matches/${outputIndex}@${target}`,
+        Math.min(15_000, remaining),
+      );
+      if (Array.isArray(matches) && matches.length > 0) {
+        return {
+          slot: Number(matches[0]!.created_at.slot_no),
+          headerHash: matches[0]!.created_at.header_hash,
+        };
+      }
+      lastErr = null;
+    } catch (err) {
+      if (err instanceof KupoNonRetryableHttpError) throw err;
+      lastErr = err instanceof Error ? err.message : String(err);
     }
-    await new Promise((r) => setTimeout(r, 3_000));
+    const sleepMs = Math.min(3_000, Math.max(0, deadline - Date.now()));
+    if (sleepMs > 0) {
+      await new Promise((r) => setTimeout(r, sleepMs));
+    }
   }
-  throw new Error(`Timed out waiting for tx ${target} confirmation on Kupo`);
+  const errDetail = lastErr ? ` (last error: ${lastErr})` : "";
+  throw new Error(`Timed out waiting for tx ${target} confirmation on Kupo${errDetail}`);
 }
 
 export async function waitForIndexerSlot(
@@ -460,26 +568,58 @@ export async function waitForIndexerSlot(
   timeoutMs = 120_000,
 ): Promise<number> {
   const deadline = Date.now() + timeoutMs;
+  let lastSlot: number | null = null;
+  let lastErr: string | null = null;
   while (Date.now() < deadline) {
-    const st = await client.getStatus();
-    if (st.indexedTip && st.indexedTip.slot >= minSlot) {
-      return st.indexedTip.slot;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    try {
+      const st = await client.getStatus({
+        signal: AbortSignal.timeout(Math.min(15_000, Math.max(1_000, remaining))),
+      });
+      if (st.indexedTip) {
+        lastSlot = st.indexedTip.slot;
+        if (st.indexedTip.slot >= minSlot) {
+          return st.indexedTip.slot;
+        }
+      }
+      lastErr = null;
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
     }
-    await new Promise((r) => setTimeout(r, 2_000));
+    const sleepMs = Math.min(2_000, Math.max(0, deadline - Date.now()));
+    if (sleepMs > 0) {
+      await new Promise((r) => setTimeout(r, sleepMs));
+    }
   }
-  throw new Error(`Timed out waiting for cvs-indexer to reach slot ${minSlot}`);
+  const detail = [
+    lastSlot !== null ? `lastSlot=${lastSlot}` : "lastSlot=null",
+    ...(lastErr ? [`lastError=${lastErr}`] : []),
+  ].join(", ");
+  throw new Error(`Timed out waiting for cvs-indexer to reach slot ${minSlot} (${detail})`);
 }
 
-export async function getAnchoredNowMs(
-  client: CvsClient,
-): Promise<{ readonly nowMs: bigint; readonly tipMs: bigint; readonly tipSlot: number }> {
+export async function getAnchoredNowMs(client: CvsClient): Promise<{
+  readonly nowMs: bigint;
+  readonly tipMs: bigint;
+  readonly wallMs: bigint;
+  readonly upperAnchorMs: bigint;
+  readonly tipSlot: number;
+}> {
   const st = await client.getStatus();
-  const tipSlot = st.chainTip?.slot ?? st.indexedTip?.slot ?? 0;
+  const tipSlot = st.chainTip?.slot ?? st.indexedTip?.slot;
+  if (tipSlot === undefined || tipSlot === null || tipSlot <= 0) {
+    throw new Error(
+      "cvs-indexer /v1/status has no live chainTip or indexedTip yet (cannot anchor transaction validity)",
+    );
+  }
   const tipMs = slotToPosixMs(BigInt(tipSlot), CARDANO_SLOT_CONFIGS.preview);
-  const hostMs = BigInt(Date.now());
+  const wallMs = BigInt(Date.now());
   return {
-    nowMs: hostMs < tipMs ? hostMs : tipMs,
+    nowMs: tipMs,
     tipMs,
+    wallMs,
+    upperAnchorMs: wallMs > tipMs ? wallMs : tipMs,
     tipSlot,
   };
 }
@@ -491,15 +631,41 @@ export async function waitUntilChainTimeMs(
   timeoutMs = 300_000,
 ): Promise<bigint> {
   const deadline = Date.now() + timeoutMs;
+  let lastTipMs: bigint | null = null;
+  let lastErr: string | null = null;
   while (Date.now() < deadline) {
-    const { tipMs, nowMs } = await getAnchoredNowMs(client);
-    if (tipMs >= targetMs + 5_000n && nowMs >= targetMs + 2_000n) {
-      return nowMs;
+    const remainingBudget = deadline - Date.now();
+    if (remainingBudget <= 0) break;
+    let remMs = 3_000;
+    try {
+      const st = await client.getStatus({
+        signal: AbortSignal.timeout(Math.min(15_000, Math.max(1_000, remainingBudget))),
+      });
+      const tipSlot = st.chainTip?.slot ?? st.indexedTip?.slot;
+      if (tipSlot !== undefined && tipSlot !== null && tipSlot > 0) {
+        const tipMs = slotToPosixMs(BigInt(tipSlot), CARDANO_SLOT_CONFIGS.preview);
+        lastTipMs = tipMs;
+        lastErr = null;
+        if (tipMs >= targetMs + 5_000n) {
+          return tipMs;
+        }
+        remMs = Number(targetMs + 5_000n - tipMs);
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
     }
-    const remMs = Number(targetMs + 5_000n - tipMs);
-    await new Promise((r) => setTimeout(r, Math.min(12_000, Math.max(3_000, remMs))));
+    const afterBudget = deadline - Date.now();
+    if (afterBudget <= 0) break;
+    const sleepMs = Math.min(afterBudget, Math.min(12_000, Math.max(1_000, remMs)));
+    if (sleepMs > 0) {
+      await new Promise((r) => setTimeout(r, sleepMs));
+    }
   }
-  throw new Error(`Timed out waiting for Preview chain time >= ${targetMs} (${label})`);
+  const detail = [
+    lastTipMs !== null ? `lastTipMs=${lastTipMs}` : "lastTipMs=null",
+    ...(lastErr ? [`lastError=${lastErr}`] : []),
+  ].join(", ");
+  throw new Error(`Timed out waiting for Preview chain time >= ${targetMs} (${label}; ${detail})`);
 }
 
 export async function fetchLiveMetadataUtxo(
@@ -550,7 +716,7 @@ export async function fetchScriptUtxoFromKupo(
   const raw = matches[0]!;
   const assets: Record<string, bigint> = {};
   for (const [k, v] of Object.entries(raw.value.assets ?? {})) {
-    assets[k.toLowerCase()] = BigInt(v);
+    assets[normalizeKupoAssetKey(k)] = BigInt(v);
   }
   let datum: Utxo["datum"] = null;
   if (raw.datum_hash) {
@@ -579,36 +745,42 @@ export async function buildVerifySubmit(
   plan: TxPlan,
   verifyCtx: WalletVerificationContext,
 ): Promise<ConfirmedTxSummary> {
-  let evaluated;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      evaluated = await handle.adapter.buildAndEvaluate(plan);
-      break;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (attempt < 3 && /timed out/i.test(msg)) {
-        await new Promise((r) => setTimeout(r, 3_000));
-        continue;
+  try {
+    let evaluated;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        evaluated = await handle.adapter.buildAndEvaluate(plan);
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (attempt < 3 && /timed out/i.test(msg)) {
+          await new Promise((r) => setTimeout(r, 3_000));
+          continue;
+        }
+        throw err;
       }
-      throw err;
     }
+    assert.ok(evaluated, `${label}: buildAndEvaluate did not produce EvaluatedTx`);
+    const approval = verifyWalletEffects(evaluated, verifyCtx);
+    const signed = await handle.adapter.signTx(evaluated);
+    await verifySignedWitnessBinding(approval, signed);
+    const txHash = await handle.adapter.submitTx(signed);
+    const { mem, steps } = sumExUnits(evaluated.exUnits);
+    const confirmed = await waitForTxConfirmedOnKupo(ctx, txHash, 0);
+    await waitForIndexerSlot(ctx.client, confirmed.slot);
+    return {
+      txHash,
+      slot: confirmed.slot,
+      txBytes: evaluated.txHex.length / 2,
+      mem,
+      steps,
+      feeLovelace: evaluated.feeLovelace,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith(`[${label}]`)) throw err;
+    throw new Error(`[${label}] ${msg}`, { cause: err });
   }
-  assert.ok(evaluated, `${label}: buildAndEvaluate did not produce EvaluatedTx`);
-  const approval = verifyWalletEffects(evaluated, verifyCtx);
-  const signed = await handle.adapter.signTx(evaluated);
-  await verifySignedWitnessBinding(approval, signed);
-  const txHash = await handle.adapter.submitTx(signed);
-  const { mem, steps } = sumExUnits(evaluated.exUnits);
-  const confirmed = await waitForTxConfirmedOnKupo(ctx, txHash, 0);
-  await waitForIndexerSlot(ctx.client, confirmed.slot);
-  return {
-    txHash,
-    slot: confirmed.slot,
-    txBytes: evaluated.txHex.length / 2,
-    mem,
-    steps,
-    feeLovelace: evaluated.feeLovelace,
-  };
 }
 
 export function shareAssetKeyParts(
@@ -627,23 +799,68 @@ export function shareAssetKeyParts(
   };
 }
 
+async function findConfirmedSubmittedHash(
+  ctx: LivePreviewContext,
+  submitted: readonly { readonly txHash: string; readonly action?: string; readonly itemCount?: number }[],
+): Promise<WorkerConfirmedSummary | null> {
+  for (const prev of submitted) {
+    let confirmedSlot: number | null = null;
+    try {
+      const matches = await kupoJson<KupoMatchDto[]>(
+        ctx,
+        `/matches/0@${prev.txHash.toLowerCase()}`,
+        10_000,
+      );
+      if (Array.isArray(matches) && matches.length > 0) {
+        confirmedSlot = Number(matches[0]!.created_at.slot_no);
+      }
+    } catch (err) {
+      if (err instanceof KupoNonRetryableHttpError) throw err;
+      // Ignore transient Kupo lookup error while probing prior hashes
+    }
+    if (confirmedSlot !== null) {
+      await waitForIndexerSlot(ctx.client, confirmedSlot);
+      return {
+        txHash: prev.txHash,
+        slot: confirmedSlot,
+        action: prev.action,
+        itemCount: prev.itemCount,
+      };
+    }
+  }
+  return null;
+}
+
 export async function runWorkerAndConfirm(
   ctx: LivePreviewContext,
   label: string,
   fn: () => Promise<WorkerOutcomeLike>,
 ): Promise<WorkerConfirmedSummary> {
+  const submitted: Array<{ readonly txHash: string; readonly action?: string; readonly itemCount?: number }> = [];
   for (let attempt = 1; attempt <= 3; attempt++) {
+    if (submitted.length > 0) {
+      const priorConfirmed = await findConfirmedSubmittedHash(ctx, submitted);
+      if (priorConfirmed) return priorConfirmed;
+    }
     const res = await fn();
     if (res.kind !== "submitted" || !res.txHash) {
+      if (submitted.length > 0) {
+        const priorConfirmed = await findConfirmedSubmittedHash(ctx, submitted);
+        if (priorConfirmed) return priorConfirmed;
+      }
       const detail = res.error ?? res.reason ?? "";
-      if (attempt < 3 && /timed out/i.test(detail)) {
+      const isTransientNonSubmit =
+        /timed out|contention_retry/i.test(detail) &&
+        !/submitTransaction|postTransactionToChain/i.test(detail);
+      if (attempt < 3 && isTransientNonSubmit) {
         await new Promise((r) => setTimeout(r, 3_000));
         continue;
       }
       throw new Error(`${label} did not submit: ${JSON.stringify(res)}`);
     }
+    submitted.push({ txHash: res.txHash, action: res.action, itemCount: res.itemCount });
     try {
-      const confirmed = await waitForTxConfirmedOnKupo(ctx, res.txHash, 0, 120_000);
+      const confirmed = await waitForTxConfirmedOnKupo(ctx, res.txHash, 0, 150_000);
       await waitForIndexerSlot(ctx.client, confirmed.slot);
       return {
         txHash: res.txHash,
@@ -653,10 +870,15 @@ export async function runWorkerAndConfirm(
       };
     } catch (waitErr) {
       if (attempt < 3 && /Timed out waiting for tx/i.test(String(waitErr))) {
+        await new Promise((r) => setTimeout(r, 3_000));
         continue;
       }
       throw waitErr;
     }
+  }
+  if (submitted.length > 0) {
+    const priorConfirmed = await findConfirmedSubmittedHash(ctx, submitted);
+    if (priorConfirmed) return priorConfirmed;
   }
   throw new Error(`${label} exhausted confirmation retries`);
 }
@@ -668,8 +890,17 @@ export async function ensureWalletFunded(
   minLovelace = 10_000_000n,
 ): Promise<string | null> {
   const utxos = await toHandle.adapter.getUtxosAt(toHandle.address);
-  const total = utxos.reduce((acc, u) => acc + u.value.lovelace, 0n);
-  if (total >= minLovelace) return null;
+  const pureAdaUtxos = utxos
+    .filter((u) => u.referenceScriptHash === null && Object.keys(u.value.assets).length === 0)
+    .sort((a, b) =>
+      a.value.lovelace > b.value.lovelace ? -1 : a.value.lovelace < b.value.lovelace ? 1 : 0,
+    );
+  const spendablePureAda = pureAdaUtxos.reduce((acc, u) => acc + u.value.lovelace, 0n);
+  const top3CollateralAda = pureAdaUtxos
+    .filter((u) => u.value.lovelace >= 2_000_000n)
+    .slice(0, 3)
+    .reduce((acc, u) => acc + u.value.lovelace, 0n);
+  if (spendablePureAda >= minLovelace && top3CollateralAda >= 5_000_000n) return null;
 
   const fundPlan: TxPlan = {
     intent: "LivePreview.FundWallet",
@@ -698,11 +929,16 @@ export async function ensureWalletFunded(
     proposalProcedures: [],
     donationLovelace: 0n,
   };
-  const evaluated = await fromHandle.adapter.buildAndEvaluate(fundPlan);
-  const signed = await fromHandle.adapter.signTx(evaluated);
-  const txHash = await fromHandle.adapter.submitTx(signed);
-  await waitForTxConfirmedOnKupo(ctx, txHash, 0);
-  return txHash;
+  const confirmed = await buildVerifySubmit(ctx, fromHandle, "LivePreview.FundWallet", fundPlan, {
+    userCredentials: fromHandle.wallet.userCredentials,
+    allowedUserStakeCredentials: fromHandle.wallet.allowedUserStakeCredentials,
+    expectedMint: {},
+    allowedSigners: [fromHandle.vkh],
+    allowedWithdrawZeroScripts: [],
+    networkId: 0,
+    maxFeeLovelace: 5_000_000n,
+  });
+  return confirmed.txHash;
 }
 
 export async function mintNativeTestToken(
@@ -729,11 +965,29 @@ export async function mintNativeTestToken(
     `/matches/${ctx.operatorAddrBech32}?unspent`,
   );
   const existingQty = existingUtxos.reduce(
-    (acc, u) => acc + BigInt(u.value.assets?.[dotKey] ?? 0),
+    (acc, u) => acc + kupoAssetQty(u.value.assets, policyId, nameHex),
     0n,
   );
   if (existingQty >= minAmount) {
     return { policyId, nameHex, dotKey, balance: existingQty, mintTxHash: null };
+  }
+
+  // Kupmios uses bare `fetch(url)` without custom headers; probe the actual `/matches/*` route
+  // (not `/health`, which proxies often leave unauthenticated) to fail fast on header-only Kupo auth.
+  if (Object.keys(ctx.kupoHeaders).length > 0) {
+    const probe = await fetch(`${ctx.kupoUrl}/matches/${ctx.operatorAddrBech32}?unspent`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (probe.status === 401 || probe.status === 403) {
+      throw new Error(
+        `mintNativeTestToken: KUPO_URL requires dmtr-api-key header auth on /matches/* (HTTP ${probe.status}), which @blaze-cardano/query Kupmios does not forward; use a URL-authenticated Kupo endpoint or header-injecting proxy`,
+      );
+    }
+    if (!probe.ok) {
+      throw new Error(
+        `mintNativeTestToken: Kupo unauthenticated probe failed with HTTP ${probe.status}`,
+      );
+    }
   }
 
   const bridge = await createOgmiosKupmiosBridge(ctx.ogmiosUrl);
@@ -742,15 +996,40 @@ export async function mintNativeTestToken(
       ctx.kupoUrl,
       bridge as unknown as ConstructorParameters<typeof Kupmios>[1],
     );
+    (provider as unknown as { network: number; networkName: string }).network =
+      ctx.operatorKeeperConfig.networkId;
+    (provider as unknown as { network: number; networkName: string }).networkName = "cardano-preview";
+
+    // Wrap Kupmios HTTP/WS calls with bounded timeouts so a stalled socket never hangs the test suite.
+    const origGetParams = provider.getParameters.bind(provider);
+    provider.getParameters = () => withTimeout(origGetParams(), 30_000, "Kupmios.getParameters");
+    const origGetUnspentProvider = provider.getUnspentOutputs.bind(provider);
+    provider.getUnspentOutputs = (addr) =>
+      withTimeout(origGetUnspentProvider(addr), 30_000, "Kupmios.getUnspentOutputs");
+    const origPostTx = provider.postTransactionToChain.bind(provider);
+    provider.postTransactionToChain = (signedTx) =>
+      withTimeout(origPostTx(signedTx), 30_000, "Kupmios.postTransactionToChain");
+
     const { wallet: hotWallet } = await buildWalletFromConfig(ctx.operatorKeeperConfig, provider);
+    // CRITICAL: Patch `getUnspentOutputs` so Blaze coin selection NEVER spends/destroys published reference scripts!
+    const origGetUnspent = hotWallet.getUnspentOutputs.bind(hotWallet);
+    hotWallet.getUnspentOutputs = async () => {
+      const utxos = await withTimeout(origGetUnspent(), 30_000, "HotWallet.getUnspentOutputs");
+      return utxos.filter((u) => u.output().scriptRef() === undefined);
+    };
+
     const blaze = await Blaze.from(provider, hotWallet);
     const mintMap = new Map([[Core.AssetName(nameHex), minAmount]]);
-    const tx = await blaze
-      .newTransaction()
-      .addMint(Core.PolicyId(policyId), mintMap)
-      .provideScript(scriptObj)
-      .addRequiredSigner(Core.Ed25519KeyHashHex(ctx.operator.vkh))
-      .complete();
+    const tx = await withTimeout(
+      blaze
+        .newTransaction()
+        .addMint(Core.PolicyId(policyId), mintMap)
+        .provideScript(scriptObj)
+        .addRequiredSigner(Core.Ed25519KeyHashHex(ctx.operator.vkh))
+        .complete(),
+      45_000,
+      "mintNativeTestToken.complete",
+    );
     const signed = await blaze.signTransaction(tx);
     const txHash = await blaze.provider.postTransactionToChain(signed);
     const confirmed = await waitForTxConfirmedOnKupo(ctx, txHash, 0);
@@ -794,7 +1073,7 @@ export async function reconcileVaultOnChain(
   const idxState = decodeStateFromRead(readRes);
   const idxConfig = decodeConfigFromRead(readRes);
 
-  // Strict 1-for-1 on-chain vs. cvs-indexer parity assertions
+  // Strict 1-for-1 on-chain vs. cvs-indexer parity assertions (full structural equality on StateDatum & ConfigDatum!)
   assert.equal(
     readRes.context?.stateUtxo.utxoRef,
     `${stRaw.transaction_id}#${stRaw.output_index}`,
@@ -805,17 +1084,12 @@ export async function reconcileVaultOnChain(
     `${cfgRaw.transaction_id}#${cfgRaw.output_index}`,
     `[${label}] configRef mismatch`,
   );
-  assert.equal(idxState.sequence, onChainState.sequence, `[${label}] sequence mismatch`);
-  assert.equal(idxState.idleAssets, onChainState.idleAssets, `[${label}] idleAssets mismatch`);
-  assert.equal(idxState.economicSupply, onChainState.economicSupply, `[${label}] economicSupply mismatch`);
-  assert.equal(idxState.storageLovelace, onChainState.storageLovelace, `[${label}] storageLovelace mismatch`);
-  assert.equal(idxState.health.kind, onChainState.health.kind, `[${label}] health mismatch`);
-  assert.equal(idxState.pause?.flags ?? 0, onChainState.pause?.flags ?? 0, `[${label}] pause mismatch`);
-  assert.equal(idxConfig.configVersion, onChainConfig.configVersion, `[${label}] configVersion mismatch`);
-  assert.equal(idxConfig.terms.fees.exitBps, onChainConfig.terms.fees.exitBps, `[${label}] exitBps mismatch`);
+  assert.deepEqual(idxState, onChainState, `[${label}] StateDatum mismatch between cvs-indexer and on-chain Kupo`);
+  assert.deepEqual(idxConfig, onChainConfig, `[${label}] ConfigDatum mismatch between cvs-indexer and on-chain Kupo`);
 
-  // Physical conservation on STATE UTxO (ADA vs NativeAsset)
-  let underlyingDotKey: string | null = null;
+  // Physical conservation on STATE UTxO (ADA vs NativeAsset, when underlying is not CIP-113 companion-custodied)
+  let underlyingPolicy: Hash28 | null = null;
+  let underlyingName: HexString | null = null;
   if (onChainConfig.terms.underlying.kind === "Ada") {
     assert.equal(
       BigInt(stRaw.value.coins),
@@ -823,68 +1097,35 @@ export async function reconcileVaultOnChain(
       `[${label}] physical ADA STATE lovelace != idleAssets + storageLovelace`,
     );
   } else {
-    underlyingDotKey = `${onChainConfig.terms.underlying.policy.toLowerCase()}.${onChainConfig.terms.underlying.name.toLowerCase()}`;
+    underlyingPolicy = onChainConfig.terms.underlying.policy.toLowerCase();
+    underlyingName = onChainConfig.terms.underlying.name.toLowerCase();
     assert.equal(
       BigInt(stRaw.value.coins),
       onChainState.storageLovelace,
       `[${label}] NativeAsset STATE lovelace != storageLovelace`,
     );
-    const physicalUnderlying = BigInt(stRaw.value.assets?.[underlyingDotKey] ?? 0);
-    assert.equal(
-      physicalUnderlying,
-      onChainState.idleAssets,
-      `[${label}] NativeAsset STATE token balance != idleAssets`,
-    );
+    if (onChainConfig.terms.underlyingCip113 === null) {
+      const physicalUnderlying = kupoAssetQty(stRaw.value.assets, underlyingPolicy, underlyingName);
+      assert.equal(
+        physicalUnderlying,
+        onChainState.idleAssets,
+        `[${label}] NativeAsset STATE token balance != idleAssets`,
+      );
+    }
   }
 
-  // ManagedVault & Tier-2 Epoch parity
-  if (onChainState.managed !== null) {
-    assert.equal(
-      idxState.managed?.strategyNonce,
-      onChainState.managed.strategyNonce,
-      `[${label}] strategyNonce mismatch`,
-    );
-    assert.equal(
-      idxState.managed?.positionSlots.length,
-      onChainState.managed.positionSlots.length,
-      `[${label}] openSlots mismatch`,
-    );
-  }
-  if (onChainState.epoch !== null) {
-    assert.ok(idxState.epoch !== null, `[${label}] indexer missing epoch state`);
-    assert.equal(idxState.epoch.epochId, onChainState.epoch.epochId, `[${label}] epochId mismatch`);
-    assert.equal(idxState.epoch.phase, onChainState.epoch.phase, `[${label}] epoch.phase mismatch`);
-    assert.equal(
-      idxState.epoch.totalSealedDeposits,
-      onChainState.epoch.totalSealedDeposits,
-      `[${label}] totalSealedDeposits mismatch`,
-    );
-    assert.equal(
-      idxState.epoch.settledDeposits,
-      onChainState.epoch.settledDeposits,
-      `[${label}] settledDeposits mismatch`,
-    );
-    assert.equal(
-      idxState.epoch.totalSealedRedemptions,
-      onChainState.epoch.totalSealedRedemptions,
-      `[${label}] totalSealedRedemptions mismatch`,
-    );
-    assert.equal(
-      idxState.epoch.settledRedemptions,
-      onChainState.epoch.settledRedemptions,
-      `[${label}] settledRedemptions mismatch`,
-    );
-  }
-
-  const { dotKey: shareDotKey } = shareAssetKeyParts(vaultId, onChainConfig.terms.shareProfile);
+  const shareParts = shareAssetKeyParts(vaultId, onChainConfig.terms.shareProfile);
   const operatorLovelace = opUtxos.reduce((acc, u) => acc + BigInt(u.value.coins), 0n);
   const operatorShares = opUtxos.reduce(
-    (acc, u) => acc + BigInt(u.value.assets?.[shareDotKey] ?? 0),
+    (acc, u) => acc + kupoAssetQty(u.value.assets, shareParts.policy, shareParts.name),
     0n,
   );
   const operatorUnderlying =
-    underlyingDotKey !== null
-      ? opUtxos.reduce((acc, u) => acc + BigInt(u.value.assets?.[underlyingDotKey] ?? 0), 0n)
+    underlyingPolicy !== null && underlyingName !== null
+      ? opUtxos.reduce(
+          (acc, u) => acc + kupoAssetQty(u.value.assets, underlyingPolicy, underlyingName),
+          0n,
+        )
       : operatorLovelace;
 
   if (expected.sequence !== undefined) assert.equal(onChainState.sequence, expected.sequence);
@@ -937,9 +1178,25 @@ export async function closeAndFinalizeVault(
 ): Promise<{ readonly beginCloseTx: ConfirmedTxSummary; readonly finalizeCloseTx: ConfirmedTxSummary }> {
   const { operator, client } = ctx;
   const pre = await reconcileVaultOnChain(ctx, vaultId, "Close.PreCheck");
-  const { nowMs: nowBc } = await getAnchoredNowMs(client);
-  const bcLower = nowBc - 15_000n;
-  const bcUpper = nowBc + 60_000n;
+  if (pre.onChainConfig.terms.underlyingCip113 !== null) {
+    throw new Error(
+      "closeAndFinalizeVault helper does not support CIP-113 companion-custody underlying vaults without explicit PLB sweep/companion inputs",
+    );
+  }
+  if (
+    pre.onChainConfig.terms.shareProfile.kind !== "Cip68Default" &&
+    pre.onChainState.economicSupply > 0n
+  ) {
+    throw new Error(
+      "closeAndFinalizeVault helper cannot auto-drain non-zero Cip113Programmable share supply without explicit CIP-113 share context",
+    );
+  }
+  const { nowMs: nowBc, upperAnchorMs: upperBc } = await getAnchoredNowMs(client);
+  const maxTxWinBc = pre.onChainConfig.terms.maxTxValidityMs;
+  const bcLower = upperBc > nowBc ? nowBc : nowBc - 15_000n;
+  const rawBcUpper = upperBc + 120_000n;
+  const bcUpper =
+    rawBcUpper - bcLower > maxTxWinBc - 2_000n ? bcLower + maxTxWinBc - 2_000n : rawBcUpper;
   const closeAfter = bcUpper + pre.onChainConfig.terms.maxRequestTtlMs + 5_000n;
 
   const beginClosePlan = buildSetHealthTx({
@@ -969,6 +1226,13 @@ export async function closeAndFinalizeVault(
   });
 
   if (afterBc.onChainState.economicSupply > 0n) {
+    const valInfo = opts.valuation ? await opts.valuation() : null;
+    if (valInfo !== null) {
+      // Refresh readRes/state after valuation callback in case NAV snapshot or state advanced
+      afterBc = await reconcileVaultOnChain(ctx, vaultId, "Close.PreDrainRefresh", {
+        healthKind: "Closing",
+      });
+    }
     const remShares = afterBc.onChainState.economicSupply;
     const shareParts = shareAssetKeyParts(vaultId, afterBc.onChainConfig.terms.shareProfile);
     const allUtxos = await operator.adapter.getUtxosAt(operator.address);
@@ -977,10 +1241,90 @@ export async function closeAndFinalizeVault(
       afterBc.onChainConfig.terms.underlying.kind === "NativeAsset"
         ? pickAdaInputs(allUtxos, 5_000_000n)
         : [];
-    const valInfo = opts.valuation ? await opts.valuation() : null;
-    const { nowMs: nowDr } = await getAnchoredNowMs(client);
+    const { nowMs: nowDr, upperAnchorMs: upperDr } = await getAnchoredNowMs(client);
     const syncLogic = afterBc.onChainConfig.modules.syncLogic;
     assert.ok(syncLogic, "Full drain requires syncLogic module");
+
+    // Compute exact Closing(_, false) 0%-exit-fee redeem payout via `quoteRedeem`, accounting for
+    // virtual offsets, accrued `owedFees`, and any ManagedVault PortfolioNAV claim in `valInfo`.
+    const underlying = afterBc.onChainConfig.terms.underlying;
+    const assetMatches = (a: ConfigDatum["terms"]["underlying"], b: ConfigDatum["terms"]["underlying"]): boolean => {
+      if (a.kind !== b.kind) return false;
+      if (a.kind === "Ada") return true;
+      return (
+        a.policy.toLowerCase() === (b as { policy: Hash28; name: HexString }).policy.toLowerCase() &&
+        a.name.toLowerCase() === (b as { policy: Hash28; name: HexString }).name.toLowerCase()
+      );
+    };
+
+    let e0 = afterBc.onChainState.idleAssets;
+    let matchedPortfolioClaim:
+      | Extract<ValuationTxInput["envelope"]["claims"][number], { readonly kind: "PortfolioNAV" }>
+      | null = null;
+    if (valInfo !== null) {
+      const portfolioClaims = valInfo.valuation.envelope.claims.filter(
+        (c): c is Extract<ValuationTxInput["envelope"]["claims"][number], { readonly kind: "PortfolioNAV" }> =>
+          c.kind === "PortfolioNAV" &&
+          c.vaultId.toLowerCase() === vaultId.toLowerCase() &&
+          assetMatches(c.denomAsset, underlying),
+      );
+      assert.equal(
+        portfolioClaims.length,
+        1,
+        `Close.FullDrain: expected exactly 1 matching PortfolioNAV claim for vault ${vaultId}, got ${portfolioClaims.length}`,
+      );
+      matchedPortfolioClaim = portfolioClaims[0]!;
+      e0 =
+        matchedPortfolioClaim.basis.kind === "OnChainSnapshot"
+          ? matchedPortfolioClaim.netEquity
+          : afterBc.onChainState.idleAssets + matchedPortfolioClaim.netEquity;
+    }
+    const existingOwedFees = owedFeesOf(afterBc.onChainState.fees);
+    const ePre = e0 - existingOwedFees;
+    assert.ok(
+      ePre > 0n,
+      `Close.FullDrain: vault ${vaultId} has non-positive net equity (${ePre}) while economicSupply=${remShares}`,
+    );
+    const exactRedeem = quoteRedeem(
+      ePre,
+      remShares,
+      afterBc.onChainConfig.terms.virtualAssets,
+      afterBc.onChainConfig.terms.virtualShares,
+      0n,
+      remShares,
+    );
+    assert.ok(
+      afterBc.onChainState.idleAssets >= exactRedeem.net,
+      `Close.FullDrain: insufficient idleAssets (${afterBc.onChainState.idleAssets}) for full drain (${exactRedeem.net})`,
+    );
+
+    // Re-anchor validity window AFTER refresh so `txUpper` never ages during slow Kupo retries,
+    // honoring `lastFeeTimestamp`, `maxTxValidityMs`, fee-accrual 115s cap, and matched claim validity.
+    let drainLower = upperDr > nowDr ? nowDr : nowDr - 15_000n;
+    const lastFeeTs = afterBc.onChainState.fees?.lastFeeTimestamp ?? null;
+    if (lastFeeTs !== null && drainLower < lastFeeTs) {
+      drainLower = lastFeeTs;
+    }
+    let maxDrainSpan = afterBc.onChainConfig.terms.maxTxValidityMs - 2_000n;
+    if (afterBc.onChainConfig.terms.fees.managementBps > 0n && afterBc.onChainState.fees !== null) {
+      if (maxDrainSpan > 115_000n) maxDrainSpan = 115_000n;
+    }
+    let drainUpper = upperDr + 100_000n;
+    if (drainUpper - drainLower > maxDrainSpan) {
+      drainUpper = drainLower + maxDrainSpan;
+    }
+    if (matchedPortfolioClaim !== null) {
+      const claimValidity = matchedPortfolioClaim.validity;
+      drainLower = drainLower < claimValidity.validFrom ? claimValidity.validFrom : drainLower;
+      drainUpper = drainUpper > claimValidity.validTo ? claimValidity.validTo : drainUpper;
+      if (drainUpper - drainLower > maxDrainSpan) {
+        drainUpper = drainLower + maxDrainSpan;
+      }
+    }
+    assert.ok(
+      drainLower < drainUpper,
+      `Close.FullDrain: refreshed validity window [${drainLower}, ${drainUpper}] is empty`,
+    );
 
     const drainPlan = buildSyncTx({
       config: afterBc.onChainConfig,
@@ -990,17 +1334,14 @@ export async function closeAndFinalizeVault(
       op: {
         kind: "Redeem",
         exactShares: remShares,
-        minAssets:
-          afterBc.onChainState.idleAssets > 5_000n
-            ? afterBc.onChainState.idleAssets - 5_000n
-            : 1n,
+        minAssets: exactRedeem.net,
       },
       receiver: operator.address,
       receiverLovelace: 2_000_000n,
       userInputs: [...shareInputs, ...extraAda],
       valuation: valInfo?.valuation,
-      txLower: valInfo ? valInfo.txLower : nowDr - 15_000n,
-      txUpper: valInfo ? valInfo.txUpper : nowDr + 100_000n,
+      txLower: drainLower,
+      txUpper: drainUpper,
       slotConfig: CARDANO_SLOT_CONFIGS.preview,
       globalRefs: ctx.mergedGlobalRefs(afterBc.readRes, opts.globalRefsExtra),
     });
@@ -1013,6 +1354,7 @@ export async function closeAndFinalizeVault(
       expectedMint: { [shareParts.assetKey]: -remShares },
       allowedSigners: [operator.vkh],
       allowedWithdrawZeroScripts: allowedWithdraws,
+      ...(valInfo ? { valuationValidatorScriptHash: valInfo.validatorHash } : {}),
       networkId: 0,
       maxFeeLovelace: 5_000_000n,
     });
@@ -1022,25 +1364,46 @@ export async function closeAndFinalizeVault(
     });
   }
 
-  const nowFin = await waitUntilChainTimeMs(client, closeAfter, "FinalizeClose.closeAfter");
+  const closeWaitTimeoutMs = Math.max(
+    300_000,
+    Number(pre.onChainConfig.terms.maxRequestTtlMs) + 240_000,
+  );
+  const nowFin = await waitUntilChainTimeMs(
+    client,
+    closeAfter,
+    "FinalizeClose.closeAfter",
+    closeWaitTimeoutMs,
+  );
   const rFin = afterBc.readRes;
   const cfgFin = decodeConfigFromRead(rFin);
-  const metaUtxo = await fetchLiveMetadataUtxo(ctx, vaultId, cfgFin);
-  const refName = refNftNameOf(cfgFin.terms.shareProfile).toLowerCase();
+  const isCip68 = cfgFin.terms.shareProfile.kind === "Cip68Default";
+  const metaUtxo = isCip68 ? await fetchLiveMetadataUtxo(ctx, vaultId, cfgFin) : undefined;
+  const refName = isCip68 ? refNftNameOf(cfgFin.terms.shareProfile).toLowerCase() : null;
+  const { upperAnchorMs: upperFin } = await getAnchoredNowMs(client);
   const finLower = nowFin - 5_000n > closeAfter ? nowFin - 5_000n : closeAfter + 1_000n;
+  const rawFinUpper = (upperFin > finLower ? upperFin : finLower) + 110_000n;
+  const maxFinSpan = cfgFin.terms.maxTxValidityMs - 2_000n;
+  const finUpper =
+    rawFinUpper - finLower > maxFinSpan ? finLower + maxFinSpan : rawFinUpper;
 
   const finalizePlan = buildFinalizeCloseTx({
     config: cfgFin,
     configUtxo: buildConfigUtxoFromRead(cfgFin, rFin),
     stateUtxo: buildStateUtxoFromRead(cfgFin, rFin),
-    metadataUtxo: metaUtxo,
+    ...(metaUtxo ? { metadataUtxo: metaUtxo } : {}),
     sweepAddress: operator.address,
     signers: [operator.vkh],
     txLower: finLower,
-    txUpper: finLower + 110_000n,
+    txUpper: finUpper,
     slotConfig: CARDANO_SLOT_CONFIGS.preview,
     globalRefs: ctx.mergedGlobalRefs(rFin, opts.globalRefsExtra),
   });
+  const expectedBurnMint: Record<string, bigint> = {
+    [assetKey(vaultId, TOKEN_STATE_HEX)]: -1n,
+    [assetKey(vaultId, TOKEN_CONFIG_HEX)]: -1n,
+    ...(refName !== null ? { [assetKey(vaultId, refName)]: -1n } : {}),
+    ...(cfgFin.factoryPolicy !== null ? { [assetKey(cfgFin.factoryPolicy, vaultId)]: -1n } : {}),
+  };
   const finalizeCloseTx = await buildVerifySubmit(
     ctx,
     operator,
@@ -1049,11 +1412,7 @@ export async function closeAndFinalizeVault(
     {
       userCredentials: operator.wallet.userCredentials,
       allowedUserStakeCredentials: operator.wallet.allowedUserStakeCredentials,
-      expectedMint: {
-        [assetKey(vaultId, TOKEN_STATE_HEX)]: -1n,
-        [assetKey(vaultId, TOKEN_CONFIG_HEX)]: -1n,
-        [assetKey(vaultId, refName)]: -1n,
-      },
+      expectedMint: expectedBurnMint,
       allowedSigners: [operator.vkh],
       allowedWithdrawZeroScripts: [cfgFin.modules.lifecycleLogic],
       networkId: 0,
@@ -1061,15 +1420,25 @@ export async function closeAndFinalizeVault(
     },
   );
 
-  const [remSt, remCfg, remMeta, closedDetail] = await Promise.all([
+  const [remSt, remCfg, remMeta, remFac, closedDetail] = await Promise.all([
     kupoJson<KupoMatchDto[]>(ctx, `/matches/${vaultId}.${TOKEN_STATE_HEX}?unspent`),
     kupoJson<KupoMatchDto[]>(ctx, `/matches/${vaultId}.${TOKEN_CONFIG_HEX}?unspent`),
-    kupoJson<KupoMatchDto[]>(ctx, `/matches/${vaultId}.${refName}?unspent`),
+    refName !== null
+      ? kupoJson<KupoMatchDto[]>(ctx, `/matches/${vaultId}.${refName}?unspent`)
+      : Promise.resolve<KupoMatchDto[]>([]),
+    cfgFin.factoryPolicy !== null
+      ? kupoJson<KupoMatchDto[]>(ctx, `/matches/${cfgFin.factoryPolicy}.${vaultId}?unspent`)
+      : Promise.resolve<KupoMatchDto[]>([]),
     client.getVault(vaultId),
   ]);
   assert.equal(remSt.length, 0, "STATE beacon must be burned on-chain");
   assert.equal(remCfg.length, 0, "CONFIG beacon must be burned on-chain");
-  assert.equal(remMeta.length, 0, "CIP-68 (100) metadata beacon must be burned on-chain");
+  if (refName !== null) {
+    assert.equal(remMeta.length, 0, "CIP-68 (100) metadata beacon must be burned on-chain");
+  }
+  if (cfgFin.factoryPolicy !== null) {
+    assert.equal(remFac.length, 0, "Factory registration beacon must be burned on-chain");
+  }
   assert.equal(closedDetail.vault.status, "closed", "cvs-indexer must mark finalized vault closed");
 
   return { beginCloseTx, finalizeCloseTx };

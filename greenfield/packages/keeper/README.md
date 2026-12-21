@@ -41,7 +41,7 @@ Exposes `/health/live`, `/health/ready`, and Prometheus `/metrics` (`prom-client
 
 ### Operational Sizing Notes
 - **`validityWindowMs` vs. short `maxRequestTtlMs`:** `EpochKeeperWorker` and `SettleBatchWorker` filter out requests whose `deadlinePosixMs <= snapped.validToMs`. On vaults with short `maxRequestTtlMs` (e.g. `180_000n` = 3 min), set `validityWindowMs` to `60_000n–90_000n` so requests retain ample confirmation margin while still avoiding mempool TTL expiry during slower testnet block intervals.
-- **HMAC `keyId`:** Omit `navPublisher.auth.keyId` when the target `cvs-indexer` uses single-secret `INTERNAL_NAV_HMAC_SECRET`; set `keyId` only when the indexer has that key ID configured in `INTERNAL_NAV_HMAC_KEYS`.
+- **HMAC `keyId`:** Omit `navPublisher.auth.keyId` when the target `cvs-indexer` uses single-secret `INTERNAL_NAV_HMAC_SECRET`; set `keyId` only when the indexer has that key ID configured in `INTERNAL_NAV_HMAC_KEYS_JSON`.
 
 ## License
 

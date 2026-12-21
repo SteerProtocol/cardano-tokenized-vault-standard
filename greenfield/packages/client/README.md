@@ -20,7 +20,7 @@ npm install @cvs/client @cvs/core
   - Discovery & Vault Details: `listVaults(query?)`, `getVault(vaultId)`, `discoverByShare(sharePolicy, shareAssetNameHex, opts?)`
   - Atomic Reads, Quotes & NAV: `readVault(vaultId, req?, opts?)` (with `expectedBasis` optimistic concurrency retries), `verifiedSyncQuote(vaultId, op, amount, opts?)` (local `@cvs/core` cross-check; pass `{ includeContext: true }` to receive `response.context` for zero-round-trip tx building), `getNav(vaultId, opts?)`
   - Async Requests & Claims: `listRequests(vaultId, query?)`, `listClaims(vaultId, query?)`, `iterateOpenRequests(...)`, `iterateOpenClaims(...)`
-  - Internal Valuation Ingestion: `publishNavSnapshot(request, auth, opts?)` (supports Bearer token or `@noble/hashes` HMAC-SHA256 request signing). Note: omit `auth.keyId` when authenticating against an indexer configured with only a single `INTERNAL_NAV_HMAC_SECRET`; sending `X-CVS-Key-Id` fails closed (`401`) unless that key ID is registered in `INTERNAL_NAV_HMAC_KEYS`.
+  - Internal Valuation Ingestion: `publishNavSnapshot(request, auth, opts?)` (supports Bearer token or `@noble/hashes` HMAC-SHA256 request signing). Note: omit `auth.keyId` when authenticating against an indexer configured with only a single `INTERNAL_NAV_HMAC_SECRET`; sending `X-CVS-Key-Id` fails closed (`401`) unless that key ID is registered in `INTERNAL_NAV_HMAC_KEYS_JSON`.
 - **DTO, OpenAPI & Error Types:** `OpenApiComponents`, `OpenApiPaths` (generated directly from `specs/openapi/cvs-api-v1.yaml`), strict TypeScript DTOs, `CvsHttpError`, and `CvsBasisMismatchError`.
 
 ## License
