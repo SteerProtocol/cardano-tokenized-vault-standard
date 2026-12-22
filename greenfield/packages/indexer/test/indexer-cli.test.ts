@@ -50,7 +50,7 @@ function getMetricValue(metricsText: string, metricName: string): number | null 
   return match ? Number(match[1]) : null;
 }
 
-describe("O3 Part 1: CLI Config, Env Loading & Pino Secret Redaction", () => {
+describe("cvs-indexer CLI Config, Env Loading & Pino Secret Redaction", () => {
   it("loads --env-file via Node parseEnv without mutating process.env and supports env overrides", () => {
     const envPath = join(TMP_DIR, "indexer.env");
     const factoryA = "aa".repeat(28);
@@ -261,7 +261,7 @@ describe("O3 Part 1: CLI Config, Env Loading & Pino Secret Redaction", () => {
   });
 });
 
-describe("O3 Part 1: Real @cardano-ogmios/client OgmiosChainSyncSupervisor E2E", () => {
+describe("Real @cardano-ogmios/client OgmiosChainSyncSupervisor E2E", () => {
   it("syncs blocks, auto-reconnects with intersection resume after disconnect, handles rollbacks, and stops cleanly", async () => {
     const ogmiosServer = new OgmiosWsTestServer({ initialSlot: 100, slotStep: 20 });
     const db = new CvsIndexerDb(":memory:");
@@ -407,7 +407,7 @@ describe("O3 Part 1: Real @cardano-ogmios/client OgmiosChainSyncSupervisor E2E",
   });
 });
 
-describe("O3 Part 1: runIndexerDaemon E2E (Dedicated & Mounted /metrics + Graceful Shutdown)", () => {
+describe("runIndexerDaemon E2E (Dedicated & Mounted /metrics + Graceful Shutdown)", () => {
   it("runs daemon with dedicated METRICS_PORT=0, live Ogmios sync, cardinality-safe labels, and idempotent shutdown", async () => {
     const ogmiosServer = new OgmiosWsTestServer({ initialSlot: 200, slotStep: 20 });
     const wsUrl = await ogmiosServer.start();
@@ -558,7 +558,7 @@ describe("O3 Part 1: runIndexerDaemon E2E (Dedicated & Mounted /metrics + Gracef
   });
 });
 
-describe("O3 Remediation Regression Tests ([HIGH-1..5], [MEDIUM-1..4], [LOW-1..2])", () => {
+describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
   it("[HIGH-2] redacts internalNav* & ogmiosUrl at all nesting depths, URL creds in text, and arrays/mixed-case keys in config", () => {
     // redactUrlCredentialsInText covers user:pass, :pass, and case-insensitive sensitive query params
     const rawText =

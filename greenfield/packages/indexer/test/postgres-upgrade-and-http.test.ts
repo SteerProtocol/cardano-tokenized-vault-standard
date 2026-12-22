@@ -66,8 +66,8 @@ function createPgliteDriver(): { readonly pg: PGlite; readonly driver: PgQueryab
   return { pg, driver };
 }
 
-describe("Round-1 remediation regressions", () => {
-  describe("[B-H-1] Legacy pre-Drizzle PostgreSQL upgrade path", () => {
+describe("PostgreSQL Legacy Upgrade & HTTP Middleware Hardening", () => {
+  describe("Legacy pre-Drizzle PostgreSQL upgrade path", () => {
     it("reconciles O2 additive objects and seeds __drizzle_migrations without failing on existing tables", async () => {
       const { pg, driver } = createPgliteDriver();
       try {
@@ -226,7 +226,7 @@ describe("Round-1 remediation regressions", () => {
     });
   });
 
-  describe("[B-H-2] Prometheus route label cardinality defense", () => {
+  describe("Prometheus route label cardinality defense", () => {
     it("normalizes Hono route templates idempotently and collapses raw vaultIds & unknown paths", async () => {
       const metrics = createIndexerMetrics();
       const templates = [
@@ -263,7 +263,7 @@ describe("Round-1 remediation regressions", () => {
     });
   });
 
-  describe("[B-M-4] Wildcard CORS Vary header & AbortSignal propagation", () => {
+  describe("Wildcard CORS Vary header & AbortSignal propagation", () => {
     it("omits Vary: Origin for wildcard corsOrigin='*' while preserving it for specific origins", async () => {
       const store = new SqliteIndexerStore(":memory:");
       try {
@@ -353,7 +353,7 @@ describe("Round-1 remediation regressions", () => {
     });
   });
 
-  describe("[B-L-2] Logger undefined guard", () => {
+  describe("Logger undefined guard", () => {
     it("omits undefined redacted fields instead of emitting '[REDACTED]'", () => {
       const lines: string[] = [];
       const dest = new Writable({

@@ -308,7 +308,7 @@ function makeReadResponse(config: ConfigDatum, state: StateDatum, envCbor?: stri
   };
 }
 
-describe("@cvs/keeper K3: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner", () => {
+describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner", () => {
   it("closed-loop E2E against live O2 indexer: WebCrypto Ed25519 committee + HMAC auth -> TTL refresh -> external-UTxO invalidation -> FeeCollectorWorker", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };

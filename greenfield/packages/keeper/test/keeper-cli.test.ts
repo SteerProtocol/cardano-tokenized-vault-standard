@@ -201,7 +201,7 @@ function makeIdleMockClient(opts: { readonly delayMs?: number; onCall?: () => vo
   return new CvsClient({ baseUrl: "http://127.0.0.1:9999", fetchFn });
 }
 
-describe("O3 Part 2: cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
+describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
   it("1. parseKeeperCliConfig parses --env-file without mutating process.env and enforces strict validation", () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-o3-"));
     try {

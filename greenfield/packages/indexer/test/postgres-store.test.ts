@@ -304,7 +304,7 @@ function registerPostgresContractSuite(
   suiteLabel: string,
   createFreshStore: () => Promise<PostgresIndexerStore>,
 ): void {
-  describe(`O1 PostgreSQL IndexerStore Contract [${suiteLabel}]`, () => {
+  describe(`PostgreSQL IndexerStore Contract [${suiteLabel}]`, () => {
     it("1. creates all 16 Drizzle PG tables idempotently with exact parity against ALL_SCHEMA_TABLE_NAMES", async () => {
       const store = await createFreshStore();
       try {
@@ -1557,7 +1557,7 @@ if (livePgUrl) {
 // 3. Dialect Helper & `createIndexerStore` URL Routing Unit Tests
 // ----------------------------------------------------------------------------
 
-describe("O1: Storage Helpers, Placeholder Lexer & `createIndexerStore` Routing", () => {
+describe("PostgreSQL Storage Helpers, Placeholder Lexer & `createIndexerStore` Routing", () => {
   it("translates `?` positional placeholders cleanly without rewriting string literals, E'...' escapes, dollar quotes, or nested comments [M5]", () => {
     const sql =
       "SELECT 'literal ? ''quoted ?''' AS txt, \"col?\", E'esc \\' ? \\\\ ?' AS esc1, e'lower \\'?' AS esc2, $$dollar ? quote$$ AS dq1, $tag$tagged ? $other$ ? $tag$ AS dq2 FROM vaults -- comment ?\n/* outer ? /* inner ? */ still comment ? */ WHERE vault_id = ? AND status = ?";

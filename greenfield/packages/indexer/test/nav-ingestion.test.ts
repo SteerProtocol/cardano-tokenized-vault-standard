@@ -342,7 +342,7 @@ function buildMode2Request(
 // O2 Test Suite
 // ----------------------------------------------------------------------------
 
-describe("O2: Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe External-UTxO Invalidation", () => {
+describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe External-UTxO Invalidation", () => {
   it("fails closed when internalAuth is unconfigured, enforces Bearer & HMAC-SHA256 + clock skew, and supports CvsClient.publishNavSnapshot", async () => {
     const { db, ingestor, slot0, t0Ms } = await makeManagedAndDirectFixture();
     try {

@@ -361,7 +361,7 @@ function makeTier2RequestDto(
   };
 }
 
-describe("@cvs/keeper K4: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
+describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
   it("drives full autonomous EpochKeeperWorker lifecycle (Open -> SealEpoch -> BeginRealizing -> LockEpochReady -> CompleteEpoch) with Mode 3 NAV & Risk-2 owedFees cap", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
