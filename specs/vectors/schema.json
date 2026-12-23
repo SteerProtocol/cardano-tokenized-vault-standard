@@ -1,0 +1,5095 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cardano-vault-standard.org/schemas/cvs-wire-3/schema.json",
+  "title": "Cardano Vault Standard — Canonical Wire Format (CVS-WIRE-3, v3.4)",
+  "description": "Canonical JSON Schema Draft 2020-12 mirror of wire.cddl (CVS-WIRE-3, spec v3.4) for Plutus V3 Data (CIP-57 / Canonical Conway CBOR Constructor Encoding). Every Plutus Data constructor carries x-plutus-constr (constructor tag integer), x-cbor-tag (121..127 for Constr 0..6, 1280..1400 for Constr 7..127), and x-plutus-fields (exact positional field order).",
+  "x-wire-standard": "CVS-WIRE-3",
+  "x-spec-version": "3.4",
+  "x-constants": {
+    "MAGIC": "43545653",
+    "WIRE_VERSION": 3,
+    "TOKEN_CONFIG": "434f4e464947",
+    "TOKEN_STATE": "5354415445",
+    "TOKEN_REGISTRY": "5245474953545259",
+    "CIP67_REF_PREFIX": "000643b0",
+    "CIP67_FT_PREFIX": "0014df10",
+    "BPS_DENOM": 10000,
+    "SECONDS_PER_YEAR": 31557600,
+    "MS_PER_YEAR": 31557600000,
+    "MGMT_FEE_DENOM": 315576000000000
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/cvs_datum"
+    },
+    {
+      "$ref": "#/$defs/valuation_envelope"
+    },
+    {
+      "$ref": "#/$defs/guard_redeemer"
+    },
+    {
+      "$ref": "#/$defs/request_withdraw_redeemer"
+    },
+    {
+      "$ref": "#/$defs/vault_mint_redeemer"
+    },
+    {
+      "$ref": "#/$defs/vault_withdraw_redeemer"
+    },
+    {
+      "$ref": "#/$defs/vault_publish_redeemer"
+    },
+    {
+      "$ref": "#/$defs/factory_mint_redeemer"
+    },
+    {
+      "$ref": "#/$defs/registry_spend_redeemer"
+    },
+    {
+      "$ref": "#/$defs/sync_logic_redeemer"
+    },
+    {
+      "$ref": "#/$defs/batch_logic_redeemer"
+    },
+    {
+      "$ref": "#/$defs/claim_logic_redeemer"
+    },
+    {
+      "$ref": "#/$defs/admin_logic_redeemer"
+    },
+    {
+      "$ref": "#/$defs/managed_logic_redeemer"
+    },
+    {
+      "$ref": "#/$defs/config_action"
+    },
+    {
+      "$ref": "#/$defs/metadata_action"
+    },
+    {
+      "$ref": "#/$defs/epoch_logic_redeemer"
+    },
+    {
+      "$ref": "#/$defs/init_vault_redeemer"
+    },
+    {
+      "$ref": "#/$defs/lifecycle_logic_redeemer"
+    }
+  ],
+  "$defs": {
+    "bounded_bytes": {
+      "title": "BoundedBytes",
+      "description": "Arbitrary-length hex-encoded Plutus Data byte string.",
+      "type": "string",
+      "pattern": "^([0-9a-fA-F]{2})*$",
+      "x-cbor-type": "bounded_bytes",
+      "x-cbor-note": "Plutus Data byte strings <= 64 bytes use a definite CBOR byte string; byte strings > 64 bytes MUST use indefinite-length CBOR chunks where every chunk is <= 64 bytes: bytes .size (0..64) / (_ * (bytes .size (0..64)))."
+    },
+    "big_int": {
+      "title": "BigInt",
+      "description": "Arbitrary-precision Plutus Data integer encoded as a canonical base-10 decimal string (rejects leading zeros and '-0').",
+      "type": "string",
+      "pattern": "^(0|-?[1-9][0-9]*)$",
+      "x-cbor-type": "plutus_big_int",
+      "x-cbor-note": "Plutus big_int: values in [-2^64, 2^64 - 1] use CBOR major types 0/1 (int); values >= 2^64 use #6.2(bounded_bytes) unsigned big-endian; values < -2^64 use #6.3(bounded_bytes) denoting (-1 - unsigned_be(n_bytes))."
+    },
+    "magic_bytes": {
+      "title": "MagicBytes",
+      "description": "Canonical 4-byte protocol magic h'43545653' (ASCII \"CTVS\").",
+      "type": "string",
+      "const": "43545653",
+      "pattern": "^43545653$",
+      "minLength": 8,
+      "maxLength": 8,
+      "x-byte-length": 4,
+      "x-cbor-type": "bytes"
+    },
+    "wire_version": {
+      "title": "WireVersion",
+      "description": "Canonical wire format version (3 for CVS-WIRE-3).",
+      "type": "integer",
+      "const": 3,
+      "minimum": 3,
+      "maximum": 3,
+      "x-cbor-type": "uint"
+    },
+    "hash28": {
+      "title": "Hash28",
+      "description": "28-byte (224-bit) hex-encoded hash (policy ID, script hash, or verification key hash).",
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{56}$",
+      "minLength": 56,
+      "maxLength": 56,
+      "x-byte-length": 28,
+      "x-cbor-type": "bytes"
+    },
+    "hash32": {
+      "title": "Hash32",
+      "description": "32-byte (256-bit) hex-encoded hash (transaction ID, slot ID, network domain, or descriptor hash).",
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$",
+      "minLength": 64,
+      "maxLength": 64,
+      "x-byte-length": 32,
+      "x-cbor-type": "bytes"
+    },
+    "asset_name": {
+      "title": "AssetName",
+      "description": "Cardano native asset name (0..32 bytes, hex-encoded).",
+      "type": "string",
+      "pattern": "^([0-9a-fA-F]{2}){0,32}$",
+      "minLength": 0,
+      "maxLength": 64,
+      "x-min-bytes": 0,
+      "x-max-bytes": 32,
+      "x-cbor-type": "bytes"
+    },
+    "share_label": {
+      "title": "ShareLabel",
+      "description": "Vault share token label (1..28 bytes, hex-encoded), suffixed to 4-byte CIP-67 prefix (total 5..32 bytes).",
+      "type": "string",
+      "pattern": "^([0-9a-fA-F]{2}){1,28}$",
+      "minLength": 2,
+      "maxLength": 56,
+      "x-min-bytes": 1,
+      "x-max-bytes": 28,
+      "x-cbor-type": "bytes"
+    },
+    "uint": {
+      "title": "Uint",
+      "description": "Non-negative CBOR unsigned integer.",
+      "type": "integer",
+      "minimum": 0,
+      "x-cbor-type": "uint"
+    },
+    "uqty": {
+      "title": "UQty",
+      "description": "128-bit unsigned economic quantity in [0, 2^128 - 1], encoded as a canonical base-10 decimal string for JSON 128-bit safety (rejects leading zeros and '-0'). Note: JSON Schema validates canonical base-10 digit length (<= 39 digits), while @cvs/core and @cvs/schemas enforce exact 128-bit BigInt bounds (x-min / x-max).",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,38})$",
+      "x-min": "0",
+      "x-max": "340282366920938463463374607431768211455",
+      "x-cbor-type": "plutus_big_int",
+      "x-cbor-note": "Plutus big_int (semantic range [0, 2^128 - 1]): values in [0, 2^64 - 1] use CBOR major type 0 (int); values >= 2^64 use #6.2(bounded_bytes) unsigned big-endian; general Plutus big_int also defines #6.3(bounded_bytes) denoting (-1 - unsigned_be(n_bytes)) for values < -2^64."
+    },
+    "uqty_pos": {
+      "title": "UQtyPos",
+      "description": "128-bit strictly positive unsigned economic quantity in [1, 2^128 - 1], encoded as a canonical base-10 decimal string for JSON 128-bit safety (rejects '0', leading zeros, and '-0'). Note: JSON Schema validates canonical base-10 digit length (<= 39 digits), while @cvs/core and @cvs/schemas enforce exact 128-bit BigInt bounds (x-min / x-max).",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,38}$",
+      "x-min": "1",
+      "x-max": "340282366920938463463374607431768211455",
+      "x-cbor-type": "plutus_big_int",
+      "x-cbor-note": "Plutus big_int (semantic range [1, 2^128 - 1]): values in [1, 2^64 - 1] use CBOR major type 0 (int); values >= 2^64 use #6.2(bounded_bytes) unsigned big-endian; general Plutus big_int also defines #6.3(bounded_bytes) denoting (-1 - unsigned_be(n_bytes)) for values < -2^64."
+    },
+    "sqty": {
+      "title": "SQty",
+      "description": "Signed 128-bit economic quantity in [-(2^128 - 1), 2^128 - 1], encoded as a canonical base-10 decimal string for JSON 128-bit safety (rejects leading zeros and '-0'). Note: JSON Schema validates canonical base-10 digit length (<= 39 digits), while @cvs/core and @cvs/schemas enforce exact 128-bit BigInt bounds (x-min / x-max).",
+      "type": "string",
+      "pattern": "^(0|-?[1-9][0-9]{0,38})$",
+      "x-min": "-340282366920938463463374607431768211455",
+      "x-max": "340282366920938463463374607431768211455",
+      "x-cbor-type": "plutus_big_int",
+      "x-cbor-note": "Plutus big_int (semantic range [-(2^128 - 1), 2^128 - 1]): values in [-2^64, 2^64 - 1] use CBOR major types 0/1 (int); values >= 2^64 use #6.2(bounded_bytes) unsigned big-endian; values < -2^64 use #6.3(bounded_bytes) denoting (-1 - unsigned_be(n_bytes))."
+    },
+    "posix_ms": {
+      "title": "PosixMs",
+      "description": "POSIX timestamp or duration in milliseconds in [0, 2^53 - 1] (JS safe integer, up to year ~287,396 AD).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "x-min": "0",
+      "x-max": "9007199254740991",
+      "x-cbor-type": "uint"
+    },
+    "bps": {
+      "title": "Bps",
+      "description": "Basis points in [0, 9999] (entry / exit fee or NAV deviation bps).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9999,
+      "x-cbor-type": "uint"
+    },
+    "mgmt_bps": {
+      "title": "MgmtBps",
+      "description": "Annual management fee in basis points, capped at 2000 (20% max).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2000,
+      "x-cbor-type": "uint"
+    },
+    "perf_bps": {
+      "title": "PerfBps",
+      "description": "Performance fee in basis points, capped at 5000 (50% max).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5000,
+      "x-cbor-type": "uint"
+    },
+    "pause_active_mask": {
+      "title": "PauseActiveMask",
+      "description": "Non-zero 4-bit pause bitmask in [1, 15] inside Some(PauseState): 1=Entry, 2=Exit, 4=Strategy, 8=AsyncRequest.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 15,
+      "x-cbor-type": "uint"
+    },
+    "pause_mask": {
+      "title": "PauseMask",
+      "description": "4-bit pause bitmask in [0, 15] used in SetPause (0 = clear pause -> None; 1=Entry, 2=Exit, 4=Strategy, 8=AsyncRequest).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 15,
+      "x-cbor-type": "uint"
+    },
+    "u16": {
+      "title": "U16",
+      "description": "16-bit unsigned integer [0, 65535].",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535,
+      "x-cbor-type": "uint"
+    },
+    "u32": {
+      "title": "U32",
+      "description": "32-bit unsigned integer [0, 4294967295].",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "x-cbor-type": "uint"
+    },
+    "PlutusDataAny": {
+      "title": "PlutusDataAny",
+      "description": "Opaque arbitrary Plutus V3 Data value (used for request_datum.economic_body, position_slot_datum.adapter_state, and valuation_envelope.evidence).",
+      "oneOf": [
+        {
+          "title": "PlutusDataConstr",
+          "type": "object",
+          "properties": {
+            "constructor": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PlutusDataAny"
+              }
+            }
+          },
+          "required": [
+            "constructor",
+            "fields"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "PlutusDataMap",
+          "type": "object",
+          "properties": {
+            "map": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "k": {
+                    "$ref": "#/$defs/PlutusDataAny"
+                  },
+                  "v": {
+                    "$ref": "#/$defs/PlutusDataAny"
+                  }
+                },
+                "required": [
+                  "k",
+                  "v"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "map"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "PlutusDataList",
+          "type": "object",
+          "properties": {
+            "list": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PlutusDataAny"
+              }
+            }
+          },
+          "required": [
+            "list"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "PlutusDataInt",
+          "type": "object",
+          "properties": {
+            "int": {
+              "oneOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "$ref": "#/$defs/big_int"
+                }
+              ]
+            }
+          },
+          "required": [
+            "int"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "PlutusDataBytes",
+          "type": "object",
+          "properties": {
+            "bytes": {
+              "$ref": "#/$defs/bounded_bytes"
+            }
+          },
+          "required": [
+            "bytes"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "bool_data": {
+      "title": "BoolData",
+      "description": "Aiken/Plutus Data boolean: Constr 0 = False, Constr 1 = True.",
+      "oneOf": [
+        {
+          "title": "False",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "False"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "True",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "True"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_hash28": {
+      "title": "Option<Hash28>",
+      "description": "Aiken/Plutus Option<hash28>: Constr 0 = Some(hash28), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/hash28"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_hash32": {
+      "title": "Option<Hash32>",
+      "description": "Aiken/Plutus Option<hash32>: Constr 0 = Some(hash32), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/hash32"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_role_auth": {
+      "title": "Option<RoleAuth>",
+      "description": "Aiken/Plutus Option<role_auth>: Constr 0 = Some(role_auth), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/role_auth"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_cip113_protocol_ref": {
+      "title": "Option<Cip113ProtocolRef>",
+      "description": "Aiken/Plutus Option<cip113_protocol_ref>: Constr 0 = Some(cip113_protocol_ref), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/cip113_protocol_ref"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_uqty": {
+      "title": "Option<UQty>",
+      "description": "Aiken/Plutus Option<uqty>: Constr 0 = Some(uqty), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_pending_config_update": {
+      "title": "Option<PendingConfigUpdate>",
+      "description": "Aiken/Plutus Option<pending_config_update>: Constr 0 = Some(pending_config_update), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/pending_config_update"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_posix_ms": {
+      "title": "Option<PosixMs>",
+      "description": "Aiken/Plutus Option<posix_ms>: Constr 0 = Some(posix_ms), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/posix_ms"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_pause_state": {
+      "title": "Option<PauseState>",
+      "description": "Aiken/Plutus Option<pause_state>: Constr 0 = Some(pause_state), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/pause_state"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_fee_state": {
+      "title": "Option<FeeState>",
+      "description": "Aiken/Plutus Option<fee_state>: Constr 0 = Some(fee_state), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/fee_state"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_managed_state": {
+      "title": "Option<ManagedState>",
+      "description": "Aiken/Plutus Option<managed_state>: Constr 0 = Some(managed_state), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/managed_state"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_epoch_state": {
+      "title": "Option<EpochState>",
+      "description": "Aiken/Plutus Option<epoch_state>: Constr 0 = Some(epoch_state), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/epoch_state"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_uint": {
+      "title": "Option<Uint>",
+      "description": "Aiken/Plutus Option<uint>: Constr 0 = Some(uint), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_position_slot": {
+      "title": "Option<PositionSlot>",
+      "description": "Aiken/Plutus Option<position_slot>: Constr 0 = Some(position_slot), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/position_slot"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option_fee_claim_mode": {
+      "title": "Option<FeeClaimMode>",
+      "description": "Aiken/Plutus Option<fee_claim_mode>: Constr 0 = Some(fee_claim_mode), Constr 1 = None.",
+      "oneOf": [
+        {
+          "title": "Some",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/fee_claim_mode"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "asset": {
+      "title": "Asset",
+      "description": "Cardano asset identifier: Constr 0 = Ada, Constr 1 = NativeAsset(policy, name).",
+      "oneOf": [
+        {
+          "title": "Ada",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "Ada"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "NativeAsset",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "policy",
+            "name"
+          ],
+          "properties": {
+            "variant": {
+              "const": "NativeAsset"
+            },
+            "policy": {
+              "$ref": "#/$defs/hash28"
+            },
+            "name": {
+              "$ref": "#/$defs/asset_name"
+            }
+          },
+          "required": [
+            "variant",
+            "policy",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "credential": {
+      "title": "Credential",
+      "description": "Native Plutus V3 / Aiken cardano/address Credential: Constr 0 = VerificationKey(vkh), Constr 1 = Script(script_hash).",
+      "oneOf": [
+        {
+          "title": "VerificationKey",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "vkh"
+          ],
+          "properties": {
+            "variant": {
+              "const": "VerificationKey"
+            },
+            "vkh": {
+              "$ref": "#/$defs/hash28"
+            }
+          },
+          "required": [
+            "variant",
+            "vkh"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Script",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "script_hash"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Script"
+            },
+            "script_hash": {
+              "$ref": "#/$defs/hash28"
+            }
+          },
+          "required": [
+            "variant",
+            "script_hash"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "stake_credential": {
+      "title": "Inline",
+      "description": "Native Plutus V3 StakeCredential restricted to Constr 0 = Inline(Credential). Pointer addresses are rejected.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "stake"
+      ],
+      "properties": {
+        "variant": {
+          "const": "Inline"
+        },
+        "stake": {
+          "$ref": "#/$defs/credential"
+        }
+      },
+      "required": [
+        "variant",
+        "stake"
+      ],
+      "additionalProperties": false
+    },
+    "stake_ref": {
+      "title": "StakeRef",
+      "description": "Native Plutus V3 Option<StakeCredential>: Constr 0 = Some(Inline(cred)), Constr 1 = None (Enterprise).",
+      "oneOf": [
+        {
+          "title": "Some",
+          "description": "Base address with inline staking credential.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "value"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Some"
+            },
+            "value": {
+              "$ref": "#/$defs/stake_credential"
+            }
+          },
+          "required": [
+            "variant",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "None",
+          "description": "Enterprise address with no staking credential.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "None"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "address": {
+      "title": "Address",
+      "description": "Native Plutus V3 / Aiken cardano/address Address with payment credential and optional inline stake credential.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "payment",
+        "stake"
+      ],
+      "properties": {
+        "payment": {
+          "$ref": "#/$defs/credential"
+        },
+        "stake": {
+          "$ref": "#/$defs/stake_ref"
+        }
+      },
+      "required": [
+        "payment",
+        "stake"
+      ],
+      "additionalProperties": false
+    },
+    "out_ref": {
+      "title": "OutRef",
+      "description": "Cardano transaction output reference.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "tx_id",
+        "output_index"
+      ],
+      "properties": {
+        "tx_id": {
+          "$ref": "#/$defs/hash32"
+        },
+        "output_index": {
+          "$ref": "#/$defs/uint"
+        }
+      },
+      "required": [
+        "tx_id",
+        "output_index"
+      ],
+      "additionalProperties": false
+    },
+    "validity_window": {
+      "title": "ValidityWindow",
+      "description": "Strictly half-open validity interval [valid_from, valid_to), valid_from < valid_to.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "valid_from",
+        "valid_to"
+      ],
+      "properties": {
+        "valid_from": {
+          "$ref": "#/$defs/posix_ms"
+        },
+        "valid_to": {
+          "$ref": "#/$defs/posix_ms",
+          "description": "Strictly half-open [valid_from, valid_to) with valid_from < valid_to."
+        }
+      },
+      "required": [
+        "valid_from",
+        "valid_to"
+      ],
+      "additionalProperties": false
+    },
+    "role_auth": {
+      "title": "RoleAuth",
+      "description": "Bounded, non-recursive role authorization (Key, Script Withdrawal, or Capability NFT).",
+      "oneOf": [
+        {
+          "title": "Key",
+          "description": "Verification key hash required in tx.extra_signatories.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "vkh"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Key"
+            },
+            "vkh": {
+              "$ref": "#/$defs/hash28"
+            }
+          },
+          "required": [
+            "variant",
+            "vkh"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "WithdrawScript",
+          "description": "Script hash required in tx.withdrawals.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "script_hash"
+          ],
+          "properties": {
+            "variant": {
+              "const": "WithdrawScript"
+            },
+            "script_hash": {
+              "$ref": "#/$defs/hash28"
+            }
+          },
+          "required": [
+            "variant",
+            "script_hash"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "CapabilityNft",
+          "description": "Capability NFT required to be present in tx.inputs.",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "policy",
+            "name"
+          ],
+          "properties": {
+            "variant": {
+              "const": "CapabilityNft"
+            },
+            "policy": {
+              "$ref": "#/$defs/hash28"
+            },
+            "name": {
+              "$ref": "#/$defs/asset_name"
+            }
+          },
+          "required": [
+            "variant",
+            "policy",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "settler_policy": {
+      "title": "SettlerPolicy",
+      "description": "Policy governing who may settle async requests.",
+      "oneOf": [
+        {
+          "title": "OpenAnySettler",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "OpenAnySettler"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "AllowlistedSettlers",
+          "description": "1..16 allowlisted settler role authorizations.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "allowed"
+          ],
+          "properties": {
+            "variant": {
+              "const": "AllowlistedSettlers"
+            },
+            "allowed": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/role_auth"
+              },
+              "minItems": 1,
+              "maxItems": 16
+            }
+          },
+          "required": [
+            "variant",
+            "allowed"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "cip113_protocol_ref": {
+      "title": "Cip113ProtocolRef",
+      "description": "Full CIP-113 Programmable Token protocol reference (cardano-foundation/cip113).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "programmable_logic_base",
+        "programmable_logic_global",
+        "protocol_params_policy",
+        "registry_policy"
+      ],
+      "properties": {
+        "programmable_logic_base": {
+          "$ref": "#/$defs/hash28",
+          "description": "Global CIP-113 token-holding payment script."
+        },
+        "programmable_logic_global": {
+          "$ref": "#/$defs/hash28",
+          "description": "Global CIP-113 transfer/third-party withdraw-zero script."
+        },
+        "protocol_params_policy": {
+          "$ref": "#/$defs/hash28",
+          "description": "CIP-113 protocol_params NFT policy."
+        },
+        "registry_policy": {
+          "$ref": "#/$defs/hash28",
+          "description": "CIP-113 global RegistryNode linked-list policy."
+        }
+      },
+      "required": [
+        "programmable_logic_base",
+        "programmable_logic_global",
+        "protocol_params_policy",
+        "registry_policy"
+      ],
+      "additionalProperties": false
+    },
+    "share_token_profile": {
+      "title": "ShareTokenProfile",
+      "description": "Share token profile: CIP-68 Default OR real CIP-113 separate issuance policy.",
+      "oneOf": [
+        {
+          "title": "Cip68Default",
+          "description": "CIP-68 (100) reference NFT + (333) fungible token under vault_id.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "label"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Cip68Default"
+            },
+            "label": {
+              "$ref": "#/$defs/share_label"
+            }
+          },
+          "required": [
+            "variant",
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Cip113Programmable",
+          "description": "CIP-113 Programmable Token share profile with separate issuance policy.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "label",
+            "share_policy",
+            "protocol",
+            "issuance_logic",
+            "transfer_validator",
+            "third_party_validator"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Cip113Programmable"
+            },
+            "label": {
+              "$ref": "#/$defs/share_label"
+            },
+            "share_policy": {
+              "$ref": "#/$defs/hash28",
+              "description": "Separate CIP-113 issuance_mint policy (NOT vault_id)."
+            },
+            "protocol": {
+              "$ref": "#/$defs/cip113_protocol_ref"
+            },
+            "issuance_logic": {
+              "$ref": "#/$defs/hash28",
+              "description": "cvs_substandard_issue_logic withdraw-zero (invoked on mint/burn)."
+            },
+            "transfer_validator": {
+              "$ref": "#/$defs/hash28",
+              "description": "Substandard transfer_logic_script (invoked on PLB spends)."
+            },
+            "third_party_validator": {
+              "$ref": "#/$defs/option_hash28",
+              "description": "Optional third_party_transfer_logic_script."
+            }
+          },
+          "required": [
+            "variant",
+            "label",
+            "share_policy",
+            "protocol",
+            "issuance_logic",
+            "transfer_validator",
+            "third_party_validator"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "fee_claim_mode": {
+      "title": "FeeClaimMode",
+      "description": "Bulk fee claim mode: Constr 0 = ClaimUnderlying(amount, fee_output), Constr 1 = ClaimFeeShares(amount, fee_output).",
+      "oneOf": [
+        {
+          "title": "ClaimUnderlying",
+          "description": "Direct cash sweep <= min(owed_fees, idle_assets).",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "amount",
+            "fee_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "ClaimUnderlying"
+            },
+            "amount": {
+              "$ref": "#/$defs/uqty_pos"
+            },
+            "fee_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "amount",
+            "fee_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "ClaimFeeShares",
+          "description": "Bulk share mint, ceil-settled; works even at idle == 0.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "amount",
+            "fee_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "ClaimFeeShares"
+            },
+            "amount": {
+              "$ref": "#/$defs/uqty_pos"
+            },
+            "fee_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "amount",
+            "fee_output"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "accounting_profile": {
+      "title": "AccountingProfile",
+      "description": "Vault custody and NAV accounting profile: Constr 0 = DirectCustody, Constr 1 = ManagedVault.",
+      "oneOf": [
+        {
+          "title": "DirectCustody",
+          "description": "Direct custody (idle_assets only).",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "DirectCustody"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "ManagedVault",
+          "description": "Managed vault with Valuation v1 validator, freshness bound, NAV deviation circuit-breaker, and allowlisted adapters.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "valuation_validator",
+            "max_valuation_age_ms",
+            "max_nav_deviation_bps",
+            "allowed_adapters"
+          ],
+          "properties": {
+            "variant": {
+              "const": "ManagedVault"
+            },
+            "valuation_validator": {
+              "$ref": "#/$defs/hash28"
+            },
+            "max_valuation_age_ms": {
+              "$ref": "#/$defs/posix_ms"
+            },
+            "max_nav_deviation_bps": {
+              "$ref": "#/$defs/bps",
+              "description": "0 = disabled; >0 = per-share NAV circuit breaker vs anchor."
+            },
+            "allowed_adapters": {
+              "description": "0..16 allowlisted strategy adapter withdraw scripts.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/hash28"
+              },
+              "minItems": 0,
+              "maxItems": 16
+            }
+          },
+          "required": [
+            "variant",
+            "valuation_validator",
+            "max_valuation_age_ms",
+            "max_nav_deviation_bps",
+            "allowed_adapters"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "health_state": {
+      "title": "HealthState",
+      "description": "Vault operational health state: 0=Healthy, 1=Impaired, 2=Insolvent, 3=Closing(close_after, insolvent).",
+      "oneOf": [
+        {
+          "title": "Healthy",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "Healthy"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Impaired",
+          "description": "Loss or circuit breaker; entry paused.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "Impaired"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Insolvent",
+          "description": "net_equity <= 0 && supply > 0.",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "Insolvent"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Closing",
+          "description": "Terminal freeze window before dust sweep.",
+          "type": "object",
+          "x-plutus-constr": 3,
+          "x-cbor-tag": 124,
+          "x-plutus-fields": [
+            "close_after",
+            "insolvent"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Closing"
+            },
+            "close_after": {
+              "$ref": "#/$defs/posix_ms"
+            },
+            "insolvent": {
+              "$ref": "#/$defs/bool_data",
+              "description": "True preserves oracle-free wipeout during Closing."
+            }
+          },
+          "required": [
+            "variant",
+            "close_after",
+            "insolvent"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "module_set": {
+      "title": "ModuleSet",
+      "description": "Authorized spend guards and withdraw-zero logic scripts for a vault.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "state_guard",
+        "request_guard",
+        "claim_script",
+        "config_guard",
+        "metadata_guard",
+        "lifecycle_logic",
+        "admin_logic",
+        "sync_logic",
+        "batch_logic",
+        "managed_logic",
+        "epoch_logic"
+      ],
+      "properties": {
+        "state_guard": {
+          "$ref": "#/$defs/hash28",
+          "description": "Global unparameterized State spend guard."
+        },
+        "request_guard": {
+          "$ref": "#/$defs/hash28",
+          "description": "Global unparameterized Request spend guard (+ CIP-113 withdraw)."
+        },
+        "claim_script": {
+          "$ref": "#/$defs/option_hash28",
+          "description": "Merged global multi-purpose Claim spend+withdraw script (O(N), acyclic)."
+        },
+        "config_guard": {
+          "$ref": "#/$defs/hash28",
+          "description": "Global unparameterized Config spend guard."
+        },
+        "metadata_guard": {
+          "$ref": "#/$defs/hash28",
+          "description": "Global unparameterized CIP-68 (100) guard."
+        },
+        "admin_logic": {
+          "$ref": "#/$defs/hash28",
+          "description": "Withdraw-0 Core init/admin/pause/health/update/wipeout/close (ALL vaults)."
+        },
+        "sync_logic": {
+          "$ref": "#/$defs/option_hash28",
+          "description": "Withdraw-0 Sync 4626 logic (required if modes & 0x3 != 0)."
+        },
+        "batch_logic": {
+          "$ref": "#/$defs/option_hash28",
+          "description": "Withdraw-0 Async 7540 batch logic (required if modes & 0xC != 0)."
+        },
+        "managed_logic": {
+          "$ref": "#/$defs/option_hash28",
+          "description": "Withdraw-0 Managed strategy & CheckpointNAV logic (ManagedVault only)."
+        },
+        "epoch_logic": {
+          "$ref": "#/$defs/option_hash28",
+          "description": "Withdraw-0 Pro-Rata Epoch realization logic (opt-in)."
+        },
+        "lifecycle_logic": {
+          "$ref": "#/$defs/hash28",
+          "description": "Withdraw-0 ExecuteUpdate & FinalizeClose (spends ConfigDatum + StateDatum)."
+        }
+      },
+      "required": [
+        "state_guard",
+        "request_guard",
+        "claim_script",
+        "config_guard",
+        "metadata_guard",
+        "lifecycle_logic",
+        "admin_logic",
+        "sync_logic",
+        "batch_logic",
+        "managed_logic",
+        "epoch_logic"
+      ],
+      "additionalProperties": false
+    },
+    "fee_schedule": {
+      "title": "FeeSchedule",
+      "description": "Vault fee rates and recipient address.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "entry_bps",
+        "exit_bps",
+        "management_bps",
+        "performance_bps",
+        "fee_recipient"
+      ],
+      "properties": {
+        "entry_bps": {
+          "$ref": "#/$defs/bps"
+        },
+        "exit_bps": {
+          "$ref": "#/$defs/bps"
+        },
+        "management_bps": {
+          "$ref": "#/$defs/mgmt_bps"
+        },
+        "performance_bps": {
+          "$ref": "#/$defs/perf_bps"
+        },
+        "fee_recipient": {
+          "$ref": "#/$defs/address"
+        }
+      },
+      "required": [
+        "entry_bps",
+        "exit_bps",
+        "management_bps",
+        "performance_bps",
+        "fee_recipient"
+      ],
+      "additionalProperties": false
+    },
+    "governance_config": {
+      "title": "GovernanceConfig",
+      "description": "Role authorities, timelock, pause cap, and reserve anti-DoS floor.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "admin",
+        "pause_authority",
+        "manager",
+        "metadata_authority",
+        "timelock_delay_ms",
+        "max_pause_duration_ms",
+        "min_reserve_topup_lovelace"
+      ],
+      "properties": {
+        "admin": {
+          "$ref": "#/$defs/option_role_auth",
+          "description": "None = strictly immutable Config."
+        },
+        "pause_authority": {
+          "$ref": "#/$defs/option_role_auth"
+        },
+        "manager": {
+          "$ref": "#/$defs/option_role_auth",
+          "description": "Required for ManagedVault profile."
+        },
+        "metadata_authority": {
+          "$ref": "#/$defs/option_role_auth",
+          "description": "Controls CIP-68 (100) datum updates."
+        },
+        "timelock_delay_ms": {
+          "$ref": "#/$defs/posix_ms",
+          "description": "Minimum delay before PendingConfigUpdate activates."
+        },
+        "max_pause_duration_ms": {
+          "$ref": "#/$defs/posix_ms",
+          "description": "Upper bound on pause_expires_at (0 = no pause allowed)."
+        },
+        "min_reserve_topup_lovelace": {
+          "$ref": "#/$defs/uqty_pos",
+          "description": "Anti-DoS floor on TopUpReserve (e.g. >= 2_000_000)."
+        }
+      },
+      "required": [
+        "admin",
+        "pause_authority",
+        "manager",
+        "metadata_authority",
+        "timelock_delay_ms",
+        "max_pause_duration_ms",
+        "min_reserve_topup_lovelace"
+      ],
+      "additionalProperties": false
+    },
+    "vault_terms": {
+      "title": "VaultTerms",
+      "description": "Economic, settlement, and operational parameters of a vault.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "network_domain",
+        "underlying",
+        "underlying_cip113",
+        "share_profile",
+        "accounting_profile",
+        "stake_ref",
+        "virtual_shares",
+        "virtual_assets",
+        "max_backing",
+        "fees",
+        "settlers",
+        "execution_modes",
+        "max_batch",
+        "max_request_ttl_ms",
+        "max_tx_validity_ms",
+        "epoch_drain_timeout_ms",
+        "min_partial_remainder",
+        "descriptor_hash"
+      ],
+      "properties": {
+        "network_domain": {
+          "$ref": "#/$defs/hash32",
+          "description": "Blake2b-256(\"CVS/NET/v3\\0\" || network_magic)."
+        },
+        "underlying": {
+          "$ref": "#/$defs/asset"
+        },
+        "underlying_cip113": {
+          "$ref": "#/$defs/option_cip113_protocol_ref",
+          "description": "Some(ref) iff underlying is a CIP-113 programmable token."
+        },
+        "share_profile": {
+          "$ref": "#/$defs/share_token_profile"
+        },
+        "accounting_profile": {
+          "$ref": "#/$defs/accounting_profile"
+        },
+        "stake_ref": {
+          "$ref": "#/$defs/stake_ref",
+          "description": "Optional Inline(Credential) staking on State UTxO."
+        },
+        "virtual_shares": {
+          "$ref": "#/$defs/uqty_pos",
+          "description": "Virtual share offset V_s (>= 1)."
+        },
+        "virtual_assets": {
+          "$ref": "#/$defs/uqty_pos",
+          "description": "Virtual asset offset V_a (>= 1, default 1)."
+        },
+        "max_backing": {
+          "$ref": "#/$defs/option_uqty",
+          "description": "Optional deposit cap (never blocks exits)."
+        },
+        "fees": {
+          "$ref": "#/$defs/fee_schedule"
+        },
+        "settlers": {
+          "$ref": "#/$defs/settler_policy"
+        },
+        "execution_modes": {
+          "description": "Validated bitmask in 3..15 satisfying (modes & 0x5 != 0) && (modes & 0xA != 0).",
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 15,
+          "enum": [
+            3,
+            6,
+            7,
+            9,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "x-cbor-type": "uint"
+        },
+        "max_batch": {
+          "description": "Max requests settled per batch (1..32, operational cap per profile).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "x-cbor-type": "uint"
+        },
+        "max_request_ttl_ms": {
+          "$ref": "#/$defs/posix_ms",
+          "description": "Bounds terminal Closure freeze horizon."
+        },
+        "max_tx_validity_ms": {
+          "$ref": "#/$defs/posix_ms",
+          "description": "Required > 0 when management_bps > 0 (blocks validity-width evasion)."
+        },
+        "epoch_drain_timeout_ms": {
+          "$ref": "#/$defs/posix_ms",
+          "description": "Short timeout for Ready-epoch dropout completion (Tier 2)."
+        },
+        "min_partial_remainder": {
+          "$ref": "#/$defs/uqty",
+          "description": "Dust floor for opt-in Pro-Rata Epoch remainders."
+        },
+        "descriptor_hash": {
+          "$ref": "#/$defs/option_hash32",
+          "description": "Optional off-chain blueprint/manifest hash."
+        }
+      },
+      "required": [
+        "network_domain",
+        "underlying",
+        "underlying_cip113",
+        "share_profile",
+        "accounting_profile",
+        "stake_ref",
+        "virtual_shares",
+        "virtual_assets",
+        "max_backing",
+        "fees",
+        "settlers",
+        "execution_modes",
+        "max_batch",
+        "max_request_ttl_ms",
+        "max_tx_validity_ms",
+        "epoch_drain_timeout_ms",
+        "min_partial_remainder",
+        "descriptor_hash"
+      ],
+      "additionalProperties": false
+    },
+    "pending_config_update": {
+      "title": "PendingConfigUpdate",
+      "description": "Timelocked proposed configuration update awaiting execution.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "proposed_terms",
+        "proposed_modules",
+        "proposed_governance",
+        "executable_after"
+      ],
+      "properties": {
+        "proposed_terms": {
+          "$ref": "#/$defs/vault_terms"
+        },
+        "proposed_modules": {
+          "$ref": "#/$defs/module_set"
+        },
+        "proposed_governance": {
+          "$ref": "#/$defs/governance_config"
+        },
+        "executable_after": {
+          "$ref": "#/$defs/posix_ms",
+          "description": "Must be >= proposal_tx_upper + timelock_delay_ms."
+        }
+      },
+      "required": [
+        "proposed_terms",
+        "proposed_modules",
+        "proposed_governance",
+        "executable_after"
+      ],
+      "additionalProperties": false
+    },
+    "config_datum": {
+      "title": "ConfigDatum",
+      "description": "Tag 0: Vault Config Datum (held at config_guard with 1 (vault_id, \"CONFIG\") [+ optional factory beacon]).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "factory_policy",
+        "seed",
+        "config_version",
+        "terms",
+        "modules",
+        "governance",
+        "pending_update",
+        "storage_lovelace"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28",
+          "description": "Per-vault identity/beacon minting policy hash P."
+        },
+        "factory_policy": {
+          "$ref": "#/$defs/option_hash28",
+          "description": "Some(F) if deployed via a compliant FactoryRegistry."
+        },
+        "seed": {
+          "$ref": "#/$defs/out_ref",
+          "description": "Genesis one-shot UTxO."
+        },
+        "config_version": {
+          "$ref": "#/$defs/uint",
+          "description": "Increments by 1 on each executed PendingConfigUpdate."
+        },
+        "terms": {
+          "$ref": "#/$defs/vault_terms"
+        },
+        "modules": {
+          "$ref": "#/$defs/module_set"
+        },
+        "governance": {
+          "$ref": "#/$defs/governance_config"
+        },
+        "pending_update": {
+          "$ref": "#/$defs/option_pending_config_update"
+        },
+        "storage_lovelace": {
+          "$ref": "#/$defs/uqty"
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "factory_policy",
+        "seed",
+        "config_version",
+        "terms",
+        "modules",
+        "governance",
+        "pending_update",
+        "storage_lovelace"
+      ],
+      "additionalProperties": false
+    },
+    "position_slot": {
+      "title": "PositionSlot",
+      "description": "Hybrid Custody tracked external position / order slot.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "slot_id",
+        "adapter_hash",
+        "deployed_principal",
+        "deadline_posix_ms"
+      ],
+      "properties": {
+        "slot_id": {
+          "$ref": "#/$defs/hash32",
+          "description": "Unique slot identifier (e.g. Blake2b-256 of allocation OutRef)."
+        },
+        "adapter_hash": {
+          "$ref": "#/$defs/hash28",
+          "description": "Must be in accounting_profile.allowed_adapters."
+        },
+        "deployed_principal": {
+          "$ref": "#/$defs/uqty",
+          "description": "Remaining principal allocated in underlying units."
+        },
+        "deadline_posix_ms": {
+          "$ref": "#/$defs/option_posix_ms",
+          "description": "Optional permissionless recovery deadline."
+        }
+      },
+      "required": [
+        "slot_id",
+        "adapter_hash",
+        "deployed_principal",
+        "deadline_posix_ms"
+      ],
+      "additionalProperties": false
+    },
+    "epoch_phase": {
+      "title": "EpochPhase",
+      "description": "Opt-in Pro-Rata Epoch phase: 0=Open, 1=Sealed, 2=Realizing, 3=Ready.",
+      "oneOf": [
+        {
+          "title": "Open",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "Open"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Sealed",
+          "description": "Cutoff fixed; awaiting liquidity/NAV.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "Sealed"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Realizing",
+          "description": "Curator unwinding liquidity.",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "Realizing"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Ready",
+          "description": "NAV, (epoch_x, epoch_y) & liquidity locked; draining.",
+          "type": "object",
+          "x-plutus-constr": 3,
+          "x-cbor-tag": 124,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "Ready"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "epoch_state": {
+      "title": "EpochState",
+      "description": "Opt-in Pro-Rata Epoch state (None on StateDatum for Direct / Lean Full-Fill Async vaults).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "epoch_id",
+        "phase",
+        "sealed_at",
+        "sealed_sequence",
+        "ready_at",
+        "locked_epoch_x",
+        "locked_epoch_y",
+        "total_sealed_deposits",
+        "total_sealed_redemptions",
+        "realized_exit_liquidity",
+        "fill_numerator",
+        "fill_denominator",
+        "settled_deposits",
+        "settled_redemptions"
+      ],
+      "properties": {
+        "epoch_id": {
+          "$ref": "#/$defs/uqty"
+        },
+        "phase": {
+          "$ref": "#/$defs/epoch_phase"
+        },
+        "sealed_at": {
+          "$ref": "#/$defs/option_posix_ms"
+        },
+        "sealed_sequence": {
+          "$ref": "#/$defs/option_uqty"
+        },
+        "ready_at": {
+          "$ref": "#/$defs/option_posix_ms",
+          "description": "Timestamp when LockEpochReady ran (bounds epoch_drain_timeout_ms)."
+        },
+        "locked_epoch_x": {
+          "$ref": "#/$defs/uqty",
+          "description": "Locked X = E_pre + V_a for ALL Ready draining batches (zero drift)."
+        },
+        "locked_epoch_y": {
+          "$ref": "#/$defs/uqty",
+          "description": "Locked Y = S_pre + V_s for ALL Ready draining batches (zero drift)."
+        },
+        "total_sealed_deposits": {
+          "$ref": "#/$defs/uqty",
+          "description": "Sum of offered underlying in sealed epoch."
+        },
+        "total_sealed_redemptions": {
+          "$ref": "#/$defs/uqty",
+          "description": "Sum of offered shares in sealed epoch."
+        },
+        "realized_exit_liquidity": {
+          "$ref": "#/$defs/uqty",
+          "description": "Available underlying allocated to epoch exits (<= idle_assets_post)."
+        },
+        "fill_numerator": {
+          "$ref": "#/$defs/uqty",
+          "description": "Pro-rata fill ratio numerator (<= fill_denominator)."
+        },
+        "fill_denominator": {
+          "$ref": "#/$defs/uqty_pos",
+          "description": "Pro-rata fill ratio denominator."
+        },
+        "settled_deposits": {
+          "$ref": "#/$defs/uqty",
+          "description": "Cumulative deposits drained so far."
+        },
+        "settled_redemptions": {
+          "$ref": "#/$defs/uqty",
+          "description": "Cumulative redemptions drained so far."
+        }
+      },
+      "required": [
+        "epoch_id",
+        "phase",
+        "sealed_at",
+        "sealed_sequence",
+        "ready_at",
+        "locked_epoch_x",
+        "locked_epoch_y",
+        "total_sealed_deposits",
+        "total_sealed_redemptions",
+        "realized_exit_liquidity",
+        "fill_numerator",
+        "fill_denominator",
+        "settled_deposits",
+        "settled_redemptions"
+      ],
+      "additionalProperties": false
+    },
+    "pause_state": {
+      "title": "PauseState",
+      "description": "Optional typed StateDatum pause sub-block (unbounded pause or flags==0 in Some is unrepresentable).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "flags",
+        "expires_at"
+      ],
+      "properties": {
+        "flags": {
+          "$ref": "#/$defs/pause_active_mask",
+          "description": "Strictly 1..15 (unbounded pause or flags==0 in Some is unrepresentable)."
+        },
+        "expires_at": {
+          "$ref": "#/$defs/posix_ms",
+          "description": "Mandatory expiry (auto-clears PauseState -> None at tx_lower >= expires_at)."
+        }
+      },
+      "required": [
+        "flags",
+        "expires_at"
+      ],
+      "additionalProperties": false
+    },
+    "fee_state": {
+      "title": "FeeState",
+      "description": "Optional typed StateDatum fee accounting sub-block (None when all fees 0 & owed_fees == 0).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "owed_fees",
+        "fee_mgmt_rem",
+        "last_fee_timestamp",
+        "hwm_num",
+        "hwm_den"
+      ],
+      "properties": {
+        "owed_fees": {
+          "$ref": "#/$defs/uqty",
+          "description": "Unified fee liability (entry+exit+mgmt+perf); 0 user fee_output UTxOs."
+        },
+        "fee_mgmt_rem": {
+          "$ref": "#/$defs/uqty",
+          "description": "Remainder modulo MGMT_FEE_DENOM (eliminates frequent-tx rounding griefing)."
+        },
+        "last_fee_timestamp": {
+          "$ref": "#/$defs/posix_ms",
+          "description": "Last management/performance fee crystallization POSIX ms."
+        },
+        "hwm_num": {
+          "$ref": "#/$defs/uqty_pos",
+          "description": "Virtual-offset High-Water-Mark numerator (init = virtual_assets)."
+        },
+        "hwm_den": {
+          "$ref": "#/$defs/uqty_pos",
+          "description": "Virtual-offset High-Water-Mark denominator (init = virtual_shares)."
+        }
+      },
+      "required": [
+        "owed_fees",
+        "fee_mgmt_rem",
+        "last_fee_timestamp",
+        "hwm_num",
+        "hwm_den"
+      ],
+      "additionalProperties": false
+    },
+    "managed_state": {
+      "title": "ManagedState",
+      "description": "Optional typed StateDatum managed strategy & anchored NAV sub-block (None for DirectCustody; Some(ManagedState) for ManagedVault).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "strategy_nonce",
+        "deployed_value",
+        "liabilities",
+        "nav_anchor_num",
+        "nav_anchor_den",
+        "position_slots"
+      ],
+      "properties": {
+        "strategy_nonce": {
+          "$ref": "#/$defs/uqty",
+          "description": "Increments ONLY on Allocate/Unwind/Rebalance/Harvest."
+        },
+        "deployed_value": {
+          "$ref": "#/$defs/sqty",
+          "description": "Anchored GROSS external deployed value (NOT overwritten on user ops)."
+        },
+        "liabilities": {
+          "$ref": "#/$defs/uqty",
+          "description": "Anchored external liabilities (NOT overwritten on user ops)."
+        },
+        "nav_anchor_num": {
+          "$ref": "#/$defs/uqty_pos",
+          "description": "Anchored per-share virtual NAV numerator (init = virtual_assets)."
+        },
+        "nav_anchor_den": {
+          "$ref": "#/$defs/uqty_pos",
+          "description": "Anchored per-share virtual NAV denominator (init = virtual_shares)."
+        },
+        "position_slots": {
+          "description": "Bounded (0..16) active external slots under Hybrid Custody.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/position_slot"
+          },
+          "minItems": 0,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "strategy_nonce",
+        "deployed_value",
+        "liabilities",
+        "nav_anchor_num",
+        "nav_anchor_den",
+        "position_slots"
+      ],
+      "additionalProperties": false
+    },
+    "state_datum": {
+      "title": "StateDatum",
+      "description": "Tag 1: Vault State Datum (13 compact top-level fields; DirectCustody zero-fee vaults carry None, None, None, None; held at Address(Script(state_guard), terms.stake_ref) with 1 (vault_id, \"STATE\")).",
+      "type": "object",
+      "x-plutus-constr": 1,
+      "x-cbor-tag": 122,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "config_version",
+        "sequence",
+        "idle_assets",
+        "economic_supply",
+        "storage_lovelace",
+        "health",
+        "pause",
+        "fees",
+        "managed",
+        "epoch"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "config_version": {
+          "$ref": "#/$defs/uint"
+        },
+        "sequence": {
+          "$ref": "#/$defs/uqty",
+          "description": "Strictly monotonic (+1 per State transition)."
+        },
+        "idle_assets": {
+          "$ref": "#/$defs/uqty",
+          "description": "Physical underlying on State (or CIP-113 companion) excl. storage_lovelace."
+        },
+        "economic_supply": {
+          "$ref": "#/$defs/uqty",
+          "description": "Total circulating vault shares."
+        },
+        "storage_lovelace": {
+          "$ref": "#/$defs/uqty",
+          "description": "Non-economic UTxO min-ADA reserve on StateDatum UTxO."
+        },
+        "health": {
+          "$ref": "#/$defs/health_state"
+        },
+        "pause": {
+          "$ref": "#/$defs/option_pause_state",
+          "description": "None = unpaused; Some(PauseState) = active bounded pause."
+        },
+        "fees": {
+          "$ref": "#/$defs/option_fee_state",
+          "description": "None when all fees 0 & owed_fees == 0 (fast-path skip)."
+        },
+        "managed": {
+          "$ref": "#/$defs/option_managed_state",
+          "description": "None for DirectCustody; Some(ManagedState) for ManagedVault."
+        },
+        "epoch": {
+          "$ref": "#/$defs/option_epoch_state",
+          "description": "None unless opt-in Pro-Rata Epoch profile enabled."
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "config_version",
+        "sequence",
+        "idle_assets",
+        "economic_supply",
+        "storage_lovelace",
+        "health",
+        "pause",
+        "fees",
+        "managed",
+        "epoch"
+      ],
+      "additionalProperties": false
+    },
+    "recovery_header": {
+      "title": "RecoveryHeader",
+      "description": "Always-decodable recovery header on RequestDatum for permissionless cancellation and expiry refund.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "vault_id",
+        "controller",
+        "refund_address",
+        "deadline_posix_ms"
+      ],
+      "properties": {
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "controller": {
+          "$ref": "#/$defs/role_auth"
+        },
+        "refund_address": {
+          "$ref": "#/$defs/address"
+        },
+        "deadline_posix_ms": {
+          "$ref": "#/$defs/posix_ms"
+        }
+      },
+      "required": [
+        "vault_id",
+        "controller",
+        "refund_address",
+        "deadline_posix_ms"
+      ],
+      "additionalProperties": false
+    },
+    "request_kind": {
+      "title": "RequestKind",
+      "description": "Async request kind: Constr 0 = DepositExactGross, Constr 1 = RedeemExactShares.",
+      "oneOf": [
+        {
+          "title": "DepositExactGross",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "DepositExactGross"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "RedeemExactShares",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "RedeemExactShares"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "delivery_mode": {
+      "title": "DeliveryMode",
+      "description": "Async settlement delivery mode: Constr 0 = FundedClaim, Constr 1 = DirectDelivery.",
+      "oneOf": [
+        {
+          "title": "FundedClaim",
+          "description": "Emits ClaimDatum at claim_script.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "FundedClaim"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "DirectDelivery",
+          "description": "Pays receiver directly at settlement.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "DirectDelivery"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "request_body": {
+      "title": "RequestBody",
+      "description": "Economic payload decoded from request_datum.economic_body ONLY on Batch/Epoch settlement.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "config_version",
+        "kind",
+        "offered",
+        "minimum_output",
+        "receiver",
+        "delivery_mode",
+        "carry_lovelace",
+        "settler_fee",
+        "allow_partial_fill",
+        "epoch_id"
+      ],
+      "properties": {
+        "config_version": {
+          "$ref": "#/$defs/uint",
+          "description": "Expected config_version (or 0 to allow any compatible)."
+        },
+        "kind": {
+          "$ref": "#/$defs/request_kind"
+        },
+        "offered": {
+          "$ref": "#/$defs/uqty_pos"
+        },
+        "minimum_output": {
+          "$ref": "#/$defs/uqty_pos"
+        },
+        "receiver": {
+          "$ref": "#/$defs/address"
+        },
+        "delivery_mode": {
+          "$ref": "#/$defs/delivery_mode"
+        },
+        "carry_lovelace": {
+          "$ref": "#/$defs/uqty",
+          "description": "Simplified 2-field budget (min-ADA carried to claim/delivery)."
+        },
+        "settler_fee": {
+          "$ref": "#/$defs/uqty",
+          "description": "Explicit ADA reward paid to settler on settlement."
+        },
+        "allow_partial_fill": {
+          "$ref": "#/$defs/bool_data",
+          "description": "False for lean full-fill; True enables pro-rata remainder."
+        },
+        "epoch_id": {
+          "$ref": "#/$defs/option_uqty",
+          "description": "Tier 2: Some(min_epoch_id) required; Tier 1: None."
+        }
+      },
+      "required": [
+        "config_version",
+        "kind",
+        "offered",
+        "minimum_output",
+        "receiver",
+        "delivery_mode",
+        "carry_lovelace",
+        "settler_fee",
+        "allow_partial_fill",
+        "epoch_id"
+      ],
+      "additionalProperties": false
+    },
+    "request_datum": {
+      "title": "RequestDatum",
+      "description": "Tag 2: Async Request Datum (held at request_guard; economic_body kept raw Data for guaranteed recovery).",
+      "type": "object",
+      "x-plutus-constr": 2,
+      "x-cbor-tag": 123,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "recovery",
+        "economic_body"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "recovery": {
+          "$ref": "#/$defs/recovery_header"
+        },
+        "economic_body": {
+          "$ref": "#/$defs/PlutusDataAny",
+          "description": "Opaque Plutus Data; decoded ONLY on Batch/Epoch settlement (expected to conform to request_body when settled)."
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "recovery",
+        "economic_body"
+      ],
+      "additionalProperties": false
+    },
+    "claim_datum": {
+      "title": "ClaimDatum",
+      "description": "Tag 3: Funded Claim Datum (held at claim_script).",
+      "type": "object",
+      "x-plutus-constr": 3,
+      "x-cbor-tag": 124,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "request_ref",
+        "state_ref",
+        "asset",
+        "economic_quantity",
+        "receiver",
+        "carried_lovelace"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "request_ref": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "state_ref": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "asset": {
+          "$ref": "#/$defs/asset"
+        },
+        "economic_quantity": {
+          "$ref": "#/$defs/uqty_pos"
+        },
+        "receiver": {
+          "$ref": "#/$defs/address"
+        },
+        "carried_lovelace": {
+          "$ref": "#/$defs/uqty"
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "request_ref",
+        "state_ref",
+        "asset",
+        "economic_quantity",
+        "receiver",
+        "carried_lovelace"
+      ],
+      "additionalProperties": false
+    },
+    "approved_template": {
+      "title": "ApprovedTemplate",
+      "description": "Versioned approved module set entry inside a curator Factory Registry.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "template_version",
+        "modules",
+        "active"
+      ],
+      "properties": {
+        "template_version": {
+          "$ref": "#/$defs/uint"
+        },
+        "modules": {
+          "$ref": "#/$defs/module_set"
+        },
+        "active": {
+          "$ref": "#/$defs/bool_data",
+          "description": "False deprecates new deployments without breaking existing vaults."
+        }
+      },
+      "required": [
+        "template_version",
+        "modules",
+        "active"
+      ],
+      "additionalProperties": false
+    },
+    "registry_datum": {
+      "title": "RegistryDatum",
+      "description": "Tag 4: Per-Curator Factory Registry Datum (held at registry_guard with 1 (factory_policy, \"REGISTRY\")).",
+      "type": "object",
+      "x-plutus-constr": 4,
+      "x-cbor-tag": 125,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "factory_policy",
+        "admin",
+        "deployer",
+        "approved_templates",
+        "metadata_uri"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "factory_policy": {
+          "$ref": "#/$defs/hash28"
+        },
+        "admin": {
+          "$ref": "#/$defs/role_auth"
+        },
+        "deployer": {
+          "$ref": "#/$defs/option_role_auth",
+          "description": "Some(auth) = curated registry (anti-spoofing); None = open/unverified factory."
+        },
+        "approved_templates": {
+          "description": "1..16 versioned approved module sets.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/approved_template"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "metadata_uri": {
+          "$ref": "#/$defs/bounded_bytes",
+          "description": "Optional curator URI / CIP-57 reference (chunked if > 64 B)."
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "factory_policy",
+        "admin",
+        "deployer",
+        "approved_templates",
+        "metadata_uri"
+      ],
+      "additionalProperties": false
+    },
+    "position_slot_datum": {
+      "title": "PositionSlotDatum",
+      "description": "Tag 5: Hybrid Custody Position Slot Datum (adapter-authenticated external slot UTxO).",
+      "type": "object",
+      "x-plutus-constr": 5,
+      "x-cbor-tag": 126,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "slot_id",
+        "adapter_hash",
+        "adapter_state"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "slot_id": {
+          "$ref": "#/$defs/hash32"
+        },
+        "adapter_hash": {
+          "$ref": "#/$defs/hash28"
+        },
+        "adapter_state": {
+          "$ref": "#/$defs/PlutusDataAny",
+          "description": "Opaque adapter-specific Plutus Data."
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "slot_id",
+        "adapter_hash",
+        "adapter_state"
+      ],
+      "additionalProperties": false
+    },
+    "request_escrow_datum": {
+      "title": "RequestEscrowDatum",
+      "description": "Tag 6: CIP-113 Companion Request Escrow Datum (at Address(Script(pl_base), Some(Inline(Script(request_guard))))). Pairs via same-tx (tx_id, pair_output_index) and embeds recovery_header so an orphaned escrow UTxO is always independently recoverable.",
+      "type": "object",
+      "x-plutus-constr": 6,
+      "x-cbor-tag": 127,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "pair_output_index",
+        "recovery"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "pair_output_index": {
+          "$ref": "#/$defs/uint",
+          "description": "Output index of paired RequestDatum in same creation tx."
+        },
+        "recovery": {
+          "$ref": "#/$defs/recovery_header",
+          "description": "Guarantees standalone CancelRequest/ExpiryRefund if RequestDatum spent alone."
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "pair_output_index",
+        "recovery"
+      ],
+      "additionalProperties": false
+    },
+    "claim_escrow_datum": {
+      "title": "ClaimEscrowDatum",
+      "description": "Tag 7: CIP-113 Companion Claim Escrow Datum (at Address(Script(pl_base), Some(Inline(Script(claim_script))))). Canonical CBOR tag #6.1280 for Constr 7.",
+      "type": "object",
+      "x-plutus-constr": 7,
+      "x-cbor-tag": 1280,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "claim_output_index",
+        "request_ref"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "claim_output_index": {
+          "$ref": "#/$defs/uint",
+          "description": "Output index of paired ClaimDatum in same settlement tx."
+        },
+        "request_ref": {
+          "$ref": "#/$defs/out_ref",
+          "description": "Matches ClaimDatum.request_ref."
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "claim_output_index",
+        "request_ref"
+      ],
+      "additionalProperties": false
+    },
+    "cvs_datum": {
+      "title": "CvsDatum",
+      "description": "Discriminated union of all 8 core on-chain datums (Plutus constructor tags 0..7; Constr 7 uses CBOR tag #6.1280).",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/config_datum"
+        },
+        {
+          "$ref": "#/$defs/state_datum"
+        },
+        {
+          "$ref": "#/$defs/request_datum"
+        },
+        {
+          "$ref": "#/$defs/claim_datum"
+        },
+        {
+          "$ref": "#/$defs/registry_datum"
+        },
+        {
+          "$ref": "#/$defs/position_slot_datum"
+        },
+        {
+          "$ref": "#/$defs/request_escrow_datum"
+        },
+        {
+          "$ref": "#/$defs/claim_escrow_datum"
+        }
+      ]
+    },
+    "price_assertion": {
+      "title": "PriceAssertion",
+      "description": "Unified Valuation v1 conversion/preview assertion (Constr 0..5).",
+      "oneOf": [
+        {
+          "title": "ConvertToShares",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "assets_in",
+            "shares_out"
+          ],
+          "properties": {
+            "variant": {
+              "const": "ConvertToShares"
+            },
+            "assets_in": {
+              "$ref": "#/$defs/uqty"
+            },
+            "shares_out": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "assets_in",
+            "shares_out"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "ConvertToAssets",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "shares_in",
+            "assets_out"
+          ],
+          "properties": {
+            "variant": {
+              "const": "ConvertToAssets"
+            },
+            "shares_in": {
+              "$ref": "#/$defs/uqty"
+            },
+            "assets_out": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "shares_in",
+            "assets_out"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "PreviewDeposit",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "gross_in",
+            "shares_out"
+          ],
+          "properties": {
+            "variant": {
+              "const": "PreviewDeposit"
+            },
+            "gross_in": {
+              "$ref": "#/$defs/uqty"
+            },
+            "shares_out": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "gross_in",
+            "shares_out"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "PreviewMint",
+          "type": "object",
+          "x-plutus-constr": 3,
+          "x-cbor-tag": 124,
+          "x-plutus-fields": [
+            "shares_out",
+            "gross_in"
+          ],
+          "properties": {
+            "variant": {
+              "const": "PreviewMint"
+            },
+            "shares_out": {
+              "$ref": "#/$defs/uqty"
+            },
+            "gross_in": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "shares_out",
+            "gross_in"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "PreviewWithdraw",
+          "type": "object",
+          "x-plutus-constr": 4,
+          "x-cbor-tag": 125,
+          "x-plutus-fields": [
+            "net_out",
+            "shares_in"
+          ],
+          "properties": {
+            "variant": {
+              "const": "PreviewWithdraw"
+            },
+            "net_out": {
+              "$ref": "#/$defs/uqty"
+            },
+            "shares_in": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "net_out",
+            "shares_in"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "PreviewRedeem",
+          "type": "object",
+          "x-plutus-constr": 5,
+          "x-cbor-tag": 126,
+          "x-plutus-fields": [
+            "shares_in",
+            "net_out"
+          ],
+          "properties": {
+            "variant": {
+              "const": "PreviewRedeem"
+            },
+            "shares_in": {
+              "$ref": "#/$defs/uqty"
+            },
+            "net_out": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "shares_in",
+            "net_out"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nav_basis": {
+      "title": "NavBasis",
+      "description": "Anchor basis for a PortfolioNAV claim (Modes 1..3).",
+      "oneOf": [
+        {
+          "title": "OnChainSnapshot",
+          "description": "Mode 1: Deterministic On-Chain snapshot anchored to state_ref.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "state_ref"
+          ],
+          "properties": {
+            "variant": {
+              "const": "OnChainSnapshot"
+            },
+            "state_ref": {
+              "$ref": "#/$defs/out_ref"
+            }
+          },
+          "required": [
+            "variant",
+            "state_ref"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "StrategyNonceExternal",
+          "description": "Mode 2: Pull-Oracle External NAV anchored to strategy_nonce.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "strategy_nonce"
+          ],
+          "properties": {
+            "variant": {
+              "const": "StrategyNonceExternal"
+            },
+            "strategy_nonce": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "strategy_nonce"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "EpochAttested",
+          "description": "Mode 3: Epoch-Gated Attested NAV anchored to (epoch_id, sealed_seq, strategy_nonce).",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "epoch_id",
+            "sealed_seq",
+            "strategy_nonce"
+          ],
+          "properties": {
+            "variant": {
+              "const": "EpochAttested"
+            },
+            "epoch_id": {
+              "$ref": "#/$defs/uqty"
+            },
+            "sealed_seq": {
+              "$ref": "#/$defs/uqty"
+            },
+            "strategy_nonce": {
+              "$ref": "#/$defs/uqty",
+              "description": "Binds Mode 3 attestation to post-unwind strategy_nonce."
+            }
+          },
+          "required": [
+            "variant",
+            "epoch_id",
+            "sealed_seq",
+            "strategy_nonce"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "valuation_claim": {
+      "title": "ValuationClaim",
+      "description": "Unified Valuation v1 claim: Constr 0 = AssetPrice, Constr 1 = PortfolioNAV.",
+      "oneOf": [
+        {
+          "title": "AssetPrice",
+          "description": "qToken, LP, oracle, or Vault-of-Vaults share price assertions.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "market_id",
+            "subject_asset",
+            "denom_asset",
+            "validity",
+            "assertions"
+          ],
+          "properties": {
+            "variant": {
+              "const": "AssetPrice"
+            },
+            "market_id": {
+              "$ref": "#/$defs/asset"
+            },
+            "subject_asset": {
+              "$ref": "#/$defs/asset"
+            },
+            "denom_asset": {
+              "$ref": "#/$defs/asset"
+            },
+            "validity": {
+              "$ref": "#/$defs/validity_window"
+            },
+            "assertions": {
+              "description": "1..16 unique (tag, input) assertions.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/price_assertion"
+              },
+              "minItems": 1,
+              "maxItems": 16
+            }
+          },
+          "required": [
+            "variant",
+            "market_id",
+            "subject_asset",
+            "denom_asset",
+            "validity",
+            "assertions"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "PortfolioNAV",
+          "description": "Portfolio net asset value attestation for a vault.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "vault_id",
+            "denom_asset",
+            "basis",
+            "validity",
+            "gross_assets",
+            "total_liabilities",
+            "net_equity"
+          ],
+          "properties": {
+            "variant": {
+              "const": "PortfolioNAV"
+            },
+            "vault_id": {
+              "$ref": "#/$defs/hash28"
+            },
+            "denom_asset": {
+              "$ref": "#/$defs/asset"
+            },
+            "basis": {
+              "$ref": "#/$defs/nav_basis"
+            },
+            "validity": {
+              "$ref": "#/$defs/validity_window"
+            },
+            "gross_assets": {
+              "$ref": "#/$defs/uqty",
+              "description": "Mode 1: total gross; Mode 2 & 3: ALL external Tier-1+Tier-2 gross."
+            },
+            "total_liabilities": {
+              "$ref": "#/$defs/uqty",
+              "description": "All external liabilities."
+            },
+            "net_equity": {
+              "$ref": "#/$defs/sqty",
+              "description": "Always gross_assets - total_liabilities (never double-counted)."
+            }
+          },
+          "required": [
+            "variant",
+            "vault_id",
+            "denom_asset",
+            "basis",
+            "validity",
+            "gross_assets",
+            "total_liabilities",
+            "net_equity"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "valuation_envelope": {
+      "title": "ValuationEnvelope",
+      "description": "Unified Valuation v1 withdraw-zero redeemer envelope. Consumers decode ONLY [magic, wire_version, claims, _] and never run bounded-data checks over opaque provider evidence.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "claims",
+        "evidence"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "claims": {
+          "description": "1..16 valuation claims.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/valuation_claim"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "evidence": {
+          "$ref": "#/$defs/PlutusDataAny",
+          "description": "Provider-private proof (signatures, ref indices, Pyth/Pool data)."
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "claims",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "guard_redeemer": {
+      "title": "GuardRedeemer",
+      "description": "Thin Spend Guard redeemer (state_guard, request_guard, claim_script.spend).",
+      "oneOf": [
+        {
+          "title": "DelegateToLogic",
+          "description": "Binds redeemer vault_id & state_input_ref to withdraw-zero logic script.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "logic_script"
+          ],
+          "properties": {
+            "variant": {
+              "const": "DelegateToLogic"
+            },
+            "logic_script": {
+              "$ref": "#/$defs/hash28"
+            }
+          },
+          "required": [
+            "variant",
+            "logic_script"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "CancelRequest",
+          "description": "Request guard fast-path; datum-tagged output.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "refund_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "CancelRequest"
+            },
+            "refund_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "refund_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "ExpiryRefund",
+          "description": "Request guard fast-path; datum-tagged output.",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "refund_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "ExpiryRefund"
+            },
+            "refund_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "refund_output"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "request_withdraw_redeemer": {
+      "title": "RequestWithdrawRedeemer",
+      "description": "Request guard CIP-113 companion escrow withdraw-zero redeemer.",
+      "oneOf": [
+        {
+          "title": "RecoveryConservation",
+          "description": "Paired OR standalone CancelRequest/ExpiryRefund conservation.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "RecoveryConservation"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "SettlementConservation",
+          "description": "1-to-1 bound to batch_logic.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "batch_logic"
+          ],
+          "properties": {
+            "variant": {
+              "const": "SettlementConservation"
+            },
+            "batch_logic": {
+              "$ref": "#/$defs/hash28"
+            }
+          },
+          "required": [
+            "variant",
+            "batch_logic"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "vault_mint_redeemer": {
+      "title": "VaultMintRedeemer",
+      "description": "Per-Vault identity minting policy redeemer (vault_mint(seed) < 1.2 KB).",
+      "oneOf": [
+        {
+          "title": "InitializeVault",
+          "description": "Delegates full validation to config_guard.withdraw(InitVaultRedeemer).",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "config_output",
+            "state_output",
+            "metadata_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "InitializeVault"
+            },
+            "config_output": {
+              "$ref": "#/$defs/uint"
+            },
+            "state_output": {
+              "$ref": "#/$defs/uint"
+            },
+            "metadata_output": {
+              "$ref": "#/$defs/option_uint",
+              "description": "Some(ix) for CIP-68 (100) ref NFT."
+            }
+          },
+          "required": [
+            "variant",
+            "config_output",
+            "state_output",
+            "metadata_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "DelegateSupplyUpdate",
+          "description": "Cip68Default only; State spent -> logic validates delta.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "state_input_ref"
+          ],
+          "properties": {
+            "variant": {
+              "const": "DelegateSupplyUpdate"
+            },
+            "state_input_ref": {
+              "$ref": "#/$defs/out_ref"
+            }
+          },
+          "required": [
+            "variant",
+            "state_input_ref"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "BurnTerminalBeacons",
+          "description": "Exact -1 STATE && -1 CONFIG [+ optional -1 (100)] via FinalizeClose.",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "state_input_ref"
+          ],
+          "properties": {
+            "variant": {
+              "const": "BurnTerminalBeacons"
+            },
+            "state_input_ref": {
+              "$ref": "#/$defs/out_ref"
+            }
+          },
+          "required": [
+            "variant",
+            "state_input_ref"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "vault_withdraw_redeemer": {
+      "title": "VaultWithdrawRedeemer",
+      "description": "Per-Vault identity script withdraw-zero redeemer (verifies 1 (P, \"STATE\") spent; logic module enforces companion PLB conservation).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "state_input_ref"
+      ],
+      "properties": {
+        "state_input_ref": {
+          "$ref": "#/$defs/out_ref",
+          "description": "Verifies 1 (P, \"STATE\") spent; logic module enforces companion PLB conservation."
+        }
+      },
+      "required": [
+        "state_input_ref"
+      ],
+      "additionalProperties": false
+    },
+    "vault_publish_redeemer": {
+      "title": "VaultPublishRedeemer",
+      "description": "Per-Vault identity script certifying redeemer (allows UnRegCert ONLY when burning -1 STATE && -1 CONFIG on FinalizeClose).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [],
+      "properties": {},
+      "additionalProperties": false
+    },
+    "factory_mint_redeemer": {
+      "title": "FactoryMintRedeemer",
+      "description": "Factory Registry minting policy redeemer.",
+      "oneOf": [
+        {
+          "title": "InitRegistry",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "registry_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "InitRegistry"
+            },
+            "registry_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "registry_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "RegisterVault",
+          "description": "+1 beacon; checks registry.deployer if Some.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "vault_id",
+            "template_version",
+            "config_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "RegisterVault"
+            },
+            "vault_id": {
+              "$ref": "#/$defs/hash28"
+            },
+            "template_version": {
+              "$ref": "#/$defs/uint"
+            },
+            "config_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "vault_id",
+            "template_version",
+            "config_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "BurnVaultBeacon",
+          "description": "-1 beacon; requires -1 STATE && -1 CONFIG.",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "vault_id"
+          ],
+          "properties": {
+            "variant": {
+              "const": "BurnVaultBeacon"
+            },
+            "vault_id": {
+              "$ref": "#/$defs/hash28"
+            }
+          },
+          "required": [
+            "variant",
+            "vault_id"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "registry_spend_redeemer": {
+      "title": "RegistrySpendRedeemer",
+      "description": "Factory Registry spend validator redeemer.",
+      "oneOf": [
+        {
+          "title": "UpdateTemplates",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "registry_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "UpdateTemplates"
+            },
+            "registry_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "registry_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "RotateAdmin",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "registry_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "RotateAdmin"
+            },
+            "registry_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "registry_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "RotateDeployer",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "registry_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "RotateDeployer"
+            },
+            "registry_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "registry_output"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "sync_op": {
+      "title": "SyncOp",
+      "description": "Synchronous ERC-4626-style operation variant (Constr 0..3).",
+      "oneOf": [
+        {
+          "title": "Deposit",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "gross_assets",
+            "min_shares"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Deposit"
+            },
+            "gross_assets": {
+              "$ref": "#/$defs/uqty_pos"
+            },
+            "min_shares": {
+              "$ref": "#/$defs/uqty_pos"
+            }
+          },
+          "required": [
+            "variant",
+            "gross_assets",
+            "min_shares"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Mint",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "exact_shares",
+            "max_assets"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Mint"
+            },
+            "exact_shares": {
+              "$ref": "#/$defs/uqty_pos"
+            },
+            "max_assets": {
+              "$ref": "#/$defs/uqty_pos"
+            }
+          },
+          "required": [
+            "variant",
+            "exact_shares",
+            "max_assets"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Withdraw",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "net_assets",
+            "max_shares"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Withdraw"
+            },
+            "net_assets": {
+              "$ref": "#/$defs/uqty_pos"
+            },
+            "max_shares": {
+              "$ref": "#/$defs/uqty_pos"
+            }
+          },
+          "required": [
+            "variant",
+            "net_assets",
+            "max_shares"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Redeem",
+          "type": "object",
+          "x-plutus-constr": 3,
+          "x-cbor-tag": 124,
+          "x-plutus-fields": [
+            "exact_shares",
+            "min_assets"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Redeem"
+            },
+            "exact_shares": {
+              "$ref": "#/$defs/uqty_pos"
+            },
+            "min_assets": {
+              "$ref": "#/$defs/uqty_pos"
+            }
+          },
+          "required": [
+            "variant",
+            "exact_shares",
+            "min_assets"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "sync_logic_redeemer": {
+      "title": "SyncLogicRedeemer",
+      "description": "Sync Logic Withdraw-Zero Redeemer (CVS-SYNC). Zero fee_output on user txs; all fees accrue into FeeState.owed_fees.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "receiver_output",
+        "op"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "state_input_ref": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "state_output": {
+          "$ref": "#/$defs/uint"
+        },
+        "receiver_output": {
+          "$ref": "#/$defs/uint"
+        },
+        "op": {
+          "$ref": "#/$defs/sync_op",
+          "description": "Zero fee_output on user txs; all fees accrue into FeeState.owed_fees."
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "receiver_output",
+        "op"
+      ],
+      "additionalProperties": false
+    },
+    "settle_entry": {
+      "title": "SettleEntry",
+      "description": "Single async request settlement entry in a BatchLogicRedeemer.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "request_ref",
+        "output_index",
+        "remainder_output",
+        "topup_lovelace"
+      ],
+      "properties": {
+        "request_ref": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "output_index": {
+          "$ref": "#/$defs/uint",
+          "description": "ClaimDatum output (FundedClaim) or datum-tagged receiver (DirectDelivery)."
+        },
+        "remainder_output": {
+          "$ref": "#/$defs/option_uint",
+          "description": "Some(ix) ONLY for opt-in Pro-Rata Epoch partial fills."
+        },
+        "topup_lovelace": {
+          "$ref": "#/$defs/uqty"
+        }
+      },
+      "required": [
+        "request_ref",
+        "output_index",
+        "remainder_output",
+        "topup_lovelace"
+      ],
+      "additionalProperties": false
+    },
+    "batch_logic_redeemer": {
+      "title": "BatchLogicRedeemer",
+      "description": "Async Batch Logic Withdraw-Zero Redeemer (CVS-ASYNC). Zero fee_output on user batches.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "entries",
+        "settler_reward_output"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "state_input_ref": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "state_output": {
+          "$ref": "#/$defs/uint"
+        },
+        "entries": {
+          "description": "1..max_batch (<= 32) entries canonically sorted by request_ref.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/settle_entry"
+          },
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "settler_reward_output": {
+          "$ref": "#/$defs/option_uint",
+          "description": "Supports Base OR Enterprise address. Zero fee_output on user batches."
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "entries",
+        "settler_reward_output"
+      ],
+      "additionalProperties": false
+    },
+    "deliver_entry": {
+      "title": "DeliverEntry",
+      "description": "Single claim delivery entry in a ClaimLogicRedeemer.",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "claim_ref",
+        "receiver_output",
+        "topup_lovelace"
+      ],
+      "properties": {
+        "claim_ref": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "receiver_output": {
+          "$ref": "#/$defs/uint",
+          "description": "MUST carry InlineDatum(claim_ref) (prevents cross-script double-satisfaction)."
+        },
+        "topup_lovelace": {
+          "$ref": "#/$defs/uqty"
+        }
+      },
+      "required": [
+        "claim_ref",
+        "receiver_output",
+        "topup_lovelace"
+      ],
+      "additionalProperties": false
+    },
+    "claim_logic_redeemer": {
+      "title": "ClaimLogicRedeemer",
+      "description": "Merged O(N) Claim Delivery Withdraw-Zero Redeemer (claim_script.withdraw, CVS-ASYNC).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "entries"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "entries": {
+          "description": "1..32 claims across arbitrary vaults delivered in O(N).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/deliver_entry"
+          },
+          "minItems": 1,
+          "maxItems": 32
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "entries"
+      ],
+      "additionalProperties": false
+    },
+    "admin_action": {
+      "title": "AdminAction",
+      "description": "Core init, admin, governance, wipeout, recapitalize, and closure action variants (Constr 0..8; Constr 7 uses CBOR tag #6.1280, Constr 8 uses CBOR tag #6.1281).",
+      "oneOf": [
+        {
+          "title": "CollectFees",
+          "description": "ClaimUnderlying cash sweep OR DirectCustody ClaimFeeShares bulk mint.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "claim"
+          ],
+          "properties": {
+            "variant": {
+              "const": "CollectFees"
+            },
+            "claim": {
+              "$ref": "#/$defs/fee_claim_mode"
+            }
+          },
+          "required": [
+            "variant",
+            "claim"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "TopUpReserve",
+          "description": "Enforces >= min_reserve_topup_lovelace; zero share mint.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "added_lovelace"
+          ],
+          "properties": {
+            "variant": {
+              "const": "TopUpReserve"
+            },
+            "added_lovelace": {
+              "$ref": "#/$defs/uqty_pos"
+            }
+          },
+          "required": [
+            "variant",
+            "added_lovelace"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "SetPause",
+          "description": "0 -> None; 1..15 -> Some(PauseState). Rejects no-op; bounds expiry; zero share mint.",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "new_flags",
+            "expires_at"
+          ],
+          "properties": {
+            "variant": {
+              "const": "SetPause"
+            },
+            "new_flags": {
+              "$ref": "#/$defs/pause_mask"
+            },
+            "expires_at": {
+              "$ref": "#/$defs/option_posix_ms"
+            }
+          },
+          "required": [
+            "variant",
+            "new_flags",
+            "expires_at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "SetHealth",
+          "description": "Healthy/Impaired/Insolvent/Closing; zero share mint.",
+          "type": "object",
+          "x-plutus-constr": 3,
+          "x-cbor-tag": 124,
+          "x-plutus-fields": [
+            "new_health"
+          ],
+          "properties": {
+            "variant": {
+              "const": "SetHealth"
+            },
+            "new_health": {
+              "$ref": "#/$defs/health_state"
+            }
+          },
+          "required": [
+            "variant",
+            "new_health"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "InsolventWipeoutRedeem",
+          "description": "Available on ALL vaults, including pure-async.",
+          "type": "object",
+          "x-plutus-constr": 4,
+          "x-cbor-tag": 125,
+          "x-plutus-fields": [
+            "exact_shares",
+            "receiver_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "InsolventWipeoutRedeem"
+            },
+            "exact_shares": {
+              "$ref": "#/$defs/uqty_pos"
+            },
+            "receiver_output": {
+              "$ref": "#/$defs/option_uint",
+              "description": "None ONLY when a_out == 0."
+            }
+          },
+          "required": [
+            "variant",
+            "exact_shares",
+            "receiver_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Recapitalize",
+          "description": "Donates amount into idle_assets with zero share mint (Constr 7 -> CBOR tag #6.1280).",
+          "type": "object",
+          "x-plutus-constr": 5,
+          "x-cbor-tag": 126,
+          "x-plutus-fields": [
+            "amount"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Recapitalize"
+            },
+            "amount": {
+              "$ref": "#/$defs/uqty_pos"
+            }
+          },
+          "required": [
+            "variant",
+            "amount"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "admin_logic_redeemer": {
+      "title": "AdminLogicRedeemer",
+      "description": "Core Init, Admin, Governance, Wipeout, Recapitalize & Closure Logic Withdraw-Zero Redeemer (CVS-CORE, ALL vaults).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "action"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "state_input_ref": {
+          "$ref": "#/$defs/out_ref",
+          "description": "Spent StateDatum OutRef for runtime admin actions 0..5."
+        },
+        "state_output": {
+          "$ref": "#/$defs/option_uint",
+          "description": "Always Some(ix) for runtime admin actions 0..5 (FinalizeClose lives on lifecycle_logic)."
+        },
+        "action": {
+          "$ref": "#/$defs/admin_action"
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "managed_action": {
+      "title": "ManagedAction",
+      "description": "Managed strategy & NAV checkpoint action variants (Constr 0..4, ManagedVault only).",
+      "oneOf": [
+        {
+          "title": "Allocate",
+          "description": "Increments strategy_nonce; zero share mint.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "adapter_hash",
+            "amount",
+            "new_slot",
+            "adapter_output",
+            "added_storage_lovelace"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Allocate"
+            },
+            "adapter_hash": {
+              "$ref": "#/$defs/hash28"
+            },
+            "amount": {
+              "$ref": "#/$defs/uqty_pos"
+            },
+            "new_slot": {
+              "$ref": "#/$defs/option_position_slot"
+            },
+            "adapter_output": {
+              "$ref": "#/$defs/uint"
+            },
+            "added_storage_lovelace": {
+              "$ref": "#/$defs/uqty",
+              "description": "Optional additive min-ADA top-up for new receipts/slots."
+            }
+          },
+          "required": [
+            "variant",
+            "adapter_hash",
+            "amount",
+            "new_slot",
+            "adapter_output",
+            "added_storage_lovelace"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Unwind",
+          "description": "Neutral cash-vs-book transfer; increments strategy_nonce.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "adapter_hash",
+            "returned_assets",
+            "closed_slot_id",
+            "new_or_updated_slot"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Unwind"
+            },
+            "adapter_hash": {
+              "$ref": "#/$defs/hash28"
+            },
+            "returned_assets": {
+              "$ref": "#/$defs/uqty"
+            },
+            "closed_slot_id": {
+              "$ref": "#/$defs/option_hash32"
+            },
+            "new_or_updated_slot": {
+              "$ref": "#/$defs/option_position_slot",
+              "description": "Enables partial unwinds AND Tier-1 LP -> Tier-2 withdraw order in ALL health states."
+            }
+          },
+          "required": [
+            "variant",
+            "adapter_hash",
+            "returned_assets",
+            "closed_slot_id",
+            "new_or_updated_slot"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Harvest",
+          "description": "Increments strategy_nonce; zero share mint.",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "adapter_hash",
+            "harvested_assets",
+            "is_new_yield"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Harvest"
+            },
+            "adapter_hash": {
+              "$ref": "#/$defs/hash28"
+            },
+            "harvested_assets": {
+              "$ref": "#/$defs/uqty_pos"
+            },
+            "is_new_yield": {
+              "$ref": "#/$defs/bool_data",
+              "description": "True = unaccrued yield (e.g. ADA staking); False = previously marked deployed->idle."
+            }
+          },
+          "required": [
+            "variant",
+            "adapter_hash",
+            "harvested_assets",
+            "is_new_yield"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Rebalance",
+          "description": "Increments strategy_nonce; zero share mint.",
+          "type": "object",
+          "x-plutus-constr": 3,
+          "x-cbor-tag": 124,
+          "x-plutus-fields": [
+            "adapter_hash",
+            "closed_slot_id",
+            "new_slot"
+          ],
+          "properties": {
+            "variant": {
+              "const": "Rebalance"
+            },
+            "adapter_hash": {
+              "$ref": "#/$defs/hash28"
+            },
+            "closed_slot_id": {
+              "$ref": "#/$defs/option_hash32"
+            },
+            "new_slot": {
+              "$ref": "#/$defs/option_position_slot"
+            }
+          },
+          "required": [
+            "variant",
+            "adapter_hash",
+            "closed_slot_id",
+            "new_slot"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "CheckpointNAV",
+          "description": "Updates anchor/health, accrues fees, and optionally executes bulk ClaimUnderlying or ClaimFeeShares.",
+          "type": "object",
+          "x-plutus-constr": 4,
+          "x-cbor-tag": 125,
+          "x-plutus-fields": [
+            "fee_claim"
+          ],
+          "properties": {
+            "variant": {
+              "const": "CheckpointNAV"
+            },
+            "fee_claim": {
+              "$ref": "#/$defs/option_fee_claim_mode"
+            }
+          },
+          "required": [
+            "variant",
+            "fee_claim"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "managed_logic_redeemer": {
+      "title": "ManagedLogicRedeemer",
+      "description": "Managed Strategy & NAV Checkpoint Logic Withdraw-Zero Redeemer (CVS-MANAGED, ManagedVault only).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "action"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "state_input_ref": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "state_output": {
+          "$ref": "#/$defs/uint"
+        },
+        "action": {
+          "$ref": "#/$defs/managed_action"
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "config_action": {
+      "title": "ConfigAction",
+      "description": "Governance Config Update Guard Redeemer (at config_guard).",
+      "oneOf": [
+        {
+          "title": "ProposeUpdate",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "update",
+            "config_output",
+            "added_storage_lovelace"
+          ],
+          "properties": {
+            "variant": {
+              "const": "ProposeUpdate"
+            },
+            "update": {
+              "$ref": "#/$defs/pending_config_update"
+            },
+            "config_output": {
+              "$ref": "#/$defs/uint"
+            },
+            "added_storage_lovelace": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "update",
+            "config_output",
+            "added_storage_lovelace"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "CancelUpdate",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "config_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "CancelUpdate"
+            },
+            "config_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "config_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "DelegateExecuteUpdate",
+          "description": "Delegates to lifecycle_logic::ExecuteUpdate (Tag 0).",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "state_input_ref"
+          ],
+          "properties": {
+            "variant": {
+              "const": "DelegateExecuteUpdate"
+            },
+            "state_input_ref": {
+              "$ref": "#/$defs/out_ref"
+            }
+          },
+          "required": [
+            "variant",
+            "state_input_ref"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "ConfigBurnOnClose",
+          "description": "Requires -1 STATE && -1 CONFIG in tx.mint (corresponds to config_action::BurnOnClose in wire.cddl; disambiguated from MetadataBurnOnClose so root oneOf stays unambiguous).",
+          "type": "object",
+          "x-plutus-constr": 3,
+          "x-cbor-tag": 124,
+          "x-plutus-fields": [
+            "state_input_ref"
+          ],
+          "properties": {
+            "variant": {
+              "const": "ConfigBurnOnClose"
+            },
+            "state_input_ref": {
+              "$ref": "#/$defs/out_ref"
+            }
+          },
+          "required": [
+            "variant",
+            "state_input_ref"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "metadata_action": {
+      "title": "MetadataAction",
+      "description": "CIP-68 (100) Metadata Guard Redeemer (at metadata_guard).",
+      "oneOf": [
+        {
+          "title": "UpdateMetadata",
+          "description": "Requires governance.metadata_authority; decimals & CVS keys immutable.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "metadata_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "UpdateMetadata"
+            },
+            "metadata_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "metadata_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "MetadataBurnOnClose",
+          "description": "Requires -1 STATE && -1 CONFIG in tx.mint (corresponds to metadata_action::BurnOnClose in wire.cddl; disambiguated from ConfigBurnOnClose so root oneOf stays unambiguous).",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "state_input_ref"
+          ],
+          "properties": {
+            "variant": {
+              "const": "MetadataBurnOnClose"
+            },
+            "state_input_ref": {
+              "$ref": "#/$defs/out_ref"
+            }
+          },
+          "required": [
+            "variant",
+            "state_input_ref"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "epoch_action": {
+      "title": "EpochAction",
+      "description": "Opt-in Pro-Rata Epoch lifecycle transition variants (Constr 0..4).",
+      "oneOf": [
+        {
+          "title": "SealEpoch",
+          "description": "Open -> Sealed.",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "sealed_deposits",
+            "sealed_redemptions"
+          ],
+          "properties": {
+            "variant": {
+              "const": "SealEpoch"
+            },
+            "sealed_deposits": {
+              "$ref": "#/$defs/uqty"
+            },
+            "sealed_redemptions": {
+              "$ref": "#/$defs/uqty"
+            }
+          },
+          "required": [
+            "variant",
+            "sealed_deposits",
+            "sealed_redemptions"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "BeginRealizing",
+          "description": "Sealed -> Realizing.",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "BeginRealizing"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "LockEpochReady",
+          "description": "Sealed|Realizing -> Ready; accrues fees to owed_fees, zero mint.",
+          "type": "object",
+          "x-plutus-constr": 2,
+          "x-cbor-tag": 123,
+          "x-plutus-fields": [
+            "exit_liquidity",
+            "fill_num",
+            "fill_den"
+          ],
+          "properties": {
+            "variant": {
+              "const": "LockEpochReady"
+            },
+            "exit_liquidity": {
+              "$ref": "#/$defs/uqty",
+              "description": "MUST be <= min(idle_assets_post_cryst, E_pre)."
+            },
+            "fill_num": {
+              "$ref": "#/$defs/uqty"
+            },
+            "fill_den": {
+              "$ref": "#/$defs/uqty_pos"
+            }
+          },
+          "required": [
+            "variant",
+            "exit_liquidity",
+            "fill_num",
+            "fill_den"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "CompleteEpoch",
+          "description": "Ready -> Open; drained OR post-drain-timeout.",
+          "type": "object",
+          "x-plutus-constr": 3,
+          "x-cbor-tag": 124,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "CompleteEpoch"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "AbortEpoch",
+          "description": "Sealed|Realizing -> Open; manager/admin OR Insolvent/post-TTL.",
+          "type": "object",
+          "x-plutus-constr": 4,
+          "x-cbor-tag": 125,
+          "x-plutus-fields": [],
+          "properties": {
+            "variant": {
+              "const": "AbortEpoch"
+            }
+          },
+          "required": [
+            "variant"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "epoch_logic_redeemer": {
+      "title": "EpochLogicRedeemer",
+      "description": "Opt-In Pro-Rata Epoch Lifecycle Withdraw-Zero Redeemer (CVS-ASYNC §7).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "action"
+      ],
+      "properties": {
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "state_input_ref": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "state_output": {
+          "$ref": "#/$defs/uint"
+        },
+        "action": {
+          "$ref": "#/$defs/epoch_action"
+        }
+      },
+      "required": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "init_vault_redeemer": {
+      "title": "InitVaultRedeemer",
+      "description": "Withdraw-0 genesis redeemer on config_guard.withdraw (shares valid_config_bundle with ProposeUpdate).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "seed",
+        "config_output",
+        "state_output",
+        "metadata_output",
+        "custody_output"
+      ],
+      "properties": {
+        "variant": {
+          "const": "InitVaultRedeemer"
+        },
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "seed": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "config_output": {
+          "$ref": "#/$defs/uint"
+        },
+        "state_output": {
+          "$ref": "#/$defs/uint"
+        },
+        "metadata_output": {
+          "$ref": "#/$defs/option_uint"
+        },
+        "custody_output": {
+          "$ref": "#/$defs/option_uint"
+        }
+      },
+      "required": [
+        "variant",
+        "magic",
+        "wire_version",
+        "vault_id",
+        "seed",
+        "config_output",
+        "state_output",
+        "metadata_output",
+        "custody_output"
+      ],
+      "additionalProperties": false
+    },
+    "lifecycle_action": {
+      "title": "LifecycleAction",
+      "description": "ConfigDatum-spending lifecycle actions on lifecycle_logic (0=ExecuteUpdate, 1=FinalizeClose).",
+      "oneOf": [
+        {
+          "title": "ExecuteUpdate",
+          "type": "object",
+          "x-plutus-constr": 0,
+          "x-cbor-tag": 121,
+          "x-plutus-fields": [
+            "config_input_ref",
+            "config_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "ExecuteUpdate"
+            },
+            "config_input_ref": {
+              "$ref": "#/$defs/out_ref"
+            },
+            "config_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "config_input_ref",
+            "config_output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "FinalizeClose",
+          "type": "object",
+          "x-plutus-constr": 1,
+          "x-cbor-tag": 122,
+          "x-plutus-fields": [
+            "sweep_output"
+          ],
+          "properties": {
+            "variant": {
+              "const": "FinalizeClose"
+            },
+            "sweep_output": {
+              "$ref": "#/$defs/uint"
+            }
+          },
+          "required": [
+            "variant",
+            "sweep_output"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "lifecycle_logic_redeemer": {
+      "title": "LifecycleLogicRedeemer",
+      "description": "Withdraw-0 lifecycle_logic redeemer for ExecuteUpdate (Tag 0) and FinalizeClose (Tag 1).",
+      "type": "object",
+      "x-plutus-constr": 0,
+      "x-cbor-tag": 121,
+      "x-plutus-fields": [
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "action"
+      ],
+      "properties": {
+        "variant": {
+          "const": "LifecycleLogicRedeemer"
+        },
+        "magic": {
+          "$ref": "#/$defs/magic_bytes"
+        },
+        "wire_version": {
+          "$ref": "#/$defs/wire_version"
+        },
+        "vault_id": {
+          "$ref": "#/$defs/hash28"
+        },
+        "state_input_ref": {
+          "$ref": "#/$defs/out_ref"
+        },
+        "state_output": {
+          "$ref": "#/$defs/option_uint"
+        },
+        "action": {
+          "$ref": "#/$defs/lifecycle_action"
+        }
+      },
+      "required": [
+        "variant",
+        "magic",
+        "wire_version",
+        "vault_id",
+        "state_input_ref",
+        "state_output",
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

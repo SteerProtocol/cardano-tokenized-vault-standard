@@ -1,0 +1,11 @@
+name = "steer/cvs-adapter-liqwid"
+version = "0.1.0"
+compiler = "v1.1.22"
+plutus = "v3"
+license = "Apache-2.0"
+description = "Isolated CVS-3 Liqwid V2 qToken reference adapter and Mode 1 valuation validators (Plutus V3)"
+
+[[dependencies]]
+name = "aiken-lang/stdlib"
+version = "v3.1.0"
+source = "github"

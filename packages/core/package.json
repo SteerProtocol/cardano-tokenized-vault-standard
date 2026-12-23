@@ -1,0 +1,48 @@
+{
+  "name": "@cvs/core",
+  "version": "0.1.0",
+  "description": "Browser/edge-safe CVS-WIRE-3 128-bit exact vault math, iterative bounded PlutusData CBOR engine, Blake2b/Bech32 codecs, and opaque-body recovery projectors.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "@cvs/source": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "keywords": [
+    "cardano",
+    "cvs-3",
+    "vault",
+    "plutus",
+    "cbor",
+    "defi",
+    "erc-4626",
+    "erc-7540"
+  ],
+  "homepage": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/tree/main/packages/core",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SteerProtocol/cardano-tokenized-vault-standard.git",
+    "directory": "packages/core"
+  },
+  "bugs": {
+    "url": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@noble/hashes": "^1.8.2",
+    "@scure/base": "^1.2.6"
+  },
+  "sideEffects": false
+}

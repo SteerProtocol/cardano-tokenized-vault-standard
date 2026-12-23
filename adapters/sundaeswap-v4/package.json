@@ -1,0 +1,52 @@
+{
+  "name": "@cvs/adapter-sundaeswap-v4",
+  "version": "0.1.0",
+  "description": "Isolated CVS-3 SundaeSwap V4 Tier-2 PositionSlot reference adapter (Plutus V3 multi-purpose adapter + CLMM Mode 1 valuation validators, ManagedVault 2-hop tx builders)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "contracts/plutus.json"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "@cvs/source": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "keywords": [
+    "cardano",
+    "cvs-3",
+    "sundaeswap",
+    "clmm",
+    "adapter",
+    "plutus-v3",
+    "defi"
+  ],
+  "homepage": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/tree/main/adapters/sundaeswap-v4",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SteerProtocol/cardano-tokenized-vault-standard.git",
+    "directory": "adapters/sundaeswap-v4"
+  },
+  "bugs": {
+    "url": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@cvs/core": "0.1.0",
+    "@cvs/schemas": "0.1.0",
+    "@cvs/tx": "0.1.0"
+  },
+  "devDependencies": {
+    "@cvs/testing": "0.1.0"
+  },
+  "sideEffects": false
+}

@@ -1,0 +1,669 @@
+; ============================================================================
+; Cardano Vault Standard — Canonical Wire Format (CVS-WIRE-3)
+; Plutus V3 Data (CIP-57 / Canonical Conway CBOR Constructor Encoding)
+; ============================================================================
+;
+; Canonical Plutus Data CBOR Tag Mapping (Alonzo / Babbage / Conway):
+;   Constr 0..6     : #6.121([...]) .. #6.127([...])
+;   Constr 7..127   : #6.1280([...]) .. #6.1400([...])   ; 1280 + (t - 7)
+;   Constr t >= 128 : #6.102([t, [...]])                 ; Accepted on decode for any t >= 0
+;
+; Plutus Data 64-Byte Bounded-Bytes & Arbitrary-Precision Integer Encoding:
+;   bounded_bytes   = bytes .size (0..64) / (_ * (bytes .size (0..64)))
+;     ; Byte strings > 64 B MUST use indefinite-length CBOR chunks <= 64 B!
+;   big_int         = int / #6.2(bounded_bytes) / #6.3(bounded_bytes)
+;     ; Values in [-2^64, 2^64 - 1] use CBOR major types 0/1 (int).
+;     ; Values >= 2^64 use #6.2(unsigned_be_bytes).
+;     ; Values < -2^64 use #6.3(n_bytes) denoting (-1 - unsigned_be(n_bytes)).
+;
+; Domain Constants:
+;   MAGIC            = h'43545653'          ; ASCII "CTVS"
+;   WIRE_VERSION     = 3
+;   TOKEN_CONFIG     = h'434f4e464947'      ; "CONFIG"
+;   TOKEN_STATE      = h'5354415445'        ; "STATE"
+;   TOKEN_REGISTRY   = h'5245474953545259'  ; "REGISTRY"
+;   CIP67_REF_PREFIX = h'000643b0'          ; CIP-68 (100) reference NFT prefix
+;   CIP67_FT_PREFIX  = h'0014df10'          ; CIP-68 (333) fungible token prefix
+;   BPS_DENOM        = 10000
+;   SECONDS_PER_YEAR = 31557600             ; 365.25 days (exact Julian year)
+;   MS_PER_YEAR      = 31557600000
+;   MGMT_FEE_DENOM   = 315576000000000      ; BPS_DENOM * MS_PER_YEAR
+; ============================================================================
+
+; ----------------------------------------------------------------------------
+; 1. Primitive & Native Plutus V3 Ledger Types
+; ----------------------------------------------------------------------------
+
+bounded_bytes = bytes .size (0..64) / (_ * (bytes .size (0..64)))
+big_int       = int / #6.2(bounded_bytes) / #6.3(bounded_bytes)
+
+magic_bytes   = h'43545653'
+wire_version  = 3
+
+hash28        = bytes .size 28
+hash32        = bytes .size 32
+asset_name    = bytes .size (0..32)
+share_label   = bytes .size (1..28)    ; Suffixed to 4-byte CIP-67 prefix (total 5..32 B)
+
+; 128-bit unsigned & signed economic quantities (handles up to 18-decimal assets)
+; Semantic bounds enforced on-chain & off-chain (CBOR uses big_int for >= 2^64):
+;   uqty     in [0, 2^128 - 1]         (340282366920938463463374607431768211455)
+;   uqty_pos in [1, 2^128 - 1]
+;   sqty     in [-(2^128 - 1), 2^128 - 1]
+uqty          = big_int
+uqty_pos      = big_int
+sqty          = big_int
+
+posix_ms      = 0..9007199254740991    ; [0, 2^53 - 1] (JS safe integer, up to year ~287,396 AD)
+bps           = 0..9999                ; Entry / exit fee bps
+mgmt_bps      = 0..2000                ; Annual management fee cap (20% max)
+perf_bps      = 0..5000                ; Performance fee cap (50% max)
+pause_active_mask = 1..15              ; Non-zero bitmask inside Some(PauseState): 1=Entry, 2=Exit, 4=Strategy, 8=AsyncRequest
+pause_mask    = 0..15                  ; Bitmask in SetPause (0 = clear pause -> None)
+u16           = 0..65535
+u32           = 0..4294967295
+
+bool_data     = #6.121([]) / #6.122([]) ; 0 = False, 1 = True (Aiken/Plutus Bool)
+option<t>     = #6.121([t]) / #6.122([]) ; 0 = Some(t), 1 = None (Aiken/Plutus Option)
+
+asset =
+    #6.121([])                         ; 0: Ada
+  / #6.122([policy: hash28, name: asset_name]) ; 1: NativeAsset
+
+; Native Plutus V3 / Aiken stdlib cardano/address types (zero conversion overhead!)
+credential =
+    #6.121([vkh: hash28])              ; 0: VerificationKey
+  / #6.122([script_hash: hash28])      ; 1: Script
+
+stake_credential =
+    #6.121([stake: credential])        ; 0: Inline(Credential) (Pointer addresses rejected!)
+
+stake_ref = option<stake_credential>   ; 0: Some(Inline(cred)) / 1: None (Enterprise)
+
+address = #6.121([
+  payment: credential,
+  stake: stake_ref
+])
+
+out_ref = #6.121([
+  tx_id: hash32,
+  output_index: uint
+])
+
+validity_window = #6.121([
+  valid_from: posix_ms,
+  valid_to: posix_ms                   ; Strictly half-open [valid_from, valid_to), valid_from < valid_to
+])
+
+; Bounded, non-recursive role authorization (Key, Script Withdrawal, or Capability NFT)
+role_auth =
+    #6.121([vkh: hash28])                         ; 0: Key (in extra_signatories)
+  / #6.122([script_hash: hash28])                 ; 1: WithdrawScript (in tx.withdrawals)
+  / #6.123([policy: hash28, name: asset_name])    ; 2: CapabilityNft (present in tx.inputs)
+
+settler_policy =
+    #6.121([])                                    ; 0: OpenAnySettler
+  / #6.122([allowed: [* role_auth]])              ; 1: AllowlistedSettlers (1..16 entries)
+
+; Full CIP-113 Programmable Token protocol reference (cardano-foundation/cip113)
+cip113_protocol_ref = #6.121([
+  programmable_logic_base: hash28,                ; Global CIP-113 token-holding payment script
+  programmable_logic_global: hash28,              ; Global CIP-113 transfer/third-party withdraw-zero script
+  protocol_params_policy: hash28,                 ; CIP-113 protocol_params NFT policy
+  registry_policy: hash28                         ; CIP-113 global RegistryNode linked-list policy
+])
+
+; Share token profile: CIP-68 Default OR real CIP-113 separate issuance policy
+share_token_profile =
+    #6.121([label: share_label])                  ; 0: Cip68Default ((100) ref + (333) FT under vault_id)
+  / #6.122([
+      label: share_label,
+      share_policy: hash28,                       ; Separate CIP-113 issuance_mint policy (NOT vault_id!)
+      protocol: cip113_protocol_ref,
+      issuance_logic: hash28,                     ; cvs_substandard_issue_logic withdraw-zero (invoked on mint/burn)
+      transfer_validator: hash28,                 ; Substandard transfer_logic_script (invoked on PLB spends)
+      third_party_validator: option<hash28>       ; Optional third_party_transfer_logic_script
+    ])                                            ; 1: Cip113Programmable
+
+fee_claim_mode =
+    #6.121([amount: uqty_pos, fee_output: uint])  ; 0: ClaimUnderlying (direct cash sweep <= min(owed_fees, idle_assets))
+  / #6.122([amount: uqty_pos, fee_output: uint])  ; 1: ClaimFeeShares (bulk share mint, ceil-settled; works even at idle == 0!)
+
+accounting_profile =
+    #6.121([])                                    ; 0: DirectCustody (idle_assets only)
+  / #6.122([
+      valuation_validator: hash28,
+      max_valuation_age_ms: posix_ms,
+      max_nav_deviation_bps: bps,                 ; 0 = disabled; >0 = per-share NAV circuit breaker vs anchor
+      allowed_adapters: [* hash28]                ; 0..16 allowlisted strategy adapter withdraw scripts
+    ])                                            ; 1: ManagedVault
+
+health_state =
+    #6.121([])                                    ; 0: Healthy
+  / #6.122([])                                    ; 1: Impaired (loss or circuit breaker; entry paused)
+  / #6.123([])                                    ; 2: Insolvent (net_equity <= 0 && supply > 0)
+  / #6.124([
+      close_after: posix_ms,
+      insolvent: bool_data                        ; True preserves oracle-free wipeout during Closing!
+    ])                                            ; 3: Closing (terminal freeze window before dust sweep)
+
+; ----------------------------------------------------------------------------
+; 2. Configuration, Governance & Module Authorization
+; ----------------------------------------------------------------------------
+
+module_set = #6.121([
+  state_guard: hash28,                            ; Global unparameterized State spend guard
+  request_guard: hash28,                          ; Global unparameterized Request spend guard (+ CIP-113 withdraw)
+  claim_script: option<hash28>,                   ; Merged global multi-purpose Claim spend+withdraw script (O(N), acyclic!)
+  config_guard: hash28,                           ; Global unparameterized Config spend guard (+ withdraw-0 InitializeVault!)
+  metadata_guard: hash28,                         ; Global unparameterized CIP-68 (100) guard
+  lifecycle_logic: hash28,                        ; Withdraw-0 ExecuteUpdate & FinalizeClose (spends ConfigDatum + StateDatum)
+  admin_logic: hash28,                            ; Withdraw-0 CollectFees/TopUpReserve/SetPause/SetHealth/Wipeout/Recapitalize (read-only Config!)
+  sync_logic: option<hash28>,                     ; Withdraw-0 Sync 4626 logic (required if modes & 0x3 != 0)
+  batch_logic: option<hash28>,                    ; Withdraw-0 Async 7540 batch logic (required if modes & 0xC != 0)
+  managed_logic: option<hash28>,                  ; Withdraw-0 Managed strategy & CheckpointNAV logic (ManagedVault only)
+  epoch_logic: option<hash28>                     ; Withdraw-0 Pro-Rata Epoch realization logic (opt-in)
+])
+
+fee_schedule = #6.121([
+  entry_bps: bps,
+  exit_bps: bps,
+  management_bps: mgmt_bps,
+  performance_bps: perf_bps,
+  fee_recipient: address
+])
+
+governance_config = #6.121([
+  admin: option<role_auth>,                       ; None = strictly immutable Config
+  pause_authority: option<role_auth>,
+  manager: option<role_auth>,                     ; Required for ManagedVault profile
+  metadata_authority: option<role_auth>,          ; Controls CIP-68 (100) datum updates
+  timelock_delay_ms: posix_ms,                    ; Minimum delay before PendingConfigUpdate activates
+  max_pause_duration_ms: posix_ms,                ; Upper bound on pause_expires_at (0 = no pause allowed)
+  min_reserve_topup_lovelace: uqty_pos            ; Anti-DoS floor on TopUpReserve (e.g. >= 2_000_000)
+])
+
+vault_terms = #6.121([
+  network_domain: hash32,                         ; Blake2b-256("CVS/NET/v3\0" || network_magic)
+  underlying: asset,
+  underlying_cip113: option<cip113_protocol_ref>, ; Some(ref) iff underlying is a CIP-113 programmable token
+  share_profile: share_token_profile,
+  accounting_profile: accounting_profile,
+  stake_ref: stake_ref,                           ; Optional Inline(Credential) staking on State UTxO
+  virtual_shares: uqty_pos,                       ; Virtual share offset V_s (>= 1)
+  virtual_assets: uqty_pos,                       ; Virtual asset offset V_a (>= 1, default 1)
+  max_backing: option<uqty>,                      ; Optional deposit cap (never blocks exits)
+  fees: fee_schedule,
+  settlers: settler_policy,
+  execution_modes: 3..15,                         ; Validated: (modes & 0x5 != 0) && (modes & 0xA != 0)
+  max_batch: 1..32,                               ; Max requests settled per batch (operational cap per profile)
+  max_request_ttl_ms: posix_ms,                   ; Bounds terminal Closure freeze horizon
+  max_tx_validity_ms: posix_ms,                   ; Required > 0 when management_bps > 0 (blocks validity-width evasion!)
+  epoch_drain_timeout_ms: posix_ms,               ; Short timeout for Ready-epoch dropout completion (Tier 2)
+  min_partial_remainder: uqty,                    ; Dust floor for opt-in Pro-Rata Epoch remainders
+  descriptor_hash: option<hash32>                 ; Optional off-chain blueprint/manifest hash
+])
+
+pending_config_update = #6.121([
+  proposed_terms: vault_terms,
+  proposed_modules: module_set,
+  proposed_governance: governance_config,
+  executable_after: posix_ms                      ; Must be >= proposal_tx_upper + timelock_delay_ms
+])
+
+; ----------------------------------------------------------------------------
+; 3. Core On-Chain Datums (Tags 0..5)
+; ----------------------------------------------------------------------------
+
+; Tag 0: Vault Config Datum (held at config_guard with 1 (vault_id, "CONFIG") [+ optional factory beacon])
+config_datum = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,                               ; Per-vault identity/beacon minting policy hash P
+  factory_policy: option<hash28>,                 ; Some(F) if deployed via a compliant FactoryRegistry
+  seed: out_ref,                                  ; Genesis one-shot UTxO
+  config_version: uint,                           ; Increments by 1 on each executed PendingConfigUpdate
+  terms: vault_terms,
+  modules: module_set,
+  governance: governance_config,
+  pending_update: option<pending_config_update>,
+  storage_lovelace: uqty
+])
+
+; Hybrid Custody tracked external position / order slot
+position_slot = #6.121([
+  slot_id: hash32,                                ; Unique slot identifier (e.g. Blake2b-256 of allocation OutRef)
+  adapter_hash: hash28,                           ; Must be in accounting_profile.allowed_adapters
+  deployed_principal: uqty,                       ; Remaining principal allocated in underlying units
+  deadline_posix_ms: option<posix_ms>             ; Optional permissionless recovery deadline
+])
+
+; Opt-in Pro-Rata Epoch state (None for Direct / Lean Full-Fill Async vaults)
+epoch_phase =
+    #6.121([])                                    ; 0: Open
+  / #6.122([])                                    ; 1: Sealed (cutoff fixed; awaiting liquidity/NAV)
+  / #6.123([])                                    ; 2: Realizing (curator unwinding liquidity)
+  / #6.124([])                                    ; 3: Ready (NAV, (epoch_x, epoch_y) & liquidity locked; draining)
+
+epoch_state = #6.121([
+  epoch_id: uqty,
+  phase: epoch_phase,
+  sealed_at: option<posix_ms>,
+  sealed_sequence: option<uqty>,
+  ready_at: option<posix_ms>,                     ; Timestamp when LockEpochReady ran (bounds epoch_drain_timeout_ms)
+  locked_epoch_x: uqty,                           ; Locked X = E_pre + V_a for ALL Ready draining batches (zero drift!)
+  locked_epoch_y: uqty,                           ; Locked Y = S_pre + V_s for ALL Ready draining batches (zero drift!)
+  total_sealed_deposits: uqty,                    ; Sum of offered underlying in sealed epoch
+  total_sealed_redemptions: uqty,                 ; Sum of offered shares in sealed epoch
+  realized_exit_liquidity: uqty,                  ; Available underlying allocated to epoch exits (<= idle_assets_post)
+  fill_numerator: uqty,                           ; Pro-rata fill ratio numerator (<= fill_denominator)
+  fill_denominator: uqty_pos,                     ; Pro-rata fill ratio denominator
+  settled_deposits: uqty,                         ; Cumulative deposits drained so far
+  settled_redemptions: uqty                       ; Cumulative redemptions drained so far
+])
+
+; Optional typed StateDatum sub-blocks (make invalid cross-field states unrepresentable!)
+pause_state = #6.121([
+  flags: pause_active_mask,                       ; Strictly 1..15 (unbounded pause or flags==0 in Some is unrepresentable!)
+  expires_at: posix_ms                            ; Mandatory expiry (auto-clears PauseState -> None at tx_lower >= expires_at)
+])
+
+fee_state = #6.121([
+  owed_fees: uqty,                                ; Unified fee liability (entry+exit+mgmt+perf); 0 user fee_output UTxOs!
+  fee_mgmt_rem: uqty,                             ; Remainder modulo MGMT_FEE_DENOM (eliminates frequent-tx rounding griefing!)
+  last_fee_timestamp: posix_ms,                   ; Last management/performance fee crystallization POSIX ms
+  hwm_num: uqty_pos,                              ; Virtual-offset High-Water-Mark numerator (init = virtual_assets)
+  hwm_den: uqty_pos                               ; Virtual-offset High-Water-Mark denominator (init = virtual_shares)
+])
+
+managed_state = #6.121([
+  strategy_nonce: uqty,                           ; Increments ONLY on Allocate/Unwind/Rebalance/Harvest
+  deployed_value: sqty,                           ; Anchored GROSS external deployed value (NOT overwritten on user ops!)
+  liabilities: uqty,                              ; Anchored external liabilities (NOT overwritten on user ops!)
+  nav_anchor_num: uqty_pos,                       ; Anchored per-share virtual NAV numerator (init = virtual_assets)
+  nav_anchor_den: uqty_pos,                       ; Anchored per-share virtual NAV denominator (init = virtual_shares)
+  position_slots: [* position_slot]               ; Bounded (0..16) active external slots under Hybrid Custody
+])
+
+; Tag 1: Vault State Datum (13 compact top-level fields; DirectCustody zero-fee vaults carry None, None, None, None!)
+state_datum = #6.122([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  config_version: uint,
+  sequence: uqty,                                 ; Strictly monotonic (+1 per State transition)
+  idle_assets: uqty,                              ; Physical underlying on State (or CIP-113 companion) excl. storage_lovelace
+  economic_supply: uqty,                          ; Total circulating vault shares
+  storage_lovelace: uqty,                         ; Non-economic UTxO min-ADA reserve on StateDatum UTxO
+  health: health_state,
+  pause: option<pause_state>,                     ; None = unpaused; Some(PauseState) = active bounded pause
+  fees: option<fee_state>,                        ; None when all fees 0 & owed_fees == 0 (fast-path skip!)
+  managed: option<managed_state>,                 ; None for DirectCustody; Some(ManagedState) for ManagedVault
+  epoch: option<epoch_state>                      ; None unless opt-in Pro-Rata Epoch profile enabled
+])
+
+; Tag 2: Async Request Datum (held at request_guard; economic_body kept raw Data for guaranteed recovery!)
+recovery_header = #6.121([
+  vault_id: hash28,
+  controller: role_auth,
+  refund_address: address,
+  deadline_posix_ms: posix_ms
+])
+
+request_kind =
+    #6.121([])                                    ; 0: DepositExactGross
+  / #6.122([])                                    ; 1: RedeemExactShares
+
+delivery_mode =
+    #6.121([])                                    ; 0: FundedClaim (emits ClaimDatum at claim_script)
+  / #6.122([])                                    ; 1: DirectDelivery (pays receiver directly at settlement)
+
+request_body = #6.121([
+  config_version: uint,                           ; Expected config_version (or 0 to allow any compatible)
+  kind: request_kind,
+  offered: uqty_pos,
+  minimum_output: uqty_pos,
+  receiver: address,
+  delivery_mode: delivery_mode,
+  carry_lovelace: uqty,                           ; Simplified 2-field budget (min-ADA carried to claim/delivery)
+  settler_fee: uqty,                              ; Explicit ADA reward paid to settler on settlement
+  allow_partial_fill: bool_data,                  ; False for lean full-fill; True enables pro-rata remainder
+  epoch_id: option<uqty>                          ; Tier 2: Some(min_epoch_id) required; Tier 1: None
+])
+
+request_datum = #6.123([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  recovery: recovery_header,
+  economic_body: any                              ; Opaque Plutus Data; decoded ONLY on Batch/Epoch settlement
+])
+
+; Tag 3: Funded Claim Datum (held at claim_script)
+claim_datum = #6.124([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  request_ref: out_ref,
+  state_ref: out_ref,
+  asset: asset,
+  economic_quantity: uqty_pos,
+  receiver: address,
+  carried_lovelace: uqty
+])
+
+; Tag 4: Per-Curator Factory Registry Datum (held at registry_guard with 1 (factory_policy, "REGISTRY"))
+approved_template = #6.121([
+  template_version: uint,
+  modules: module_set,
+  active: bool_data                               ; False deprecates new deployments without breaking existing vaults
+])
+
+registry_datum = #6.125([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  factory_policy: hash28,
+  admin: role_auth,
+  deployer: option<role_auth>,                    ; Some(auth) = curated registry (anti-spoofing); None = open/unverified factory
+  approved_templates: [* approved_template],      ; 1..16 versioned approved module sets
+  metadata_uri: bounded_bytes                     ; Optional curator URI / CIP-57 reference (chunked if > 64 B)
+])
+
+; Tag 5: Hybrid Custody Position Slot Datum (adapter-authenticated external slot UTxO)
+position_slot_datum = #6.126([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  slot_id: hash32,
+  adapter_hash: hash28,
+  adapter_state: any                              ; Opaque adapter-specific Plutus Data
+])
+
+; Tag 6: CIP-113 Companion Request Escrow Datum (at Address(Script(pl_base), Some(Inline(Script(request_guard)))))
+; Pairs via same-tx (tx_id, pair_output_index) — zero Blake2b-256 OutRef circularity — AND embeds
+; recovery_header so an orphaned escrow UTxO is ALWAYS independently recoverable!
+request_escrow_datum = #6.127([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  pair_output_index: uint,                        ; Output index of paired RequestDatum in same creation tx
+  recovery: recovery_header                       ; Guarantees standalone CancelRequest/ExpiryRefund if RequestDatum spent alone
+])
+
+; Tag 7: CIP-113 Companion Claim Escrow Datum (at Address(Script(pl_base), Some(Inline(Script(claim_script)))))
+; Canonical CBOR tag #6.1280 for Constr 7!
+claim_escrow_datum = #6.1280([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  claim_output_index: uint,                       ; Output index of paired ClaimDatum in same settlement tx
+  request_ref: out_ref                            ; Matches ClaimDatum.request_ref
+])
+
+cvs_datum =
+    config_datum
+  / state_datum
+  / request_datum
+  / claim_datum
+  / registry_datum
+  / position_slot_datum
+  / request_escrow_datum
+  / claim_escrow_datum
+
+; ----------------------------------------------------------------------------
+; 4. Unified Valuation v1 (Withdraw-Zero Redeemer Envelope)
+; ----------------------------------------------------------------------------
+; Consumers decode ONLY [magic, wire_version, claims, _] and NEVER run
+; bounded-data checks over opaque provider evidence!
+
+price_assertion =
+    #6.121([assets_in: uqty, shares_out: uqty])   ; 0: ConvertToShares
+  / #6.122([shares_in: uqty, assets_out: uqty])   ; 1: ConvertToAssets
+  / #6.123([gross_in: uqty, shares_out: uqty])    ; 2: PreviewDeposit
+  / #6.124([shares_out: uqty, gross_in: uqty])    ; 3: PreviewMint
+  / #6.125([net_out: uqty, shares_in: uqty])      ; 4: PreviewWithdraw
+  / #6.126([shares_in: uqty, net_out: uqty])      ; 5: PreviewRedeem
+
+nav_basis =
+    #6.121([state_ref: out_ref])                  ; 0: OnChainSnapshot (Mode 1: Deterministic On-Chain)
+  / #6.122([strategy_nonce: uqty])                ; 1: StrategyNonceExternal (Mode 2: Pull-Oracle External NAV)
+  / #6.123([
+      epoch_id: uqty,
+      sealed_seq: uqty,
+      strategy_nonce: uqty                        ; Binds Mode 3 attestation to post-unwind strategy_nonce!
+    ])                                            ; 2: EpochAttested (Mode 3: Epoch-Gated Attested NAV)
+
+valuation_claim =
+    #6.121([
+      market_id: asset,
+      subject_asset: asset,
+      denom_asset: asset,
+      validity: validity_window,
+      assertions: [* price_assertion]             ; 1..16 unique (tag, input) assertions
+    ])                                            ; 0: AssetPrice (qToken, LP, oracle, or Vault-of-Vaults share)
+  / #6.122([
+      vault_id: hash28,
+      denom_asset: asset,
+      basis: nav_basis,
+      validity: validity_window,
+      gross_assets: uqty,                         ; Mode 1: total gross; Mode 2 & 3: ALL external Tier-1+Tier-2 gross
+      total_liabilities: uqty,                    ; All external liabilities
+      net_equity: sqty                            ; Always gross_assets - total_liabilities (never double-counted!)
+    ])                                            ; 1: PortfolioNAV
+
+valuation_envelope = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  claims: [* valuation_claim],                    ; 1..16 claims
+  evidence: any                                   ; Provider-private proof (signatures, ref indices, Pyth/Pool data)
+])
+
+; ----------------------------------------------------------------------------
+; 5. Thin Guard, Mint & Modular Withdraw-Zero Redeemers
+; ----------------------------------------------------------------------------
+; Uniform Prefix Rule for ALL State-Operating Logic Redeemers (5.4, 5.5, 5.7, 5.8, 5.10):
+;   Fields [0..3] are ALWAYS [magic, wire_version, vault_id, state_input_ref]
+;   so state_guard binds 1-to-1 to the exact spent StateDatum UTxO in O(1)!
+
+; 5.1 Thin Spend Guard & Companion Escrow Withdraw Redeemers
+guard_redeemer =
+    #6.121([logic_script: hash28])                ; 0: DelegateToLogic (binds redeemer vault_id & state_input_ref!)
+  / #6.122([refund_output: uint])                 ; 1: CancelRequest (Request guard fast-path; datum-tagged output!)
+  / #6.123([refund_output: uint])                 ; 2: ExpiryRefund (Request guard fast-path; datum-tagged output!)
+
+; Request guard CIP-113 companion escrow withdraw-zero redeemer
+request_withdraw_redeemer =
+    #6.121([])                                    ; 0: RecoveryConservation (paired OR standalone Cancel/ExpiryRefund!)
+  / #6.122([batch_logic: hash28])                 ; 1: SettlementConservation (1-to-1 bound to batch_logic!)
+
+; 5.2 Per-Vault Identity Mint Policy, Withdraw & Certifying Redeemers (vault_mint(seed) ~2.5 KB)
+vault_mint_redeemer =
+    #6.121([
+      config_output: uint,
+      state_output: uint,
+      metadata_output: option<uint>               ; Some(ix) for CIP-68 (100) ref NFT
+    ])                                            ; 0: InitializeVault (delegates full validation to config_guard.withdraw!)
+  / #6.122([state_input_ref: out_ref])            ; 1: DelegateSupplyUpdate (Cip68Default only; State spent -> logic validates delta)
+  / #6.123([state_input_ref: out_ref])            ; 2: BurnTerminalBeacons (exact -1 STATE && -1 CONFIG [+ optional -1 (100)])
+
+vault_withdraw_redeemer = #6.121([
+  state_input_ref: out_ref                        ; Verifies 1 (P, "STATE") spent; logic module enforces companion PLB conservation
+])
+
+vault_publish_redeemer = #6.121([])               ; Allows UnRegCert ONLY when burning -1 STATE && -1 CONFIG on FinalizeClose
+
+; 5.3 Factory Registry Mint & Spend Redeemers
+factory_mint_redeemer =
+    #6.121([registry_output: uint])               ; 0: InitRegistry
+  / #6.122([
+      vault_id: hash28,
+      template_version: uint,
+      config_output: uint
+    ])                                            ; 1: RegisterVault (+1 beacon; checks registry.deployer if Some)
+  / #6.123([vault_id: hash28])                    ; 2: BurnVaultBeacon (-1 beacon; requires -1 STATE && -1 CONFIG)
+
+registry_spend_redeemer =
+    #6.121([registry_output: uint])               ; 0: UpdateTemplates
+  / #6.122([registry_output: uint])               ; 1: RotateAdmin
+  / #6.123([registry_output: uint])               ; 2: RotateDeployer
+
+; 5.4 Sync Logic Withdraw-Zero Redeemer (CVS-SYNC)
+sync_op =
+    #6.121([gross_assets: uqty_pos, min_shares: uqty_pos])       ; 0: Deposit
+  / #6.122([exact_shares: uqty_pos, max_assets: uqty_pos])       ; 1: Mint
+  / #6.123([net_assets: uqty_pos, max_shares: uqty_pos])         ; 2: Withdraw
+  / #6.124([exact_shares: uqty_pos, min_assets: uqty_pos])       ; 3: Redeem
+
+sync_logic_redeemer = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  state_input_ref: out_ref,
+  state_output: uint,
+  receiver_output: uint,
+  op: sync_op                                     ; Zero fee_output on user txs! All fees accrue into FeeState.owed_fees
+])
+
+; 5.5 Async Batch Logic Withdraw-Zero Redeemer (CVS-ASYNC)
+settle_entry = #6.121([
+  request_ref: out_ref,
+  output_index: uint,                             ; ClaimDatum output (FundedClaim) or datum-tagged receiver (DirectDelivery)
+  remainder_output: option<uint>,                 ; Some(ix) ONLY for opt-in Pro-Rata Epoch partial fills
+  topup_lovelace: uqty
+])
+
+batch_logic_redeemer = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  state_input_ref: out_ref,
+  state_output: uint,
+  entries: [* settle_entry],                      ; 1..max_batch canonically sorted by request_ref
+  settler_reward_output: option<uint>             ; Supports Base OR Enterprise address! Zero fee_output on user batches
+])
+
+; 5.6 Merged O(N) Claim Delivery Withdraw-Zero Redeemer (claim_script.withdraw, CVS-ASYNC)
+deliver_entry = #6.121([
+  claim_ref: out_ref,
+  receiver_output: uint,                          ; MUST carry InlineDatum(claim_ref) (prevents cross-script double-satisfaction!)
+  topup_lovelace: uqty
+])
+
+claim_logic_redeemer = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  entries: [* deliver_entry]                      ; 1..32 claims across arbitrary vaults in O(N)!
+])
+
+; 5.7 Genesis (`config_guard.withdraw`), Lifecycle (`lifecycle_logic`), and Runtime Admin (`admin_logic`) Redeemers (CVS-CORE)
+init_vault_redeemer = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  seed: out_ref,
+  config_output: uint,
+  state_output: uint,
+  metadata_output: option<uint>,
+  custody_output: option<uint>                    ; Some(ix) if underlying_cip113 == Some(_) (initial PLB custody anchor)
+])
+
+lifecycle_action =
+    #6.121([
+      config_input_ref: out_ref,
+      config_output: uint
+    ])                                            ; 0: ExecuteUpdate (spends Config+State atomically; accrues old fees to owed_fees!)
+  / #6.122([sweep_output: uint])                  ; 1: FinalizeClose (Closing && lower >= close_after && supply == 0 && slots == [])
+
+lifecycle_logic_redeemer = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  state_input_ref: out_ref,
+  state_output: option<uint>,                     ; Some(ix) on ExecuteUpdate (Tag 0); None on FinalizeClose (Tag 1)
+  action: lifecycle_action
+])
+
+admin_action =
+    #6.121([claim: fee_claim_mode])               ; 0: CollectFees (ClaimUnderlying cash OR DirectCustody ClaimFeeShares!)
+  / #6.122([added_lovelace: uqty_pos])            ; 1: TopUpReserve (enforces >= min_reserve_topup_lovelace; zero share mint)
+  / #6.123([new_flags: pause_mask, expires_at: option<posix_ms>]) ; 2: SetPause (0 -> None; 1..15 -> Some(PauseState))
+  / #6.124([new_health: health_state])            ; 3: SetHealth (Healthy/Impaired/Insolvent/Closing; zero share mint)
+  / #6.125([
+      exact_shares: uqty_pos,
+      receiver_output: option<uint>               ; None ONLY when a_out == 0
+    ])                                            ; 4: InsolventWipeoutRedeem (available on ALL vaults, incl. pure-async!)
+  / #6.126([amount: uqty_pos])                    ; 5: Recapitalize (donates amount into idle_assets with zero share mint!)
+
+admin_logic_redeemer = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  state_input_ref: out_ref,                       ; Spent StateDatum OutRef (ConfigDatum strictly read-only in reference_inputs!)
+  state_output: option<uint>,                     ; Always Some(ix) on runtime admin ops 0..5
+  action: admin_action
+])
+
+; 5.8 Managed Strategy & NAV Checkpoint Logic Redeemer (CVS-MANAGED, ManagedVault only)
+managed_action =
+    #6.121([
+      adapter_hash: hash28,
+      amount: uqty_pos,
+      new_slot: option<position_slot>,
+      adapter_output: uint,
+      added_storage_lovelace: uqty                ; Optional additive min-ADA top-up for new receipts/slots
+    ])                                            ; 0: Allocate (increments strategy_nonce; zero share mint)
+  / #6.122([
+      adapter_hash: hash28,
+      returned_assets: uqty,
+      closed_slot_id: option<hash32>,
+      new_or_updated_slot: option<position_slot>  ; Enables partial unwinds AND Tier-1 LP -> Tier-2 withdraw order in ALL health states!
+    ])                                            ; 1: Unwind (neutral cash-vs-book transfer; increments strategy_nonce)
+  / #6.123([
+      adapter_hash: hash28,
+      harvested_assets: uqty_pos,
+      is_new_yield: bool_data                     ; True = unaccrued yield (e.g. ADA staking); False = previously marked deployed->idle
+    ])                                            ; 2: Harvest (increments strategy_nonce; zero share mint)
+  / #6.124([
+      adapter_hash: hash28,
+      closed_slot_id: option<hash32>,
+      new_slot: option<position_slot>
+    ])                                            ; 3: Rebalance (increments strategy_nonce; zero share mint)
+  / #6.125([fee_claim: option<fee_claim_mode>])   ; 4: CheckpointNAV (updates anchor/health, accrues fees, optional bulk ClaimUnderlying/ClaimFeeShares)
+
+managed_logic_redeemer = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  state_input_ref: out_ref,
+  state_output: uint,
+  action: managed_action
+])
+
+; 5.9 Governance Config Update & CIP-68 Metadata Guard Redeemers
+config_action =
+    #6.121([update: pending_config_update, config_output: uint, added_storage_lovelace: uqty]) ; 0: ProposeUpdate
+  / #6.122([config_output: uint])                 ; 1: CancelUpdate
+  / #6.123([state_input_ref: out_ref])            ; 2: DelegateExecuteUpdate (delegates to lifecycle_logic::ExecuteUpdate Tag 0!)
+  / #6.124([state_input_ref: out_ref])            ; 3: BurnOnClose (requires -1 STATE && -1 CONFIG in tx.mint!)
+
+metadata_action =
+    #6.121([metadata_output: uint])               ; 0: UpdateMetadata (requires governance.metadata_authority; decimals & CVS keys immutable)
+  / #6.122([state_input_ref: out_ref])            ; 1: BurnOnClose (requires -1 STATE && -1 CONFIG in tx.mint!)
+
+; 5.10 Opt-In Pro-Rata Epoch Lifecycle Redeemer (CVS-ASYNC §7)
+epoch_action =
+    #6.121([sealed_deposits: uqty, sealed_redemptions: uqty]) ; 0: SealEpoch (Open -> Sealed)
+  / #6.122([])                                                ; 1: BeginRealizing (Sealed -> Realizing)
+  / #6.123([
+      exit_liquidity: uqty,                       ; MUST be <= min(idle_assets_post_cryst, E_pre)
+      fill_num: uqty,
+      fill_den: uqty_pos
+    ])                                            ; 2: LockEpochReady (Sealed|Realizing -> Ready; accrues fees to owed_fees, zero mint!)
+  / #6.124([])                                                ; 3: CompleteEpoch (Ready -> Open; drained OR post-drain-timeout)
+  / #6.125([])                                                ; 4: AbortEpoch (Sealed|Realizing -> Open; manager/admin OR Insolvent/post-TTL)
+
+epoch_logic_redeemer = #6.121([
+  magic: magic_bytes,
+  wire_version: wire_version,
+  vault_id: hash28,
+  state_input_ref: out_ref,
+  state_output: uint,
+  action: epoch_action
+])

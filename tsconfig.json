@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023", "DOM"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "typeRoots": ["./node_modules/@types", "../reference/node_modules/@types"],
+    "baseUrl": ".",
+    "paths": {
+      "@cvs/core": ["./packages/core/src/index.ts"],
+      "@cvs/schemas": ["./packages/schemas/src/index.ts"],
+      "@cvs/tx": ["./packages/tx/src/index.ts"],
+      "@cvs/client": ["./packages/client/src/index.ts"],
+      "@cvs/indexer": ["./packages/indexer/src/index.ts"],
+      "@cvs/keeper": ["./packages/keeper/src/index.ts"],
+      "@cvs/testing": ["./packages/testing/src/index.ts"],
+      "@cvs/testing/live": ["./packages/testing/src/live/harness.ts"],
+      "@cvs/deploy": ["./packages/deploy/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/test/**/*.ts"
+  ]
+}

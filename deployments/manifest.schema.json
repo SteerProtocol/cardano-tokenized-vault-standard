@@ -1,0 +1,292 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cardano-vault-standard.org/schemas/deployment-manifest.v1.schema.json",
+  "title": "CVS-WIRE-3 Deployment Manifest v1",
+  "description": "Canonical deployment manifest recording published Plutus V3 global reference scripts, registered withdraw-zero stake script credentials, factory registry state, and deployed CIP-68 / CIP-113 vaults.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "network",
+    "networkId",
+    "blueprintHash",
+    "compilerVersion",
+    "updatedAt",
+    "holderAddressHex",
+    "globalRefScripts",
+    "registeredWithdrawScripts",
+    "vaults"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": { "network": { "const": "mainnet" } },
+        "required": ["network"]
+      },
+      "then": {
+        "properties": { "networkId": { "const": 1 } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "network": { "enum": ["preview", "preprod"] } },
+        "required": ["network"]
+      },
+      "then": {
+        "properties": { "networkId": { "const": 0 } }
+      }
+    }
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "network": {
+      "type": "string",
+      "enum": ["preview", "preprod", "mainnet", "custom"]
+    },
+    "networkId": {
+      "type": "integer",
+      "enum": [0, 1]
+    },
+    "blueprintHash": {
+      "$ref": "#/$defs/hash32",
+      "description": "Canonical SHA-256 hex digest of plutus.json."
+    },
+    "compilerVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "holderAddressHex": {
+      "$ref": "#/$defs/hexBytes",
+      "description": "CIP-19 Cardano address bytes holding published global Plutus V3 reference scripts."
+    },
+    "globalRefScripts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stateGuard": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "requestGuard": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "claimScript": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "configGuard": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "metadataGuard": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "lifecycleLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "adminLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "syncLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "batchLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "epochBatchLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "managedLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "epochLogic": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "cvsVaultPricer": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "registryGuard": { "$ref": "#/$defs/globalRefScriptRecord" }
+      }
+    },
+    "registeredWithdrawScripts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scriptName", "scriptHash", "txHash"],
+        "properties": {
+          "scriptName": { "type": "string", "minLength": 1 },
+          "scriptHash": { "$ref": "#/$defs/hash28" },
+          "txHash": { "$ref": "#/$defs/hash32" }
+        }
+      }
+    },
+    "factory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "factoryPolicy",
+        "registryGuardHash",
+        "seedOutRef",
+        "initTxHash",
+        "registryOutRef",
+        "templateVersion",
+        "moduleSet"
+      ],
+      "properties": {
+        "factoryPolicy": { "$ref": "#/$defs/hash28" },
+        "registryGuardHash": { "$ref": "#/$defs/hash28" },
+        "seedOutRef": { "$ref": "#/$defs/outRef" },
+        "initTxHash": { "$ref": "#/$defs/hash32" },
+        "registryOutRef": { "$ref": "#/$defs/outRef" },
+        "templateVersion": { "type": "integer", "minimum": 0 },
+        "moduleSet": { "$ref": "#/$defs/moduleSet" },
+        "metadataUri": { "type": "string" },
+        "deployCheckpoint": { "$ref": "#/$defs/deployCheckpoint" }
+      }
+    },
+    "vaults": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/vaultRecord" }
+    }
+  },
+  "$defs": {
+    "hash28": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{56}$"
+    },
+    "hash32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "hexBytes": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{2})+$"
+    },
+    "assetNameHex": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{2}){0,32}$"
+    },
+    "lovelaceString": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]*)$"
+    },
+    "outRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transactionId", "outputIndex"],
+      "properties": {
+        "transactionId": { "$ref": "#/$defs/hash32" },
+        "outputIndex": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "deployCheckpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "blockHash"],
+      "properties": {
+        "slot": { "type": "integer", "minimum": 0 },
+        "blockHash": { "$ref": "#/$defs/hash32" }
+      }
+    },
+    "globalRefScriptRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scriptHash", "txHash", "outputIndex", "sizeBytes", "lovelace"],
+      "properties": {
+        "scriptHash": { "$ref": "#/$defs/hash28" },
+        "txHash": { "$ref": "#/$defs/hash32" },
+        "outputIndex": { "type": "integer", "minimum": 0 },
+        "sizeBytes": { "type": "integer", "minimum": 1 },
+        "lovelace": { "$ref": "#/$defs/lovelaceString" }
+      }
+    },
+    "moduleSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stateGuard",
+        "requestGuard",
+        "claimScript",
+        "configGuard",
+        "metadataGuard",
+        "lifecycleLogic",
+        "adminLogic",
+        "syncLogic",
+        "batchLogic",
+        "managedLogic",
+        "epochLogic"
+      ],
+      "properties": {
+        "stateGuard": { "$ref": "#/$defs/hash28" },
+        "requestGuard": { "$ref": "#/$defs/hash28" },
+        "claimScript": { "oneOf": [{ "$ref": "#/$defs/hash28" }, { "type": "null" }] },
+        "configGuard": { "$ref": "#/$defs/hash28" },
+        "metadataGuard": { "$ref": "#/$defs/hash28" },
+        "lifecycleLogic": { "$ref": "#/$defs/hash28" },
+        "adminLogic": { "$ref": "#/$defs/hash28" },
+        "syncLogic": { "oneOf": [{ "$ref": "#/$defs/hash28" }, { "type": "null" }] },
+        "batchLogic": { "oneOf": [{ "$ref": "#/$defs/hash28" }, { "type": "null" }] },
+        "managedLogic": { "oneOf": [{ "$ref": "#/$defs/hash28" }, { "type": "null" }] },
+        "epochLogic": { "oneOf": [{ "$ref": "#/$defs/hash28" }, { "type": "null" }] }
+      }
+    },
+    "cip113Protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "programmableLogicBase",
+        "programmableLogicGlobal",
+        "protocolParamsPolicy",
+        "registryPolicy"
+      ],
+      "properties": {
+        "programmableLogicBase": { "$ref": "#/$defs/hash28" },
+        "programmableLogicGlobal": { "$ref": "#/$defs/hash28" },
+        "protocolParamsPolicy": { "$ref": "#/$defs/hash28" },
+        "registryPolicy": { "$ref": "#/$defs/hash28" }
+      }
+    },
+    "underlyingAsset": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "Ada" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "policy", "name"],
+          "properties": {
+            "kind": { "const": "NativeAsset" },
+            "policy": { "$ref": "#/$defs/hash28" },
+            "name": { "$ref": "#/$defs/assetNameHex" }
+          }
+        }
+      ]
+    },
+    "vaultRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vaultId",
+        "shareMode",
+        "factoryRegistered",
+        "seedOutRef",
+        "initTxHash",
+        "vaultAddressHex",
+        "sharePolicy",
+        "underlyingAsset"
+      ],
+      "properties": {
+        "vaultId": { "$ref": "#/$defs/hash28" },
+        "shareMode": {
+          "type": "string",
+          "enum": ["Cip68Default", "Cip113Programmable"]
+        },
+        "factoryRegistered": { "type": "boolean" },
+        "factoryPolicy": { "oneOf": [{ "$ref": "#/$defs/hash28" }, { "type": "null" }] },
+        "templateVersion": { "type": "integer", "minimum": 0 },
+        "seedOutRef": { "$ref": "#/$defs/outRef" },
+        "initTxHash": { "$ref": "#/$defs/hash32" },
+        "vaultAddressHex": { "$ref": "#/$defs/hexBytes" },
+        "configOutRef": { "$ref": "#/$defs/outRef" },
+        "configCbor": { "$ref": "#/$defs/hexBytes" },
+        "vaultMintRef": { "$ref": "#/$defs/globalRefScriptRecord" },
+        "deployCheckpoint": { "$ref": "#/$defs/deployCheckpoint" },
+        "stateOutRef": { "$ref": "#/$defs/outRef" },
+        "metadataOutRef": { "$ref": "#/$defs/outRef" },
+        "sharePolicy": { "$ref": "#/$defs/hash28" },
+        "shareLabelHex": { "$ref": "#/$defs/assetNameHex" },
+        "underlyingAsset": { "$ref": "#/$defs/underlyingAsset" },
+        "cip113IssuancePolicy": { "$ref": "#/$defs/hash28" },
+        "cip113IssuanceRef": { "$ref": "#/$defs/outRef" },
+        "cip113Protocol": { "$ref": "#/$defs/cip113Protocol" },
+        "underlyingCip113Protocol": {
+          "oneOf": [{ "$ref": "#/$defs/cip113Protocol" }, { "type": "null" }]
+        }
+      }
+    }
+  }
+}
