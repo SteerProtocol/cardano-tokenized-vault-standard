@@ -16,8 +16,7 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "typeRoots": ["./node_modules/@types", "../reference/node_modules/@types"],
-    "baseUrl": ".",
+    "typeRoots": ["./node_modules/@types"],
     "paths": {
       "@cvs/core": ["./packages/core/src/index.ts"],
       "@cvs/schemas": ["./packages/schemas/src/index.ts"],
