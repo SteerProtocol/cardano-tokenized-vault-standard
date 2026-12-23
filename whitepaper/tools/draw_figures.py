@@ -1,347 +1,984 @@
 #!/usr/bin/env python3
-"""Publication artwork only. Exact source semantics; no contract-validation claims."""
-from pathlib import Path
-import math, json, re, textwrap
-from PIL import ImageFont
-import svgwrite, cairosvg
+"""
+Generate all 8 human-readable publication vector figures (SVG + pure vector PDF)
+for the Cardano Vault Standard (CVS-1, CVS-2, and CVS-3) technical whitepaper.
+Zero third-party Python dependencies required.
+"""
 
-ROOT=Path(__file__).resolve().parent.parent
-PREVIEWS=ROOT/'qa/figure-previews'
-for p in ['figures/svg','figures/pdf','figures/png','qa/figure-previews']: (ROOT/p).mkdir(parents=True,exist_ok=True)
-INK='#122C45'; MUTED='#52687C'; LINE='#8298AD'; RULE='#CEDBE6'
-PAL={
- 'blue':('#EEF5FD','#FCFDFE','#7D9FBE','#345E86'),
- 'green':('#EDF7F2','#FCFEFC','#78A88F','#32765B'),
- 'purple':('#F3EFFB','#FEFCFF','#A18BBE','#725294'),
- 'sand':('#FBF5E8','#FFFDF9','#C7AD74','#947331'),
- 'red':('#FAF0F0','#FFFCFC','#C39299','#A15564'),
- 'slate':('#F1F5F9','#FFFFFF','#9CAEBD','#526A7E')}
-FONT='/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf'
-BOLD='/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf'
-SERIF='/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf'
-# Resolve normal system font paths without distributing the fonts.
+from __future__ import annotations
+import html
+import json
+import os
 import subprocess
-for key,name in [('FONT','Liberation Sans'),('BOLD','Liberation Sans:style=Bold'),('SERIF','Liberation Serif:style=Bold')]:
- globals()[key]=subprocess.check_output(['fc-match','-f','%{file}',name],text=True).strip()
+import sys
+import tempfile
+from pathlib import Path
 
-def measure(s,size,bold=False,serif=False):
- return ImageFont.truetype(SERIF if serif else BOLD if bold else FONT,int(size)).getlength(s)
+ROOT = Path(__file__).resolve().parent.parent
+SVG_DIR = ROOT / "figures" / "svg"
+PDF_DIR = ROOT / "figures" / "pdf"
+RENDER_SWIFT = ROOT / "tools" / "render_pdf.swift"
+RENDER_BIN = Path("/tmp/cvs_render_pdf")
+SWIFT_CACHE = Path("/tmp/swift-cache")
 
-def wrap(s,size,width,bold=False,serif=False):
- result=[]
- for para in s.split('\n'):
-  if not para: result.append('');continue
-  line=''
-  for word in para.split():
-   assert measure(word,size,bold,serif)<=width+1,(word,size,width)
-   trial=(line+' '+word).strip()
-   if line and measure(trial,size,bold,serif)>width:
-    result.append(line);line=word
-   else:line=trial
-  result.append(line)
- return result
+INK = "#0F2233"
+MUTED = "#4B6175"
+RULE = "#CBD7E2"
 
-class Fig:
- def __init__(self,name,title,scope,h=980):
-  self.name=name;self.W=1480;self.H=h;self.regions=[];self.labels=[];self.edges=[];self.min_body=100
-  self.d=svgwrite.Drawing(str(ROOT/'figures/svg'/f'{name}.svg'),size=(f'{self.W}px',f'{h}px'),viewBox=f'0 0 {self.W} {h}')
-  self.d.add(self.d.rect((0,0),(self.W,h),fill='white'))
-  self.layer_bg=self.d.g(id='background-panels');self.d.add(self.layer_bg)
-  self.layer_edges=self.d.g(id='connectors');self.d.add(self.layer_edges)
-  self.layer_nodes=self.d.g(id='cards');self.d.add(self.layer_nodes)
-  self.layer_text=self.d.g(id='labels');self.d.add(self.layer_text)
-  for theme,(a,b,stroke,ink) in PAL.items():
-   gr=self.d.linearGradient(start=(0,0),end=(1,1),id='fill-'+theme)
-   gr.add_stop_color(0,a);gr.add_stop_color(1,b);self.d.defs.add(gr)
-   m=self.d.marker(id='arrow-'+theme,insert=(9,5),size=(10,10),orient='auto',markerUnits='userSpaceOnUse')
-   m.add(self.d.path(d='M 0 0 L 9 5 L 0 10 Z',fill=ink));self.d.defs.add(m)
-  self.text(740,40,scope.upper(),20,weight=600,color=MUTED,anchor='middle',tracking=1.5)
-  self.text(740,101,title,45,weight=700,serif=True,anchor='middle')
- def text(self,x,y,s,size=24,weight=400,color=INK,anchor='start',serif=False,tracking=0):
-  w=measure(s,size,weight>=600,serif)+max(0,len(s)-1)*tracking
-  left=x-w/2 if anchor=='middle' else x-w if anchor=='end' else x
-  assert left>=-1 and left+w<=self.W+1,(self.name,'outside horizontal',s,left,w)
-  assert y-size>=-2 and y+size*.25<=self.H+2,(self.name,'outside vertical',s,y)
-  kwargs=dict(insert=(x,y),font_family='Liberation Serif' if serif else 'Liberation Sans',font_size=size,font_weight=weight,fill=color,text_anchor=anchor)
-  if tracking:kwargs['letter_spacing']=tracking
-  self.layer_text.add(self.d.text(s,**kwargs));self.labels.append({'text':s,'x0':left,'y0':y-size,'x1':left+w,'y1':y+size*.25,'size':size})
- def para(self,x,y,s,width,size=24,color=MUTED,lh=None,weight=400,anchor='start'):
-  lh=lh or size*1.34;lines=wrap(s,size,width,weight>=600)
-  for j,line in enumerate(lines):self.text(x,y+j*lh,line,size,weight,color,anchor)
-  self.min_body=min(self.min_body,size)
-  return y+(len(lines)-1)*lh+size*.25
- def icon(self,name,x,y,theme='blue',size=42):
-  color=PAL[theme][3]
-  g=self.d.g(transform=f'translate({x},{y}) scale({size/48})',stroke=color,fill='none',stroke_width=2.25,stroke_linecap='round',stroke_linejoin='round')
-  def path(s):g.add(self.d.path(d=s))
-  def circle(cx,cy,r):g.add(self.d.circle((cx,cy),r))
-  if name=='doc':
-   path('M 11 5 H 29 L 38 14 V 43 H 11 Z M 29 5 V 14 H 38 M 17 23 H 31 M 17 30 H 31 M 17 36 H 26')
-  elif name=='vault':
-   g.add(self.d.ellipse((24,10),(16,6)));path('M 8 10 V 35 C 8 44 40 44 40 35 V 10 M 8 23 C 8 32 40 32 40 23 M 8 34 C 8 43 40 43 40 34')
-  elif name=='wallet':
-   path('M 6 14 H 39 V 40 H 6 Z M 6 14 L 34 6 V 14 M 30 23 H 43 V 33 H 30 Z');circle(35,28,1)
-  elif name=='shield':
-   path('M 24 4 L 40 11 V 25 C 40 35 33 41 24 45 C 15 41 8 35 8 25 V 11 Z M 15 24 L 21 30 L 33 17')
-  elif name=='key':
-   circle(15,18,9);path('M 21 25 L 39 43 M 30 34 L 35 29 M 35 39 L 40 34')
-  elif name=='clock':
-   circle(24,24,18);path('M 24 12 V 24 L 32 29')
-  elif name=='token':
-   circle(20,21,14);path('M 32 11 C 47 17 45 38 32 41 C 22 44 17 38 17 37 M 20 13 V 29 M 25 16 C 20 10 12 17 19 21 C 30 23 23 32 16 27')
-  elif name=='package':
-   path('M 24 4 L 43 14 V 35 L 24 45 L 5 35 V 14 Z M 5 14 L 24 25 L 43 14 M 24 25 V 45 M 15 9 L 33 19')
-  elif name=='check':
-   circle(24,24,18);path('M 14 24 L 21 31 L 35 17')
-  elif name=='cross':
-   circle(24,24,18);path('M 17 17 L 31 31 M 31 17 L 17 31')
-  elif name=='link':
-   path('M 20 29 L 14 35 C 3 43 -2 28 8 22 L 17 13 C 23 7 31 11 31 17 M 28 19 L 34 13 C 45 5 50 20 40 26 L 31 35 C 25 41 17 37 17 31 M 15 32 L 33 14')
-  elif name=='code':
-   path('M 16 13 L 6 24 L 16 35 M 32 13 L 42 24 L 32 35 M 27 9 L 21 39')
-  elif name=='balance':
-   path('M 24 7 V 42 M 10 42 H 38 M 7 15 H 41 M 12 15 L 5 29 H 19 Z M 36 15 L 29 29 H 43 Z');circle(24,8,3)
-  elif name=='branch':
-   circle(12,8,4);circle(36,40,4);circle(12,40,4);path('M 12 12 V 36 M 12 23 H 26 Q 36 23 36 33 V 36')
-  elif name=='layers':
-   path('M 24 6 L 44 17 L 24 28 L 4 17 Z M 6 26 L 24 37 L 42 26 M 6 35 L 24 46 L 42 35')
-  elif name=='lock':
-   path('M 14 21 V 13 C 14 0 34 0 34 13 V 21 M 9 21 H 39 V 43 H 9 Z M 24 29 V 35');circle(24,29,2)
-  elif name=='info':
-   circle(24,24,18);circle(24,14,1);path('M 24 21 V 34')
-  self.layer_nodes.add(g)
- def card(self,x,y,w,h,title,body='',theme='blue',icon=None,title_size=29,body_size=24,dashed=False):
-  a,b,stroke,ink=PAL[theme]
-  # Very subtle depth, uniform outline: no left accent stripe.
-  self.layer_nodes.add(self.d.rect((x,y+2),(w,h),rx=18,fill='#EDF1F5',opacity=.35))
-  kw=dict(insert=(x,y),size=(w,h),rx=18,fill=f'url(#fill-{theme})',stroke=stroke,stroke_width=1.8)
-  if dashed:kw['stroke_dasharray']='8 6'
-  self.layer_nodes.add(self.d.rect(**kw));self.regions.append((x,y,x+w,y+h,title))
-  tx=x+28+(56 if icon else 0);tw=w-56-(56 if icon else 0)
-  lines=wrap(title,title_size,tw,True)
-  ty=y+42
-  if icon:self.icon(icon,x+25,y+16,theme,40)
-  for k,l in enumerate(lines):self.text(tx,ty+k*title_size*1.12,l,title_size,700,INK)
-  by=ty+(len(lines)-1)*title_size*1.12+40
-  if body:
-   bottom=self.para(x+28,by,body,w-56,body_size,lh=body_size*1.36)
-   assert bottom<=y+h-17,(self.name,title,'body overflows',bottom,y+h)
-  return (x,y,w,h)
- def panel(self,x,y,w,h,label,theme='blue',small=None):
-  self.layer_bg.add(self.d.rect((x,y),(w,h),rx=20,fill='#FFFFFF',stroke=RULE,stroke_width=1.3))
-  self.text(x+28,y+38,label,26,700,PAL[theme][3])
-  if small:self.text(x+28,y+72,small,22,color=MUTED)
- def badge(self,x,y,text,theme='blue',w=None):
-  w=w or measure(text,20,True)+32
-  self.layer_nodes.add(self.d.rect((x,y),(w,36),rx=18,fill=PAL[theme][0],stroke=PAL[theme][2],stroke_width=1.2))
-  self.text(x+w/2,y+25,text,20,600,PAL[theme][3],anchor='middle')
- def arrow(self,pts,theme='slate',label=None,lx=None,ly=None,dashed=False):
-  # Rounded orthogonal joints rather than diagonal shortcuts through labels.
-  d=f'M {pts[0][0]} {pts[0][1]}'
-  for k in range(1,len(pts)):
-   if k==len(pts)-1:d+=f' L {pts[k][0]} {pts[k][1]}';continue
-   a,b,c=pts[k-1],pts[k],pts[k+1]
-   l1=math.dist(a,b);l2=math.dist(b,c);r=min(16,l1/2,l2/2)
-   p=(b[0]+(a[0]-b[0])*r/l1,b[1]+(a[1]-b[1])*r/l1)
-   q=(b[0]+(c[0]-b[0])*r/l2,b[1]+(c[1]-b[1])*r/l2)
-   d+=f' L {p[0]} {p[1]} Q {b[0]} {b[1]} {q[0]} {q[1]}'
-  kw=dict(d=d,fill='none',stroke=PAL[theme][3],stroke_width=2.4,stroke_linecap='round',stroke_linejoin='round')
-  if dashed:kw['stroke_dasharray']='7 6'
-  p=self.d.path(**kw);p.update({'marker-end':f'url(#arrow-{theme})'});self.layer_edges.add(p)
-  self.edges.append({'points':pts,'label':label})
-  if label:
-   assert lx is not None and ly is not None
-   lines=wrap(label,21,220)
-   for j,l in enumerate(lines):self.text(lx,ly+j*27,l,21,600,PAL[theme][3],anchor='middle')
- def note(self,y,title,body,theme='slate',h=120):
-  self.layer_nodes.add(self.d.rect((48,y),(1384,h),rx=18,fill=f'url(#fill-{theme})',stroke=PAL[theme][2],stroke_width=1.5))
-  self.icon('info',72,y+12,theme,34)
-  self.text(122,y+37,title,27,700)
-  b=self.para(76,y+78,body,1328,23)
-  assert b <= y+h-5,(self.name,'note overflow',b,y+h)
- def metric(self,x,y,w,label,number,theme='blue',suffix=''):
-  self.layer_nodes.add(self.d.rect((x,y),(w,128),rx=16,fill=f'url(#fill-{theme})',stroke=PAL[theme][2],stroke_width=1.5))
-  self.text(x+24,y+35,label,23,600,PAL[theme][3]);self.text(x+24,y+82,number,36,700)
-  if suffix:self.text(x+24,y+111,suffix,21,color=MUTED)
- def save(self):
-  self.d.save(pretty=True)
-  svg=ROOT/'figures/svg'/f'{self.name}.svg';pdf=ROOT/'figures/pdf'/f'{self.name}.pdf';png=PREVIEWS/f'{self.name}.png'
-  cairosvg.svg2pdf(url=str(svg),write_to=str(pdf))
-  cairosvg.svg2png(url=str(svg),write_to=str(png),output_width=2220,output_height=round(self.H*1.5))
-  return {'id':self.name,'width':self.W,'height':self.H,'labels':self.labels,'cards':self.regions,'connectors':self.edges,'min_body_size':self.min_body}
+# theme -> (grad_top, grad_bot, border, accent_ink, badge_bg)
+PALETTE = {
+    "navy":   ("#EDF4FC", "#FAFDFE", "#6B93BA", "#164878", "#DCEAF8"),
+    "teal":   ("#E9F6F2", "#FAFEFD", "#60A391", "#146654", "#D2EFE7"),
+    "violet": ("#F2EDFA", "#FDFBFF", "#937BBE", "#54358A", "#E5DBF6"),
+    "amber":  ("#FCF5E6", "#FFFDF8", "#C8A052", "#875D11", "#F7E6BF"),
+    "rose":   ("#FBEFEF", "#FFFBFB", "#C47B84", "#8D2B38", "#F5D7DB"),
+    "slate":  ("#F2F5F8", "#FFFFFF", "#91A4B7", "#364C61", "#E3EAF1"),
+}
 
-ALL=[]
-def genesis():
- g=Fig('ctvs1-f03-genesis-flow','Acyclic genesis & identity creation','CTVS-1  /  Direct Custody Profile',1010)
- g.text(48,176,'INPUTS',21,600,MUTED,tracking=1)
- g.text(535,176,'BUILD',21,600,MUTED,tracking=1)
- g.text(1040,176,'ONE-TIME TRANSACTION',21,600,MUTED,tracking=1)
- g.card(48,210,364,156,'Seed output r0','Existing UTxO\nConsumed once at genesis','purple','key',28,24)
- g.card(48,410,364,200,'Terms K','Assets, fees, modes, roles\nCommitment hK\nNo self-dependent hash','blue','doc',28,24)
- g.card(535,275,382,310,'Parameterize T','Compile F_lock and Q_claim first.\nApply r0 and hK to T.\nDerive policy / script hash P.','slate','code',28,24)
- g.card(1040,210,392,288,'Genesis mint','Consume r0.\nMint ID(1) and STATE(1).\nMint no SHARE.\nReject extra policy assets.','sand','shield',29,24)
- g.arrow([(412,288),(475,288),(475,338),(535,338)],'purple',label='r0',lx=470,ly=260)
- g.arrow([(412,510),(475,510),(475,465),(535,465)],'blue',label='hK',lx=475,ly=551)
- g.arrow([(917,353),(1040,353)],'slate',label='P',lx=978,ly=328)
- g.card(48,685,660,176,'Config at F_lock','ID(1) • Terms K and hK • exact reserve','blue','lock',30,25)
- g.card(772,685,660,176,'State at P','STATE(1) • A = S = F = 0 • positive reserve','green','vault',30,25)
- g.arrow([(1176,498),(1176,633),(378,633),(378,685)],'blue')
- g.arrow([(1276,498),(1276,656),(1102,656),(1102,685)],'green')
- g.para(740,921,'After genesis: only SHARE may change, coupled to an authentic State transition.\nID and STATE cannot be minted again or burned. Compiled deployment proof remains required.',1370,24,anchor='middle')
- ALL.append(g.save())
+FONT_MAP_SVG = {
+    "sans": ("Helvetica Neue, Helvetica, Arial, sans-serif", "400"),
+    "sans-medium": ("Helvetica Neue, Helvetica, Arial, sans-serif", "500"),
+    "sans-bold": ("Helvetica Neue, Helvetica, Arial, sans-serif", "700"),
+    "serif": ("Charter, Georgia, serif", "400"),
+    "serif-bold": ("Charter, Georgia, serif", "700"),
+    "mono": ("Menlo, Monaco, monospace", "400"),
+    "mono-bold": ("Menlo, Monaco, monospace", "700"),
+}
 
-def allocation():
- g=Fig('ctvs1-f04-protected-obligations','Every protected obligation needs its own value','CTVS-1  /  Reference-profile payment allocation',890)
- g.panel(48,170,660,520,'REJECTED: payment reused','red')
- g.panel(772,170,660,520,'REQUIRED PATTERN: distinct outputs','green')
- g.card(76,252,245,132,'Obligation A','10 UNIT','red',None,27,27)
- g.card(76,454,245,132,'Obligation B','10 UNIT','red',None,27,27)
- g.card(445,352,235,156,'Output 0','10 UNIT\nSame receiver','red',None,27,26)
- g.arrow([(321,318),(374,318),(374,397),(445,397)],'red')
- g.arrow([(321,520),(398,520),(398,462),(445,462)],'red')
- g.card(800,252,245,132,'Obligation A','10 UNIT','green',None,27,27)
- g.card(800,454,245,132,'Obligation B','10 UNIT','green',None,27,27)
- g.card(1169,252,235,132,'Output 0','10 UNIT','green',None,27,27)
- g.card(1169,454,235,132,'Output 1','10 UNIT','green',None,27,27)
- g.arrow([(1045,318),(1169,318)],'green');g.arrow([(1045,520),(1169,520)],'green')
- g.text(378,642,'20 owed  ≠  10 funded',30,700,PAL['red'][3],anchor='middle')
- g.text(1102,642,'20 owed  =  20 funded',30,700,PAL['green'][3],anchor='middle')
- g.note(734,'Same receiver is allowed. Reusing protected value is not.','Each allocation must still match its amount, full destination and datum, within the closed transaction family.',h=112)
- ALL.append(g.save())
 
-def direct():
- g=Fig('ctvs1-f05-direct-operation-anatomy','Deposit and redeem: opposite supply effects','CTVS-1  /  Worked examples 1 and 2',1110)
- g.panel(48,174,660,766,'1  DEPOSIT 101,000 UNIT','blue','Fee-exclusive admission; then share issuance')
- g.panel(772,174,660,766,'2  REDEEM 50,500 SHARE','purple','Uses the deposit’s successor state')
- g.card(76,280,604,168,'Consumed inputs','State: A = S = 1,000,000; F = 0\nUser: 101,000 UNIT + 6,000,000 lovelace','blue','wallet',30,24)
- g.card(800,280,604,168,'Consumed inputs','State: A = S = 1,100,000; F = 1,000\nHolder: 50,500 SHARE + 5,000,000 lovelace','purple','wallet',30,24)
- g.card(76,504,604,200,'Recompute & enforce bounds','Entry fee: 1,000 UNIT\nBacking +100,000; issue 100,000 SHARE\nMinimum: 99,900 SHARE','blue','balance',30,24)
- g.card(800,504,604,200,'Recompute & enforce bounds','Gross debit: 50,500; exit fee: 500 UNIT\nPay 50,000 UNIT; extinguish 50,500 SHARE\nMinimum: 49,900 UNIT','purple','balance',30,24)
- g.card(76,760,604,150,'Created outputs','State: 1,101,000 UNIT\nReceiver: 100,000 SHARE','green','package',30,24)
- g.card(800,760,604,150,'Created outputs','State: 1,051,000 UNIT\nReceiver: 50,000 UNIT','green','package',30,24)
- for x in [378,1102]:
-  g.arrow([(x,448),(x,504)]);g.arrow([(x,704),(x,760)])
- g.note(979,'Fees remain separate from share backing.','UNIT and SHARE amounts are base units. State reserves, output ADA, funder change and network fees remain separately accounted for in Section 9.',h=122)
- ALL.append(g.save())
+def ensure_renderer() -> Path:
+    if RENDER_BIN.exists() and RENDER_BIN.stat().st_mtime >= RENDER_SWIFT.stat().st_mtime:
+        return RENDER_BIN
+    SWIFT_CACHE.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "swiftc", "-O",
+            "-module-cache-path", str(SWIFT_CACHE),
+            str(RENDER_SWIFT),
+            "-o", str(RENDER_BIN),
+        ],
+        check=True,
+    )
+    return RENDER_BIN
 
-def ada():
- g=Fig('ctvs1-f06-ada-accounting-partitions','ADA: backing, fees and reserves are not interchangeable','CTVS-1  /  Worked example 3 • all ADA values in lovelace',1050)
- g.panel(48,171,660,380,'BEFORE DEPOSIT','blue')
- g.panel(772,171,660,380,'AFTER DEPOSIT','green')
- g.text(80,265,'103,000,000',44,700);g.text(804,265,'113,100,000',44,700)
- g.text(80,303,'Total State UTxO value',24,color=MUTED);g.text(804,303,'Total State UTxO value',24,color=MUTED)
- for x,vals in [(80,[('Backing A','100,000,000'),('Accrued fees F','0'),('Storage reserve R','3,000,000')]),(804,[('Backing A','110,000,000'),('Accrued fees F','100,000'),('Storage reserve R','3,000,000')])]:
-  for i,(k,v) in enumerate(vals):
-   y=377+61*i;g.text(x,y,k,25,color=MUTED);g.text(x+590,y,v,28,700,anchor='end')
- g.arrow([(708,263),(772,263)],'green')
- g.card(48,590,1384,144,'User funds 15,100,000 lovelace','Gross deposit 10,100,000 = 10,000,000 new backing + 100,000 fee. The remaining 5,000,000 funds the allocations below.','purple','wallet',30,25)
- g.metric(48,778,440,'Share-output reserve','2,000,000','blue','Receiver also gets 10,000,000 SHARE')
- g.metric(520,778,440,'Funder change','2,600,000','slate','Outside the vault’s backing')
- g.metric(992,778,440,'Network fee','400,000','sand','Illustrative - not a network estimate')
- g.text(740,981,'118,100,000 in  =  113,100,000 + 2,000,000 + 2,600,000 + 400,000 out',27,600,anchor='middle')
- g.text(740,1023,'Reserve R is unchanged; output storage does not buy extra shares.',24,color=MUTED,anchor='middle')
- ALL.append(g.save())
 
-def managed():
- g=Fig('ctvs1-f07-managed-accounting-boundary','Managed backing is not the same as available liquidity','CTVS-1  /  Managed extension • outside Direct Custody Profile',955)
- g.card(48,245,394,317,'Custody evidence','Idle underlying\nAuthenticated positions\nRestricted assets\nActual downstream rights','green','layers',29,26)
- g.card(544,245,394,317,'Valuation & liabilities','Pinned position set\nDebt and accrued fees\nAccepted state-basis report\nReporter trust disclosed','blue','balance',29,25)
- g.card(1040,201,392,197,'Backing A','Recognized net equity\nNo double counting\nDeficits remain explicit','green','vault',29,24)
- g.card(1040,473,392,197,'Liquidity L','What can actually be paid\nAvailable underlying\nAuthorized unwind path','sand','wallet',29,24)
- g.arrow([(442,400),(544,400)],'blue')
- g.arrow([(938,351),(990,351),(990,299),(1040,299)],'green')
- g.arrow([(938,456),(990,456),(990,571),(1040,571)],'sand')
- g.card(48,720,1384,140,'Bind absolute NAV to its exact accounting-state basis','Otherwise use only a separately specified and proved cash-flow bridge; a stale absolute report cannot silently overwrite intervening flows.','purple','link',28,24)
- g.para(740,903,'A signature identifies the reporter - it does not establish truthful value.\nPositive backing does not guarantee immediate exit. Managed conformance still needs a real integration.',1360,24,anchor='middle')
- ALL.append(g.save())
+def est_width(text: str, size: float, font: str = "sans", tracking: float = 0.0) -> float:
+    if font.startswith("mono"):
+        return len(text) * size * 0.63 + max(0, len(text) - 1) * tracking
+    mult = 0.60 if "bold" in font else 0.54
+    w = 0.0
+    for ch in text:
+        if ch in "ilI1.,:;'|!()[] ":
+            w += size * 0.34
+        elif ch in "mwMW@":
+            w += size * 0.84
+        elif ch.isupper():
+            w += size * (mult + 0.11)
+        else:
+            w += size * mult
+    return w + max(0, len(text) - 1) * tracking
 
-def request():
- g=Fig('ctvs2-f02-request-creation-envelope','One request, two deliberately separate validation paths','CTVS-2  /  Direct Custody Profile • independent request creation',1010)
- g.card(48,205,392,178,'User inputs','Offered assets or shares\nStorage + execution budget','purple','wallet',29,24)
- g.card(544,205,392,178,'Create request','Create an independent UTxO.\nReturn user change.','slate','doc',29,24)
- g.card(1040,205,392,178,'Request UTxO','Stable identity: originating\ntransaction output reference','blue','package',29,24)
- g.arrow([(440,293),(544,293)]);g.arrow([(936,293),(1040,293)],'blue')
- g.badge(48,424,'ACCOUNTING STATE IS NOT CONSUMED','green',548)
- g.text(740,492,'SUPPORTED OUTER VERSION  +  RECOVERY  +  ECONOMIC BODY',24,600,MUTED,anchor='middle')
- g.card(48,540,660,304,'Stable Recovery envelope','Vault binding and controller\nFixed refund destination and datum\nDeadline\nRead before economic downcasting','blue','shield',30,25)
- g.card(772,540,660,304,'Settlement-only economic body','Terms, operation and offered quantity\nMinimum output and success receiver\nStorage, budget and exact settler fee\nValidate the complete economic intent','purple','code',30,25)
- g.para(740,911,'Creation does not change backing or supply, reserve capacity, or prove settlement eligibility.\nUnsupported economics can remain refundable only when the outer Recovery envelope is valid.',1370,24,anchor='middle')
- ALL.append(g.save())
 
-def ack():
- g=Fig('ctvs2-f03-two-way-acknowledgment','Settlement requires agreement in both directions','CTVS-2  /  Direct Custody Profile • request / State coupling',940)
- g.card(48,239,556,334,'Consumed Request','RequestSpend:\nAcknowledge(state_ref)\n\nPoints to the actual consumed State\nand its StateSpend(Batch) action.','purple','doc',30,25)
- g.card(876,239,556,334,'Consumed State','StateSpend:\nBatch(entries)\n\nChecks every consumed Request\nand its matching acknowledgment.','blue','vault',30,25)
- g.arrow([(604,341),(876,341)],'purple',label='must name this State',lx=740,ly=302)
- g.arrow([(876,478),(604,478)],'blue',label='must cover this Request',lx=740,ly=516)
- g.card(48,631,1384,168,'Complete, unique coverage - not a batcher’s assertion','Unique entry references  +  exact set equality with all consumed Requests.\nPrice and validate the same covered set; every protected output remains separately allocated.','green','check',30,25)
- g.para(740,862,'Referencing State is insufficient. Pause or reserve top-up is not Batch.\nAn omitted request, duplicate entry, or Cancel branch cannot count as acknowledgment.',1370,24,anchor='middle')
- ALL.append(g.save())
+class Canvas:
+    def __init__(self, slug: str, eyebrow: str, title: str, subtitle: str = "", width: int = 1440, height: int = 720):
+        self.slug = slug
+        self.W = width
+        self.H = height
+        self.ops: list[dict] = []
+        self.rect(0, 0, width, height, fill="#FFFFFF")
+        self.rect(10, 10, width - 20, height - 20, fill="#FFFFFF", stroke="#DCE5EE", stroke_width=1.2, r=12)
+        self.text(44, 46, eyebrow.upper(), font="sans-bold", size=14, color=MUTED, tracking=1.6)
+        self.text(44, 84, title, font="serif-bold", size=30, color=INK)
+        if subtitle:
+            self.text(44, 110, subtitle, font="sans", size=16.0, color=MUTED)
+            self.line(44, 126, width - 44, 126, stroke=RULE, stroke_width=1.2)
+        else:
+            self.line(44, 102, width - 44, 102, stroke=RULE, stroke_width=1.2)
 
-def variants():
- g=Fig('ctvs2-f05-delivery-variants','Two delivery paths, one economic cutover','CTVS-2  /  Direct Custody Profile and a separate native semantic variant',985)
- g.panel(48,177,1384,281,'A  Direct Custody Profile  -  FUNDED CLAIM','blue')
- g.card(76,250,324,177,'Request','Direct Custody Profile\nConsent consumed in settlement','purple','doc',28,24)
- g.card(542,250,396,177,'Funded claim','100,000 SHARE + 2,000,000 lovelace\nShares already participate','blue','package',29,24)
- g.card(1080,250,324,177,'Final receiver','Exact destination and datum\nNo repricing or mint','green','wallet',28,24)
- g.arrow([(400,335),(542,335)],'blue',label='settle',lx=471,ly=312)
- g.arrow([(938,335),(1080,335)],'green',label='deliver later',lx=1009,ly=312)
- g.panel(48,505,1384,281,'B  NATIVE SEMANTIC VARIANT  -  DIRECT AT SETTLEMENT','sand')
- g.card(76,578,324,177,'Request','Explicit direct-delivery\nconsent and variant binding','purple','doc',28,24)
- g.card(542,578,396,177,'Settlement','Same quote, fees and supply change\nNo intermediate Claim UTxO','slate','balance',29,24)
- g.card(1080,578,324,177,'Final receiver','100,000 SHARE\n2,000,000 lovelace','green','wallet',28,24)
- g.arrow([(400,663),(542,663)],'sand',label='consume',lx=471,ly=640)
- g.arrow([(938,663),(1080,663)],'sand',label='pay now',lx=1009,ly=640)
- g.note(840,'A native variant cannot reinterpret an existing Direct Custody Profile request.','It needs its own reviewed consent, encoding and transaction rules. Both routes change economic participation at settlement - not at later claim delivery.',h=127)
- ALL.append(g.save())
+    def rect(self, x, y, w, h, fill=None, fill2=None, stroke=None, stroke_width=1.5, r=8, dash=None, shadow=False, opacity=1.0):
+        op = {"op": "rect", "x": float(x), "y": float(y), "w": float(w), "h": float(h), "r": float(r), "opacity": float(opacity)}
+        if fill: op["fill"] = fill
+        if fill2: op["fill2"] = fill2
+        if stroke: op["stroke"] = stroke; op["strokeWidth"] = float(stroke_width)
+        if dash: op["dash"] = [float(d) for d in dash]
+        if shadow: op["shadow"] = True
+        self.ops.append(op)
 
-def recovery():
- g=Fig('ctvs2-f06-recovery-flow','Recovery can succeed when settlement cannot','CTVS-2  /  Direct Custody Profile • fixed full-value refund',1025)
- g.card(48,231,394,241,'Actual Request value','101,000 UNIT\n3,500,000 lovelace\n7 EXTRA','purple','package',29,27)
- g.card(544,231,394,241,'Decode Recovery first','Supported outer version\nVault, controller, fixed refund\nDeadline','blue','shield',29,25)
- g.card(1040,231,392,241,'Invalid economics','Unsupported C(99, [])\nSettlement must reject.\nThis does not alone block refund.','red','cross',29,24)
- g.arrow([(442,351),(544,351)],'blue');g.arrow([(938,351),(1040,351)],'red',dashed=True)
- g.card(48,593,394,190,'External fee funding','Pays the network fee and any\nrequired output top-up.\nNo request asset is retained.','slate','wallet',29,24)
- g.card(544,593,394,190,'Controller OR expiry','Controller key may cancel.\nAnyone may refund when the\nwhole interval is at/after expiry.','blue','clock',28,24)
- g.card(1040,593,392,210,'Fixed full-value refund','101,000 UNIT • 7 EXTRA\n3,500,000 lovelace\nExact destination and datum','green','check',29,24)
- g.arrow([(741,472),(741,593)],'blue',label='refund branch',lx=846,ly=543)
- g.arrow([(938,688),(1040,688)],'green')
- g.note(847,'No current State, NAV, open pause flag or batcher is required.','Unknown outer versions, malformed Recovery or invalid destinations have no universal rescue promise. Full-value preservation is not unconditional liveness.',h=137)
- ALL.append(g.save())
+    def line(self, x1, y1, x2, y2, stroke="#5B738A", stroke_width=2.2, dash=None, arrow_end=False, arrow_start=False, arrow_color=None):
+        op = {
+            "op": "line", "x1": float(x1), "y1": float(y1), "x2": float(x2), "y2": float(y2),
+            "stroke": stroke, "strokeWidth": float(stroke_width),
+        }
+        if dash: op["dash"] = [float(d) for d in dash]
+        if arrow_end: op["arrowEnd"] = True
+        if arrow_start: op["arrowStart"] = True
+        if arrow_color: op["arrowColor"] = arrow_color
+        self.ops.append(op)
 
-def zero():
- g=Fig('ctvs2-f07-zero-net-mint','Zero net mint does not mean zero obligations','CTVS-2  /  One-to-one snapshot • zero fees',900)
- for x,label in [(48,'CONSUMED REQUESTS'),(544,'GROSS ECONOMIC EFFECTS'),(1040,'FUNDED RESULTS')]:g.text(x,181,label,21,600,MUTED,tracking=.5)
- g.card(48,233,394,169,'Deposit request','10 UNIT','purple','wallet',30,28)
- g.card(544,233,394,169,'Issue +10 SHARE','Backing +10 UNIT\nParticipating shares +10','blue','token',30,24)
- g.card(1040,233,392,169,'Depositor claim','10 SHARE\nAlready participating','green','package',29,25)
- g.card(48,478,394,169,'Redemption request','10 pre-existing SHARE','purple','wallet',28,26)
- g.card(544,478,394,169,'Extinguish 10 SHARE','Backing −10 UNIT\nParticipating shares −10','blue','token',27,24)
- g.card(1040,478,392,169,'Redeemer claim','10 UNIT\nFixed allocated assets','green','package',29,25)
- for y in [318,563]:
-  g.arrow([(442,y),(544,y)],'blue');g.arrow([(938,y),(1040,y)],'green')
- g.text(740,732,'10 issued − 10 extinguished = 0 net SHARE mint',37,700,anchor='middle')
- g.text(740,782,'A = S = 1,000 before and after. Both economic exchanges still occur.',25,color=MUTED,anchor='middle')
- g.para(740,844,'State and Request handlers must enforce both gross effects, exact claims and value conservation,\neven when no minting-policy invocation occurs for SHARE.',1350,24,anchor='middle')
- ALL.append(g.save())
+    def polyline(self, pts, stroke="#5B738A", stroke_width=2.2, dash=None, arrow_end=False, arrow_start=False, arrow_color=None):
+        op = {
+            "op": "polyline", "points": [[float(p[0]), float(p[1])] for p in pts],
+            "stroke": stroke, "strokeWidth": float(stroke_width),
+        }
+        if dash: op["dash"] = [float(d) for d in dash]
+        if arrow_end: op["arrowEnd"] = True
+        if arrow_start: op["arrowStart"] = True
+        if arrow_color: op["arrowColor"] = arrow_color
+        self.ops.append(op)
 
-def inflight():
- g=Fig('ctvs2-f08-inflight-boundary','Committed downstream is no longer pending escrow','CTVS-2  /  Managed extension boundary • not a Direct Custody Profile workflow',995)
- g.card(48,241,394,268,'Pending escrow','Property remains at request guard.\nFixed cancellation / expiry rights.\nNot share backing.','purple','lock',29,25)
- g.card(544,241,394,268,'Accepted / in-flight','Assets committed downstream.\nExposure and failure rights change.\nNot automatically refundable.','sand','layers',29,25,dashed=True)
- g.card(1040,241,392,268,'Funded result','Shares issued or assets fixed.\nEconomic cutover is explicit.\nDelivery rights are defined.','green','package',29,25)
- g.arrow([(442,373),(544,373)],'sand',label='accept',lx=493,ly=348)
- g.arrow([(938,373),(1040,373)],'green',label='settle',lx=989,ly=348)
- g.card(48,637,394,205,'Fixed refund','Only while property remains PendingEscrow under the declared profile.','blue','wallet',29,24)
- g.card(544,637,394,205,'Failure / unwind','Who bears the loss?\nWhat can be cancelled?\nWhich on-chain right recovers value?','red','branch',29,24)
- g.card(1040,637,392,205,'Required extension rules','Custody and valuation\nInterim ownership and losses\nActual recovery permissions','slate','doc',27,24)
- g.arrow([(245,509),(245,637)],'blue',label='cancel / expire',lx=360,ly=581)
- g.arrow([(741,509),(741,637)],'red',label='failure',lx=808,ly=581)
- g.para(740,894,'An operator notice or timeout cannot reverse a completed investment or manufacture liquidity.\nThe extension must specify the rights at every intermediate state.',1360,25,anchor='middle')
- ALL.append(g.save())
+    def text(self, x, y, s, font="sans", size=16, color=INK, anchor="start", tracking=0.0):
+        op = {"op": "text", "x": float(x), "y": float(y), "text": s, "font": font, "size": float(size), "color": color, "anchor": anchor}
+        if tracking: op["tracking"] = float(tracking)
+        self.ops.append(op)
 
-if __name__=='__main__':
- for fn in [genesis,allocation,direct,ada,managed,request,ack,variants,recovery,zero,inflight]:
-  fn();print('Rendered',ALL[-1]['id'])
- (ROOT/'qa/figure-geometry.json').write_text(json.dumps(ALL,indent=2))
- print('Total new vector figures:',len(ALL))
+    def lane(self, x, y, w, h, label, theme="slate", dashed=False):
+        bg1, bg2, border, ink, badge_bg = PALETTE[theme]
+        self.rect(
+            x, y, w, h,
+            fill="#F9FBFD" if theme == "slate" else bg2,
+            stroke=border if dashed else "#D2DEE9",
+            stroke_width=1.4 if dashed else 1.1,
+            r=10,
+            dash=[6, 5] if dashed else None,
+        )
+        pw = max(120, est_width(label, 12.0, "sans-bold", tracking=0.5) + 32)
+        self.rect(x + 14, y - 12, pw, 24, fill=badge_bg, stroke=border, stroke_width=1.0, r=12)
+        self.text(x + 14 + pw / 2, y + 4.5, label, font="sans-bold", size=12.0, color=ink, anchor="middle", tracking=0.5)
+
+    def card(self, x, y, w, h, title, lines=None, theme="navy", badge=None, title_size=18.0, body_size=14.8):
+        bg1, bg2, border, ink, badge_bg = PALETTE[theme]
+        self.rect(x, y, w, h, fill=bg1, fill2=bg2, stroke=border, stroke_width=1.6, r=10, shadow=True)
+        self.rect(x, y, 5.5, h, fill=ink, r=2.5)
+        self.text(x + 18, y + 30, title, font="sans-bold", size=title_size, color=ink)
+        if badge:
+            bw = max(62, est_width(badge, 12.0, "sans-bold") + 22)
+            bx = x + w - bw - 12
+            self.rect(bx, y + 11, bw, 22, fill=badge_bg, stroke=border, stroke_width=0.9, r=11)
+            self.text(bx + bw / 2, y + 26.0, badge, font="sans-bold", size=12.0, color=ink, anchor="middle")
+        if lines:
+            cy = y + 56
+            step = body_size * 1.48
+            for item in lines:
+                if isinstance(item, tuple):
+                    txt, style = item
+                else:
+                    txt, style = item, "sans"
+                fnt = "sans-bold" if style == "bold" else ("mono" if style == "mono" else "sans")
+                clr = ink if style == "bold" else "#2B4256"
+                sz = body_size - 0.8 if style == "mono" else body_size
+                self.text(x + 18, cy, txt, font=fnt, size=sz, color=clr)
+                cy += step
+
+    def edge_label(self, cx, cy, label, theme="slate", size=12.5):
+        _, _, border, ink, _ = PALETTE[theme]
+        w = est_width(label, size, "sans-bold") + 26
+        h = 24
+        self.rect(cx - w / 2, cy - h / 2, w, h, fill="#FFFFFF", stroke=border, stroke_width=1.1, r=12)
+        self.text(cx, cy + 4.5, label, font="sans-bold", size=size, color=ink, anchor="middle")
+
+    def pill(self, x, y, w, h, label, theme="navy", size=15.0):
+        bg1, bg2, border, ink, _ = PALETTE[theme]
+        self.rect(x, y, w, h, fill=bg1, fill2=bg2, stroke=border, stroke_width=1.5, r=h / 2, shadow=True)
+        self.text(x + w / 2, y + h / 2 + size * 0.35, label, font="sans-bold", size=size, color=ink, anchor="middle")
+
+    def to_svg(self) -> str:
+        defs, body = [], []
+        grad_idx = 0
+        arrow_colors = set()
+        for op in self.ops:
+            if op["op"] in ("line", "polyline") and (op.get("arrowEnd") or op.get("arrowStart")):
+                arrow_colors.add(op.get("arrowColor") or op.get("stroke") or "#5B738A")
+        for c in sorted(arrow_colors):
+            cid = "arr-" + c.lstrip("#")
+            defs.append(
+                f'<marker id="{cid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">'
+                f'<path d="M 0 1 L 10 5 L 0 9 z" fill="{c}"/></marker>'
+            )
+        for op in self.ops:
+            k = op["op"]
+            if k == "rect":
+                x, y, w, h, r = op["x"], op["y"], op["w"], op["h"], op["r"]
+                fill_attr = "none"
+                if op.get("fill") and op.get("fill2"):
+                    grad_idx += 1
+                    gid = f"g{grad_idx}"
+                    defs.append(
+                        f'<linearGradient id="{gid}" x1="0" y1="0" x2="0" y2="1">'
+                        f'<stop offset="0%" stop-color="{op["fill"]}"/>'
+                        f'<stop offset="100%" stop-color="{op["fill2"]}"/></linearGradient>'
+                    )
+                    fill_attr = f"url(#{gid})"
+                elif op.get("fill"):
+                    fill_attr = op["fill"]
+                attrs = [f'x="{x:.1f}"', f'y="{y:.1f}"', f'width="{w:.1f}"', f'height="{h:.1f}"', f'rx="{r:.1f}"', f'fill="{fill_attr}"']
+                if op.get("stroke"):
+                    attrs.append(f'stroke="{op["stroke"]}"')
+                    attrs.append(f'stroke-width="{op.get("strokeWidth", 1.5):.2f}"')
+                if op.get("dash"):
+                    attrs.append('stroke-dasharray="' + ",".join(f"{d:.1f}" for d in op["dash"]) + '"')
+                body.append(f'<rect {" ".join(attrs)}/>')
+            elif k == "line":
+                sc = op["stroke"]
+                ac = op.get("arrowColor") or sc
+                attrs = [
+                    f'x1="{op["x1"]:.1f}"', f'y1="{op["y1"]:.1f}"',
+                    f'x2="{op["x2"]:.1f}"', f'y2="{op["y2"]:.1f}"',
+                    f'stroke="{sc}"', f'stroke-width="{op["strokeWidth"]:.2f}"', 'stroke-linecap="round"',
+                ]
+                if op.get("dash"):
+                    attrs.append('stroke-dasharray="' + ",".join(f"{d:.1f}" for d in op["dash"]) + '"')
+                if op.get("arrowEnd"): attrs.append(f'marker-end="url(#arr-{ac.lstrip("#")})"')
+                if op.get("arrowStart"): attrs.append(f'marker-start="url(#arr-{ac.lstrip("#")})"')
+                body.append(f'<line {" ".join(attrs)}/>')
+            elif k == "polyline":
+                sc = op["stroke"]
+                ac = op.get("arrowColor") or sc
+                pts = " ".join(f"{p[0]:.1f},{p[1]:.1f}" for p in op["points"])
+                attrs = [
+                    f'points="{pts}"', 'fill="none"',
+                    f'stroke="{sc}"', f'stroke-width="{op["strokeWidth"]:.2f}"',
+                    'stroke-linecap="round"', 'stroke-linejoin="round"',
+                ]
+                if op.get("dash"):
+                    attrs.append('stroke-dasharray="' + ",".join(f"{d:.1f}" for d in op["dash"]) + '"')
+                if op.get("arrowEnd"): attrs.append(f'marker-end="url(#arr-{ac.lstrip("#")})"')
+                if op.get("arrowStart"): attrs.append(f'marker-start="url(#arr-{ac.lstrip("#")})"')
+                body.append(f'<polyline {" ".join(attrs)}/>')
+            elif k == "text":
+                fam, wt = FONT_MAP_SVG.get(op["font"], FONT_MAP_SVG["sans"])
+                attrs = [
+                    f'x="{op["x"]:.1f}"', f'y="{op["y"]:.1f}"',
+                    f'font-family="{fam}"', f'font-size="{op["size"]:.1f}"',
+                    f'font-weight="{wt}"', f'fill="{op["color"]}"',
+                    f'text-anchor="{op.get("anchor", "start")}"',
+                ]
+                if op.get("tracking"):
+                    attrs.append(f'letter-spacing="{op["tracking"]:.2f}"')
+                body.append(f'<text {" ".join(attrs)}>{html.escape(op["text"])}</text>')
+
+        return (
+            f'<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.W}" height="{self.H}" viewBox="0 0 {self.W} {self.H}">\n'
+            f'<defs>\n' + "\n".join(defs) + '\n</defs>\n'
+            + "\n".join(body) + '\n</svg>\n'
+        )
+
+    def emit(self, png_dir: Path | None = None):
+        SVG_DIR.mkdir(parents=True, exist_ok=True)
+        PDF_DIR.mkdir(parents=True, exist_ok=True)
+        svg_path = SVG_DIR / f"{self.slug}.svg"
+        pdf_path = PDF_DIR / f"{self.slug}.pdf"
+        svg_path.write_text(self.to_svg(), encoding="utf-8")
+
+        spec = {"width": self.W, "height": self.H, "ops": self.ops}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+            json.dump(spec, tf)
+            spec_path = tf.name
+        try:
+            cmd = [str(ensure_renderer()), "--figure", spec_path, str(pdf_path)]
+            if png_dir is not None:
+                png_dir.mkdir(parents=True, exist_ok=True)
+                cmd.append(str(png_dir / f"{self.slug}.png"))
+            subprocess.run(cmd, check=True)
+        finally:
+            os.unlink(spec_path)
+        print(f"Generated {svg_path.name} + {pdf_path.name}")
+
+
+# ============================================================================
+# FIGURE 1: Modular Guard + Shared Logic Architecture & Vault Launch
+# ============================================================================
+def build_fig01() -> Canvas:
+    c = Canvas(
+        "fig01-topology-genesis",
+        "Figure 1 · System Architecture",
+        "How CVS Breaks the 16 KB Limit: Thin Guards and Shared Logic",
+        "Vault UTxOs carry lightweight locks that delegate heavy accounting to shared global rulebooks published once on Cardano",
+        width=1440, height=700,
+    )
+
+    # Top Section: Thin Guards -> Shared Global Rulebooks -> Per-Vault Mint
+    c.lane(40, 154, 1360, 290, "SHARED MODULAR ARCHITECTURE (ALL 18 CORE SCRIPTS BELOW 15.5 KB)", theme="slate")
+
+    c.card(66, 192, 330, 224, "1. Thin UTxO Guards (6)", [
+        "Hold vault funds, metadata, requests,",
+        "and payout claims directly on-chain.",
+        "Check only authentic vault beacons",
+        "and delegate to approved logic.",
+        ("Tiny size: 2.1 KB to 13.7 KB", "bold"),
+    ], theme="teal", badge="Locks", title_size=17.5, body_size=14.5)
+
+    c.card(480, 192, 470, 224, "2. Shared Global Logic Modules (8)", [
+        "Published once as reference scripts; reused by every vault.",
+        "· CVS-1: Instant sync swaps",
+        "· CVS-2: Tier-1 batches & Tier-2 pro-rata epochs",
+        "· CVS-3: Managed strategies & Vault-of-Vaults pricer",
+        "· Governance: Admin controls, timelock upgrades & closure",
+        ("Protected from tampering: delegation & deregistration disabled", "bold"),
+    ], theme="violet", badge="Rulebooks", title_size=17.5, body_size=14.2)
+
+    c.card(1034, 192, 340, 224, "3. Per-Vault Templates (4)", [
+        "Tiny parameterized scripts tailored",
+        "to each vault or curator:",
+        "· Unique Vault ID mint (2.5 KB)",
+        "· CIP-113 share issuance (1.1 KB)",
+        "· Pull-oracle committee (2.7 KB)",
+        "· Optional curated factory (4.4 KB)",
+    ], theme="amber", badge="Identity", title_size=17.5, body_size=14.2)
+
+    c.line(396, 304, 480, 304, stroke="#54358A", stroke_width=2.6, arrow_end=True)
+    c.edge_label(438, 276, "Delegates", theme="violet", size=12.0)
+    c.line(950, 304, 1034, 304, stroke="#875D11", stroke_width=2.4, dash=[5, 4], arrow_end=True)
+    c.edge_label(992, 276, "Mints / Prices", theme="amber", size=11.5)
+
+    # Bottom Section: One-Shot Vault Launch Flow
+    c.lane(40, 478, 1360, 192, "HOW A NEW VAULT LAUNCHES IN ONE ATOMIC TRANSACTION (ZERO CIRCULAR HASHES)", theme="navy")
+
+    c.card(66, 514, 240, 132, "1. One-Shot Seed", [
+        "Spend one normal UTxO",
+        "to guarantee a globally",
+        "unique 28-byte Vault ID.",
+    ], theme="slate", title_size=16.5, body_size=14.2)
+
+    c.card(354, 514, 270, 132, "2. Mint Beacons", [
+        "Mint 1 Config Beacon,",
+        "1 State Beacon, and",
+        "1 CIP-68 Metadata NFT.",
+    ], theme="amber", title_size=16.5, body_size=14.2)
+
+    c.card(672, 514, 290, 132, "3. Verify Rules", [
+        "Configuration guard checks",
+        "fee caps, virtual offsets,",
+        "and locked token decimals.",
+    ], theme="navy", title_size=16.5, body_size=14.2)
+
+    c.card(1010, 514, 364, 132, "4. Live Vault Ready", [
+        "Zero shares minted initially (S = 0).",
+        "Optional Factory stamps an authentic",
+        "curator badge with zero contention.",
+    ], theme="teal", badge="Verified", title_size=16.5, body_size=14.2)
+
+    c.line(306, 580, 354, 580, stroke="#364C61", stroke_width=2.4, arrow_end=True)
+    c.line(624, 580, 672, 580, stroke="#875D11", stroke_width=2.4, arrow_end=True)
+    c.line(962, 580, 1010, 580, stroke="#164878", stroke_width=2.4, arrow_end=True)
+
+    return c
+
+
+# ============================================================================
+# FIGURE 2: Regulated CIP-113 Custody and Dual Escrow
+# ============================================================================
+def build_fig02() -> Canvas:
+    c = Canvas(
+        "fig02-cip113-custody",
+        "Figure 2 · Regulated Tokens (CIP-113)",
+        "Companion Custody and Dual Escrow for Programmable Assets",
+        "Keeps vault accounting clean while honoring transfer allowlists, freeze controls, and zero head-of-line blocking",
+        width=1440, height=690,
+    )
+
+    c.lane(40, 154, 380, 504, "CORE VAULT ACCOUNTING", theme="navy")
+    c.card(66, 192, 328, 126, "Vault State & Beacons", [
+        "Holds the Vault State record and",
+        "tracks exact cash & share balances.",
+        "Never locks CIP-113 tokens directly.",
+    ], theme="navy", badge="Accounting", title_size=16.5, body_size=14.2)
+
+    c.card(66, 348, 328, 126, "Pending Request Record", [
+        "Holds user instructions, deadline,",
+        "and min-ADA carry budget.",
+        "Paired 1-to-1 with Request Escrow.",
+    ], theme="violet", badge="Queue", title_size=16.5, body_size=14.2)
+
+    c.card(66, 504, 328, 126, "Settled Claim Ticket", [
+        "Records exact settled payout owed",
+        "to the user after batch clearing.",
+        "Paired 1-to-1 with Claim Escrow.",
+    ], theme="violet", badge="Payout", title_size=16.5, body_size=14.2)
+
+    c.lane(474, 154, 470, 504, "CIP-113 PROGRAMMABLE CUSTODY ZONE", theme="teal")
+    c.card(500, 192, 418, 126, "Companion Cash Custody", [
+        "Holds regulated underlying cash staked to",
+        "the vault's identity. Every state update",
+        "proves exact token conservation.",
+    ], theme="teal", badge="Vault Cash", title_size=16.5, body_size=14.2)
+
+    c.card(500, 348, 418, 126, "Request Escrow", [
+        "Holds regulated deposits or redeemed shares",
+        "while queued. Can always be recovered by",
+        "the user even if the request fails.",
+    ], theme="teal", badge="Escrow", title_size=16.5, body_size=14.2)
+
+    c.card(500, 504, 418, 126, "Claim Escrow", [
+        "Isolates settled user payouts until claimed.",
+        "If one user's wallet is frozen, other users'",
+        "batch settlements continue uninterrupted.",
+    ], theme="teal", badge="Isolated", title_size=16.5, body_size=14.2)
+
+    c.lane(998, 154, 402, 504, "USERS & COMPLIANCE POLICIES", theme="amber")
+    c.card(1024, 192, 350, 126, "Separate Share Policy", [
+        "Regulated shares mint under their own",
+        "CIP-113 policy linked to the vault.",
+        "Secondary transfers never stall the vault.",
+    ], theme="amber", badge="Policy Split", title_size=16.5, body_size=14.2)
+
+    c.card(1024, 348, 350, 126, "User Programmable Wallet", [
+        "Must carry a valid user stake credential",
+        "and can never alias the vault's own",
+        "companion custody address.",
+    ], theme="slate", badge="Anti-Alias", title_size=16.5, body_size=14.2)
+
+    c.card(1024, 504, 350, 126, "Issuer Compliance Rules", [
+        "Allowlists, KYC gates, and freeze checks",
+        "run automatically on every programmable",
+        "token spend on Cardano.",
+    ], theme="rose", badge="On-Chain", title_size=16.5, body_size=14.2)
+
+    c.line(394, 255, 500, 255, stroke="#146654", stroke_width=2.4, arrow_end=True, arrow_start=True)
+    c.edge_label(447, 228, "1-to-1", theme="teal", size=11.5)
+    c.line(394, 411, 500, 411, stroke="#54358A", stroke_width=2.4, arrow_end=True, arrow_start=True)
+    c.edge_label(447, 384, "Paired", theme="violet", size=11.5)
+    c.line(394, 567, 500, 567, stroke="#54358A", stroke_width=2.4, arrow_end=True, arrow_start=True)
+    c.edge_label(447, 540, "Paired", theme="violet", size=11.5)
+
+    c.line(918, 255, 1024, 255, stroke="#875D11", stroke_width=2.2, dash=[5, 4], arrow_end=True)
+    c.line(918, 411, 1024, 411, stroke="#364C61", stroke_width=2.4, arrow_end=True, arrow_start=True)
+    c.line(918, 567, 1024, 442, stroke="#146654", stroke_width=2.4, arrow_end=True)
+    c.line(1199, 474, 1199, 504, stroke="#8D2B38", stroke_width=2.2, dash=[4, 3], arrow_end=True)
+
+    return c
+
+
+# ============================================================================
+# FIGURE 3: CVS-2 Tier-1 Asynchronous Lifecycle & Guaranteed Recovery
+# ============================================================================
+def build_fig03() -> Canvas:
+    c = Canvas(
+        "fig03-tier1-async",
+        "Figure 3 · CVS-2 Asynchronous Queues",
+        "Request, Single-Price Batch Settlement, Delivery, and Recovery",
+        "Users submit in parallel with zero contention, clear at one fair price, and always retain an unconditional refund escape",
+        width=1440, height=700,
+    )
+
+    c.lane(40, 154, 1360, 326, "NORMAL FLOW · PARALLEL SUBMISSION -> FAIR BATCH CLEARING -> PAYOUT", theme="navy")
+
+    c.card(66, 196, 260, 246, "1. Submit Request", [
+        "User locks deposit or shares",
+        "in an independent Request",
+        "UTxO with a deadline.",
+        "",
+        ("Zero vault contention", "bold"),
+        "Hundreds can submit per block.",
+    ], theme="slate", badge="0 ExUnits", title_size=16.5, body_size=14.2)
+
+    c.card(396, 196, 355, 246, "2. Single-Price Batch", [
+        "Settler clears 1 to N requests in",
+        "one transaction against Vault State.",
+        "· One fixed exchange rate (zero MEV)",
+        "· Deposits net against redemptions",
+        "· Fees accrue once per batch",
+        ("Valid strictly before deadline", "bold"),
+    ], theme="violet", badge="Zero MEV", title_size=16.5, body_size=14.2)
+
+    c.card(836, 192, 536, 112, "Option A · Direct Delivery", [
+        "Sends shares or cash straight to the user's wallet inside the",
+        "settlement transaction with unique anti-double-spend tagging.",
+    ], theme="teal", badge="1 Hop", title_size=16.5, body_size=14.2)
+
+    c.card(836, 326, 248, 120, "Option B · Claim", [
+        "Insulated payout ticket",
+        "immune to any future",
+        "vault pause or loss.",
+    ], theme="navy", badge="Insulated", title_size=15.5, body_size=14.0)
+
+    c.card(1134, 326, 238, 120, "Batch Delivery", [
+        "Any relayer delivers up to",
+        "32 claims across vaults in",
+        "one transaction.",
+    ], theme="teal", badge="32 / tx", title_size=15.5, body_size=14.0)
+
+    c.line(326, 318, 396, 318, stroke="#54358A", stroke_width=2.6, arrow_end=True)
+    c.polyline([(751, 250), (836, 250)], stroke="#146654", stroke_width=2.4, arrow_end=True)
+    c.polyline([(751, 386), (836, 386)], stroke="#164878", stroke_width=2.4, arrow_end=True)
+    c.line(1084, 386, 1134, 386, stroke="#146654", stroke_width=2.4, arrow_end=True)
+
+    # Bottom Escape Lane
+    c.lane(40, 512, 1360, 158, "UNCONDITIONAL USER RECOVERY (NEVER READS VAULT STATE, CONFIG, OR REQUEST PAYLOAD)", theme="rose", dashed=True)
+
+    c.card(66, 546, 420, 102, "Cancel Anytime (User)", [
+        "The request controller cancels before settlement;",
+        "100% of funds return to the immutable refund address.",
+    ], theme="rose", badge="Owner", title_size=16.0, body_size=14.0)
+
+    c.card(518, 546, 420, 102, "Expiry Refund (Anyone)", [
+        "Once the deadline passes, anyone can trigger a full",
+        "refund, even if the vault is paused or body is corrupt.",
+    ], theme="rose", badge="Permissionless", title_size=16.0, body_size=14.0)
+
+    c.card(970, 546, 402, 102, "Zero Overlap at Deadline", [
+        "Settlement runs strictly before deadline (< d);",
+        "expiry refund runs at or after deadline (>= d).",
+    ], theme="slate", badge="Clean Cut", title_size=16.0, body_size=14.0)
+
+    c.polyline([(196, 442), (196, 526), (276, 526), (276, 546)], stroke="#8D2B38", stroke_width=2.2, dash=[6, 4], arrow_end=True)
+    c.polyline([(196, 526), (728, 526), (728, 546)], stroke="#8D2B38", stroke_width=2.2, dash=[6, 4], arrow_end=True)
+
+    return c
+
+
+# ============================================================================
+# FIGURE 4: Tier-2 Pro-Rata Epochs and Fair Partial-Fill Splitting
+# ============================================================================
+def build_fig04() -> Canvas:
+    c = Canvas(
+        "fig04-tier2-epochs",
+        "Figure 4 · CVS-2 Pro-Rata Epochs",
+        "Pro-Rata Epoch Cycle and Sybil-Proof Partial-Fill Splitting",
+        "Gives illiquid strategies time to raise cash and distributes liquidity fairly without letting small orders starve large holders",
+        width=1440, height=710,
+    )
+
+    c.lane(40, 154, 1360, 294, "FOUR-STAGE EPOCH CYCLE (WITH ANTI-DEADLOCK TIMEOUTS)", theme="violet")
+
+    c.card(68, 206, 250, 118, "1. Open", [
+        "Normal operation.",
+        "Users queue deposits",
+        "and redemptions freely.",
+    ], theme="teal", title_size=17.0, body_size=14.2)
+
+    c.card(396, 206, 250, 118, "2. Sealed", [
+        "Commit queued totals.",
+        "Instant swaps pause",
+        "until epoch completes.",
+    ], theme="navy", title_size=17.0, body_size=14.2)
+
+    c.card(724, 206, 250, 118, "3. Realizing", [
+        "Optional step: manager",
+        "unwinds positions to",
+        "raise redemption cash.",
+    ], theme="amber", badge="Optional", title_size=17.0, body_size=14.2)
+
+    c.card(1052, 206, 320, 118, "4. Ready (Draining)", [
+        "Exchange rate & fill ratio locked.",
+        "Cash covers fees + all redemptions.",
+        "Settlers drain queued requests.",
+    ], theme="violet", title_size=17.0, body_size=14.2)
+
+    c.line(318, 265, 396, 265, stroke="#164878", stroke_width=2.4, arrow_end=True)
+    c.edge_label(357, 240, "Seal", theme="navy", size=12.0)
+    c.line(646, 265, 724, 265, stroke="#875D11", stroke_width=2.4, arrow_end=True)
+    c.edge_label(685, 240, "Realize", theme="amber", size=11.5)
+    c.line(974, 265, 1052, 265, stroke="#54358A", stroke_width=2.4, arrow_end=True)
+    c.edge_label(1013, 240, "Lock Rate", theme="violet", size=11.5)
+
+    # Direct shortcut over top
+    c.polyline([(521, 206), (521, 178), (1212, 178), (1212, 206)], stroke="#54358A", stroke_width=2.0, dash=[5, 4], arrow_end=True)
+    c.edge_label(866, 178, "Liquid vaults skip straight from Sealed to Ready", theme="violet", size=12.0)
+
+    # Complete loop along bottom
+    c.polyline([(1212, 324), (1212, 418), (150, 418), (150, 324)], stroke="#146654", stroke_width=2.4, arrow_end=True)
+    c.edge_label(681, 418, "Complete Epoch (once drained, or after timeout so an epoch can never stall)", theme="teal", size=12.0)
+
+    # Abort escape from Sealed / Realizing
+    c.polyline([(521, 324), (521, 372), (235, 372), (235, 324)], stroke="#8D2B38", stroke_width=2.0, dash=[5, 4], arrow_end=True)
+    c.polyline([(849, 324), (849, 372), (521, 372)], stroke="#8D2B38", stroke_width=2.0, dash=[5, 4])
+    c.edge_label(542, 372, "Abort Epoch (authorized, or permissionless on insolvency / expiry)", theme="rose", size=11.8)
+
+    # Bottom half: Concrete Partial-Fill Example
+    c.lane(40, 476, 1360, 204, "CONCRETE EXAMPLE · 60% PRO-RATA FILL (1.00 SHARE DUST FLOOR)", theme="slate")
+
+    c.card(68, 514, 340, 140, "Queued Redemption", [
+        ("Alice redeems 10.00 shares", "bold"),
+        "Deposits always fill 100%.",
+        "Redemptions fill proportionally",
+        "based on available exit cash.",
+    ], theme="navy", badge="Input", title_size=16.5, body_size=14.2)
+
+    c.card(482, 514, 370, 140, "Pro-Rata Split Rule", [
+        "1. Calculate 60% of 10.00 = 6.00 shares.",
+        "2. Remainder (4.00) >= 1.00 dust floor.",
+        "3. Tiny remainders floor DOWN:",
+        ("   splitting orders never wins extra cash.", "bold"),
+    ], theme="violet", badge="Sybil-Proof", title_size=16.5, body_size=14.2)
+
+    c.card(926, 506, 446, 68, "Output 1 · Immediate Payout (6.00 shares)", [
+        "Paid at locked epoch rate (plus CIP-113 escrow if applicable).",
+    ], theme="teal", badge="60% Filled", title_size=15.5, body_size=13.8)
+
+    c.card(926, 592, 446, 68, "Output 2 · Auto Rollover (4.00 shares)", [
+        "Continues to next epoch with original refund & slippage rules.",
+    ], theme="amber", badge="40% Rolled", title_size=15.5, body_size=13.8)
+
+    c.line(408, 584, 482, 584, stroke="#54358A", stroke_width=2.4, arrow_end=True)
+    c.line(852, 560, 926, 540, stroke="#146654", stroke_width=2.4, arrow_end=True)
+    c.line(852, 608, 926, 626, stroke="#875D11", stroke_width=2.4, arrow_end=True)
+
+    return c
+
+
+# ============================================================================
+# FIGURE 5: CVS-3 Managed Custody, Strategy Nonce & Guardrails
+# ============================================================================
+def build_fig05() -> Canvas:
+    c = Canvas(
+        "fig05-managed-custody",
+        "Figure 5 · CVS-3 Managed Vaults",
+        "Managed Strategy Custody, Strategy Nonce, and On-Chain Guardrails",
+        "Curators deploy capital into allowlisted DeFi protocols while nonce invalidation and circuit breakers protect shareholders",
+        width=1440, height=700,
+    )
+
+    c.lane(40, 154, 355, 512, "USER PRICING (NONCE UNCHANGED)", theme="teal")
+    c.card(66, 192, 303, 134, "Concurrent User Flows", [
+        "Unlimited deposits, redemptions,",
+        "and NAV checkpoints share one",
+        "fresh external valuation until",
+        "it expires.",
+    ], theme="teal", badge="nonce + 0", title_size=16.5, body_size=14.2)
+
+    c.card(66, 354, 303, 134, "NAV Circuit Breaker", [
+        "Compares live share price to a",
+        "stored anchor. Abnormal jumps",
+        "block deposits and trip the",
+        "vault into exit-only Impaired.",
+    ], theme="rose", badge="Safety Gate", title_size=16.5, body_size=14.2)
+
+    c.card(66, 516, 303, 124, "Live Valuation Check", [
+        "Verifies Valuation v1 freshness",
+        "and fails closed if any feed is",
+        "missing or stale.",
+    ], theme="violet", badge="Fail-Closed", title_size=16.5, body_size=14.2)
+
+    c.lane(432, 154, 396, 512, "MANAGED VAULT CORE", theme="navy")
+    c.card(458, 192, 344, 184, "Vault State Accounting", [
+        "Tracks two distinct numbers:",
+        ("· On-Vault Cash", "bold"),
+        "  Immediately available for exits.",
+        ("· Signed Net Equity", "bold"),
+        "  Cash + deployed - liabilities",
+        "  (detects insolvency explicitly).",
+    ], theme="navy", badge="Dual Track", title_size=16.5, body_size=14.0)
+
+    c.card(458, 398, 344, 134, "Five Curator Actions", [
+        "Allocate, Unwind, Harvest, Rebalance,",
+        "and Checkpoint NAV.",
+        "Allocations & unwinds are strictly",
+        "book-neutral (no fake profit knob).",
+    ], theme="violet", badge="Allowlisted", title_size=16.5, body_size=13.8)
+
+    c.card(458, 552, 344, 88, "Permissionless Safety", [
+        "Anyone can unwind overdue positions",
+        "or trip Impaired / Insolvent checks.",
+    ], theme="rose", badge="Liveness", title_size=15.5, body_size=13.8)
+
+    c.lane(866, 154, 534, 512, "EXTERNAL CUSTODY (NONCE + 1 ON MOVES)", theme="amber")
+    c.card(892, 192, 482, 114, "Two-Way Adapter Security", [
+        "Vault allowlists approved adapter scripts; each adapter",
+        "pins the core managed logic hash at compile time.",
+    ], theme="slate", badge="2-Way Bind", title_size=16.5, body_size=14.0)
+
+    c.card(892, 334, 482, 140, "Tier-1 · Fungible Receipt Tokens", [
+        "Lending or LP receipts (e.g., Liqwid V2 qTokens) sit",
+        "directly on the vault UTxO and are conserved",
+        "automatically on every non-strategy transaction.",
+    ], theme="amber", badge="Liqwid V2", title_size=16.5, body_size=14.0)
+
+    c.card(892, 502, 482, 138, "Tier-2 · External Position Slots", [
+        "Asynchronous orders (e.g., SundaeSwap V4) live in",
+        "beacon-NFT-authenticated external UTxOs with a",
+        "deadline for permissionless recovery.",
+    ], theme="teal", badge="SundaeSwap V4", title_size=16.5, body_size=14.0)
+
+    c.line(369, 258, 458, 258, stroke="#146654", stroke_width=2.4, arrow_end=True)
+    c.line(369, 420, 458, 452, stroke="#8D2B38", stroke_width=2.2, dash=[5, 4], arrow_end=True)
+    c.line(369, 578, 458, 505, stroke="#54358A", stroke_width=2.4, arrow_end=True)
+    c.line(630, 376, 630, 404, stroke="#164878", stroke_width=2.4, arrow_end=True, arrow_start=True)
+
+    c.line(802, 450, 892, 405, stroke="#875D11", stroke_width=2.4, arrow_end=True)
+    c.edge_label(847, 404, "nonce + 1", theme="amber", size=11.0)
+    c.line(802, 498, 892, 558, stroke="#146654", stroke_width=2.4, arrow_end=True)
+    c.edge_label(847, 548, "nonce + 1", theme="teal", size=11.0)
+    c.line(802, 602, 892, 602, stroke="#8D2B38", stroke_width=2.0, dash=[5, 4], arrow_end=True)
+
+    return c
+
+
+# ============================================================================
+# FIGURE 6: Unified Valuation v1 & Single-Transaction Vault-of-Vaults
+# ============================================================================
+def build_fig06() -> Canvas:
+    c = Canvas(
+        "fig06-valuation-vov",
+        "Figure 6 · Unified Valuation v1",
+        "Three Pricing Modes and Single-Transaction Vault-of-Vaults",
+        "Pluggable on-chain or oracle-signed pricing with zero child vault contention when composing funds of funds",
+        width=1440, height=700,
+    )
+
+    c.lane(40, 154, 1360, 236, "THREE PLUGGABLE VALUATION MODES -> ONE UNIFIED ENVELOPE", theme="violet")
+
+    c.card(66, 190, 310, 174, "Mode 1 · On-Chain", [
+        "Reads live Cardano pool or",
+        "lending market UTxOs.",
+        ("Zero off-chain trust.", "bold"),
+        "Used by Liqwid, SundaeSwap,",
+        "and Vault-of-Vaults.",
+    ], theme="teal", badge="Deterministic", title_size=16.0, body_size=13.8)
+
+    c.card(398, 190, 310, 174, "Mode 2 · Pull Oracle", [
+        "M-of-N Ed25519 committee",
+        "signs external equity.",
+        ("Bound to network & nonce.", "bold"),
+        "Ideal for off-chain treasuries",
+        "and multi-venue strategies.",
+    ], theme="amber", badge="Signed", title_size=16.0, body_size=13.8)
+
+    c.card(730, 190, 310, 174, "Mode 3 · Epoch NAV", [
+        "Extends Mode 2 by binding",
+        "the signature to the active",
+        ("Tier-2 epoch & sequence.", "bold"),
+        "Locks fair pro-rata prices",
+        "for illiquid redemptions.",
+    ], theme="navy", badge="Epoch", title_size=16.0, body_size=13.8)
+
+    c.card(1090, 190, 284, 174, "Valuation Envelope", [
+        "Single-pass verification.",
+        "Skips opaque proof bytes.",
+        "Strict dual freshness checks.",
+        ("Never substitutes 0 on", "bold"),
+        ("missing or stale feeds.", "bold"),
+    ], theme="violet", badge="Fail-Closed", title_size=16.0, body_size=13.8)
+
+    c.line(1040, 277, 1090, 277, stroke="#54358A", stroke_width=2.4, arrow_end=True)
+    c.polyline([(221, 364), (221, 378), (1232, 378), (1232, 364)], stroke="#54358A", stroke_width=1.8, dash=[4, 3], arrow_end=True)
+    c.line(553, 364, 553, 378, stroke="#54358A", stroke_width=1.8, dash=[4, 3])
+
+    c.lane(40, 422, 1360, 246, "SINGLE-TRANSACTION VAULT-OF-VAULTS (ZERO ORACLE COMMITTEE · ZERO CHILD CONTENTION)", theme="teal")
+
+    c.card(66, 458, 310, 86, "Child Vault A", [
+        "Direct custody vault read strictly",
+        "as a read-only reference input.",
+    ], theme="slate", badge="Read-Only", title_size=16.0, body_size=13.8)
+
+    c.card(66, 560, 310, 86, "Child Vault B", [
+        "Managed child vault (supports",
+        "2 to 3 nested levels in 1 tx).",
+    ], theme="slate", badge="Read-Only", title_size=16.0, body_size=13.8)
+
+    c.card(466, 458, 466, 188, "On-Chain Vault-of-Vaults Pricer", [
+        "Computes exact child redemption value across all states:",
+        "· Healthy / Impaired: accrues child fees + exit fee",
+        "· Closing: applies automatic 0% exit-fee waiver",
+        "· Insolvent: oracle-free pro-rata cash share",
+        ("Intersects nested validity windows automatically.", "bold"),
+    ], theme="teal", badge="No Oracle", title_size=16.5, body_size=14.0)
+
+    c.card(1018, 458, 356, 188, "Parent Vault (1 Atomic Tx)", [
+        "Holds child shares as Tier-1 receipts",
+        "and prices deposits or checkpoints in",
+        "a single Conway transaction.",
+        "",
+        ("Measured: 22% to 25% of 14M mem", "bold"),
+    ], theme="navy", badge="1-Tx Atomic", title_size=16.5, body_size=14.0)
+
+    c.line(376, 501, 466, 526, stroke="#146654", stroke_width=2.2, dash=[5, 4], arrow_end=True)
+    c.line(376, 603, 466, 578, stroke="#146654", stroke_width=2.2, dash=[5, 4], arrow_end=True)
+    c.edge_label(421, 552, "Ref Only", theme="teal", size=11.5)
+    c.line(932, 552, 1018, 552, stroke="#164878", stroke_width=2.6, arrow_end=True)
+    c.edge_label(975, 524, "Live NAV", theme="navy", size=11.5)
+
+    return c
+
+
+# ============================================================================
+# FIGURE 7: Governance, Emergencies, and Safe Wind-Down
+# ============================================================================
+def build_fig07() -> Canvas:
+    c = Canvas(
+        "fig07-health-governance",
+        "Figure 7 · Governance & Risk Controls",
+        "Vault Health States, Bounded Pauses, and Safe Wind-Down",
+        "Emergency controls isolate anomalies quickly while preventing indefinite freezes or unannounced rule changes",
+        width=1440, height=700,
+    )
+
+    c.lane(40, 154, 1360, 304, "FOUR-STATE HEALTH LIFECYCLE & AUTO-EXPIRING PAUSES", theme="slate")
+
+    c.card(66, 206, 268, 130, "Healthy", [
+        "All configured operations open.",
+        "Temporary pauses auto-expire",
+        "without needing an admin tx.",
+    ], theme="teal", badge="Normal", title_size=17.0, body_size=14.0)
+
+    c.card(426, 206, 276, 130, "Impaired", [
+        "Blocks new deposits & allocations.",
+        "Keeps exits & unwinds open.",
+        "Recovery proves positive equity.",
+    ], theme="amber", badge="Exit-Only", title_size=17.0, body_size=14.0)
+
+    c.card(794, 206, 268, 130, "Insolvent", [
+        "Triggered ONLY by NAV check.",
+        "Fees zero out; oracle-free",
+        "pro-rata cash wipeout opens.",
+    ], theme="rose", badge="Wipeout", title_size=17.0, body_size=14.0)
+
+    c.card(1140, 206, 234, 130, "Closing", [
+        "Irreversible wind-down.",
+        "Mandatory request buffer.",
+        "Exit fees drop to 0%.",
+    ], theme="navy", badge="Terminal", title_size=17.0, body_size=14.0)
+
+    c.line(334, 254, 426, 254, stroke="#875D11", stroke_width=2.2, arrow_end=True)
+    c.edge_label(380, 228, "CB / Admin", theme="amber", size=11.2)
+    c.line(426, 294, 334, 294, stroke="#146654", stroke_width=2.2, arrow_end=True)
+    c.edge_label(380, 320, "Restore", theme="teal", size=11.2)
+    c.line(702, 270, 794, 270, stroke="#8D2B38", stroke_width=2.2, arrow_end=True)
+    c.line(1062, 270, 1140, 270, stroke="#164878", stroke_width=2.2, arrow_end=True)
+
+    # Top arc: Healthy -> Insolvent
+    c.polyline([(200, 206), (200, 178), (928, 178), (928, 206)], stroke="#8D2B38", stroke_width=2.0, dash=[5, 4], arrow_end=True)
+    c.edge_label(564, 178, "Permissionless NAV checkpoint when equity <= 0 (admins cannot force insolvency)", theme="rose", size=11.5)
+
+    # Bottom arcs: Closing first, then Recapitalize pill cleanly above it
+    c.polyline([(142, 336), (142, 434), (1257, 434), (1257, 336)], stroke="#164878", stroke_width=2.0, dash=[5, 4], arrow_end=True)
+    c.line(680, 336, 680, 434, stroke="#164878", stroke_width=1.8, dash=[5, 4])
+    c.edge_label(700, 434, "Admin initiates irreversible wind-down (Closing) from any active state", theme="navy", size=11.8)
+
+    c.polyline([(928, 336), (928, 386), (200, 386), (200, 336)], stroke="#146654", stroke_width=2.2, arrow_end=True)
+    c.edge_label(500, 386, "Recapitalize with fresh cash -> Admin restores directly to Healthy", theme="teal", size=11.8)
+
+    # Bottom half: Timelocked Upgrades & Full Reclamation
+    c.lane(40, 488, 1360, 182, "TIMELOCKED UPGRADES & CLEAN TERMINAL CLOSURE", theme="navy")
+
+    c.card(66, 524, 360, 122, "1. Public Proposal & Timelock", [
+        "Admin posts proposed config changes on-chain.",
+        "Mandatory delay gives shareholders time to",
+        "review or exit before new rules activate.",
+    ], theme="navy", badge="Notice", title_size=16.0, body_size=13.8)
+
+    c.card(490, 524, 420, 122, "2. 12 Permanently Locked Anchors", [
+        "Upgrades can adjust fees, pauses, or adapters,",
+        "but NEVER underlying asset, share rules, virtual",
+        "offsets, vault ID, or core security guards.",
+    ], theme="violet", badge="Immutable", title_size=16.0, body_size=13.8)
+
+    c.card(974, 524, 398, 122, "3. Clean Terminal Closure", [
+        "Once supply is zero and all positions close:",
+        "burns all beacons and returns 100% of",
+        "locked min-ADA and stake deposits.",
+    ], theme="rose", badge="100% Reclaim", title_size=16.0, body_size=13.8)
+
+    c.line(426, 585, 490, 585, stroke="#54358A", stroke_width=2.4, arrow_end=True)
+    c.line(910, 585, 974, 585, stroke="#8D2B38", stroke_width=2.2, dash=[5, 4], arrow_end=True)
+
+    return c
+
+
+# ============================================================================
+# FIGURE 8: Off-Chain Stack and Pre-Signing Verification Shield
+# ============================================================================
+def build_fig08() -> Canvas:
+    c = Canvas(
+        "fig08-offchain-architecture",
+        "Figure 8 · Off-Chain Ecosystem & Wallet Safety",
+        "Zero-Trust Indexing, Autonomous Keepers, and Pre-Signing Shield",
+        "Treats web APIs and transaction builders as untrusted by inspecting raw Conway CBOR bytes before any key signs",
+        width=1440, height=690,
+    )
+
+    c.lane(40, 154, 356, 504, "UNTRUSTED READ LAYER", theme="slate")
+    c.card(66, 192, 304, 102, "Cardano ChainSync", [
+        "Streams live blocks and",
+        "chain reorganizations.",
+    ], theme="slate", badge="Ogmios v6", title_size=16.0, body_size=14.0)
+
+    c.card(66, 322, 304, 176, "Rollback-Safe Indexer", [
+        "Standard OpenAPI 3.1 API:",
+        "· Instant O(1) share discovery",
+        "· 6-field state basis (409 on drift)",
+        "· 2,160-block rollback undo log",
+        "· Invalidates NAV on UTxO spends",
+    ], theme="navy", badge="OpenAPI 3.1", title_size=16.0, body_size=13.6)
+
+    c.card(66, 524, 304, 108, "Signed NAV Ingestion", [
+        "Authenticated internal endpoint",
+        "verifying oracle envelopes and",
+        "external UTxO dependencies.",
+    ], theme="amber", badge="Auth", title_size=16.0, body_size=13.6)
+
+    c.line(218, 294, 218, 322, stroke="#364C61", stroke_width=2.2, arrow_end=True)
+    c.line(218, 524, 218, 498, stroke="#875D11", stroke_width=2.2, arrow_end=True)
+
+    c.lane(440, 154, 444, 274, "AUTONOMOUS KEEPER (6 WORKERS)", theme="violet")
+    workers = [
+        ("Batch Settler", "Tier-1 & Tier-2"),
+        ("Claim Relayer", "Up to 32 claims/tx"),
+        ("Expiry Recovery", "Expired & escrows"),
+        ("Oracle Publisher", "Mode 2/3 NAV"),
+        ("Fee & Safety Bot", "Fees & CB trips"),
+        ("Epoch Driver", "4-stage lifecycle"),
+    ]
+    for idx, (wname, wdesc) in enumerate(workers):
+        col = idx % 2
+        row = idx // 2
+        wx = 462 + col * 206
+        wy = 190 + row * 74
+        c.rect(wx, wy, 194, 62, fill="#FAF8FE", stroke="#937BBE", stroke_width=1.2, r=8)
+        c.text(wx + 12, wy + 26, wname, font="sans-bold", size=14.0, color="#54358A")
+        c.text(wx + 12, wy + 47, wdesc, font="sans", size=12.8, color=MUTED)
+
+    c.lane(440, 458, 444, 200, "WALLET / THIRD-PARTY dAPP", theme="teal")
+    c.card(464, 492, 396, 142, "Client SDK & Tx Builders", [
+        "Cross-checks every API quote with local",
+        "128-bit math and assembles unsigned",
+        "transactions, passing raw CBOR bytes",
+        "straight to the pre-signing verifier.",
+    ], theme="teal", badge="Browser / Edge", title_size=16.0, body_size=13.8)
+
+    c.lane(932, 154, 468, 504, "MANDATORY PRE-SIGNING SECURITY SHIELD", theme="rose", dashed=True)
+    c.card(958, 192, 416, 232, "13-Check Conway CBOR Verifier", [
+        "Decodes ONLY raw transaction bytes (never",
+        "trusts builder summaries). Automatically blocks:",
+        "· Hidden governance votes or donations",
+        "· Stake hijacks or unsafe collateral drains",
+        "· Unexpected mints, signers, or ref scripts",
+        "· Misaligned batch, managed, oracle, or",
+        "  epoch redeemers",
+    ], theme="rose", badge="Zero-Trust", title_size=16.5, body_size=13.8)
+
+    c.card(958, 452, 416, 100, "Wallet / Keeper Signer", [
+        "Signs only after all 13 checks pass; verifies",
+        "post-signing witness binding to the tx hash.",
+    ], theme="navy", badge="Ed25519", title_size=16.0, body_size=13.8)
+
+    c.pill(1010, 582, 312, 52, "Submit to Cardano Network", theme="teal", size=15.0)
+
+    c.line(370, 376, 440, 292, stroke="#164878", stroke_width=2.2, arrow_end=True)
+    c.line(370, 434, 440, 548, stroke="#146654", stroke_width=2.2, arrow_end=True)
+    c.polyline([(440, 394), (414, 394), (414, 578), (370, 578)], stroke="#875D11", stroke_width=1.8, dash=[5, 4], arrow_end=True)
+    c.edge_label(414, 488, "NAV", theme="amber", size=10.8)
+
+    c.line(884, 290, 958, 290, stroke="#8D2B38", stroke_width=2.4, arrow_end=True)
+    c.line(884, 560, 958, 360, stroke="#8D2B38", stroke_width=2.4, arrow_end=True)
+    c.edge_label(912, 445, "raw tx", theme="rose", size=11.0)
+
+    c.line(1166, 424, 1166, 452, stroke="#164878", stroke_width=2.4, arrow_end=True)
+    c.line(1166, 552, 1166, 582, stroke="#146654", stroke_width=2.4, arrow_end=True)
+
+    return c
+
+
+def main():
+    png_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    builders = [
+        build_fig01, build_fig02, build_fig03, build_fig04,
+        build_fig05, build_fig06, build_fig07, build_fig08,
+    ]
+    for fn in builders:
+        fn().emit(png_dir=png_dir)
+    print(f"Done: {len(builders)} vector SVG + PDF figures emitted.")
+
+
+if __name__ == "__main__":
+    main()
