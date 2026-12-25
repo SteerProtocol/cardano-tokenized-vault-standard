@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/SteerProtocol/cardano-tokenized-vault-standard/main/specs/vectors/schema.json",
-  "title": "Cardano Vault Standard — Canonical Wire Format (CVS-WIRE-3, v3.4)",
-  "description": "Canonical JSON Schema Draft 2020-12 mirror of wire.cddl (CVS-WIRE-3, spec v3.4) for Plutus V3 Data (CIP-57 / Canonical Conway CBOR Constructor Encoding). Every Plutus Data constructor carries x-plutus-constr (constructor tag integer), x-cbor-tag (121..127 for Constr 0..6, 1280..1400 for Constr 7..127), and x-plutus-fields (exact positional field order).",
+  "title": "Cardano Vault Standard — Canonical Wire Format (CVS-WIRE-3)",
+  "description": "Canonical JSON Schema Draft 2020-12 mirror of wire.cddl (CVS-WIRE-3) for Plutus V3 Data (CIP-57 / Canonical Conway CBOR Constructor Encoding). Every Plutus Data constructor carries x-plutus-constr (constructor tag integer), x-cbor-tag (121..127 for Constr 0..6, 1280..1400 for Constr 7..127), and x-plutus-fields (exact positional field order).",
   "x-wire-standard": "CVS-WIRE-3",
-  "x-spec-version": "3.4",
+  "x-spec-version": "cvs-3.0",
   "x-constants": {
     "MAGIC": "43545653",
     "WIRE_VERSION": 3,
