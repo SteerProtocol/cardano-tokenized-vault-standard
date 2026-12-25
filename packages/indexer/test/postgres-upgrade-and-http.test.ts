@@ -181,8 +181,8 @@ describe("PostgreSQL Legacy Upgrade & HTTP Middleware Hardening", () => {
         assert.equal(existingSnapshot.rows[0]?.vault_id, "v1");
         assert.equal(existingSnapshot.rows[0]?.invalidated_slot, null);
 
-        // Verify O2 tables and indexes exist
-        const o2Tables = await pg.query<{ table_name: string }>(
+        // Verify reconciled tables, columns, and indexes exist
+        const reconciledTables = await pg.query<{ table_name: string }>(
           `SELECT table_name
            FROM information_schema.tables
            WHERE table_schema = current_schema()
@@ -190,27 +190,67 @@ describe("PostgreSQL Legacy Upgrade & HTTP Middleware Hardening", () => {
            ORDER BY table_name`,
         );
         assert.deepEqual(
-          o2Tables.rows.map((r) => r.table_name),
+          reconciledTables.rows.map((r) => r.table_name),
           ["nav_snapshot_deps", "spent_nav_dep_utxos"],
         );
 
-        const o2Indexes = await pg.query<{ indexname: string }>(
+        const reconciledColumns = await pg.query<{ table_name: string; column_name: string }>(
+          `SELECT table_name, column_name
+           FROM information_schema.columns
+           WHERE table_schema = current_schema()
+             AND (
+               (table_name = 'claims' AND column_name IN ('utxo_value_json', 'raw_datum_cbor'))
+               OR (table_name = 'vault_states' AND column_name IN ('state_address_hex', 'state_assets_json'))
+               OR (table_name = 'metadata_cip68' AND column_name = 'metadata_address_hex')
+               OR (table_name = 'vault_configs' AND column_name = 'config_address_hex')
+             )
+           ORDER BY table_name, column_name`,
+        );
+        assert.deepEqual(
+          reconciledColumns.rows.map((r) => `${r.table_name}.${r.column_name}`),
+          [
+            "claims.raw_datum_cbor",
+            "claims.utxo_value_json",
+            "metadata_cip68.metadata_address_hex",
+            "vault_configs.config_address_hex",
+            "vault_states.state_address_hex",
+            "vault_states.state_assets_json",
+          ],
+        );
+
+        const reconciledIndexes = await pg.query<{ indexname: string }>(
           `SELECT indexname
            FROM pg_indexes
            WHERE schemaname = current_schema()
-             AND indexname IN ('idx_nav_snapshot_deps_utxo', 'idx_spent_nav_dep_utxos_slot')
+             AND indexname IN (
+               'idx_nav_snapshot_deps_utxo',
+               'idx_spent_nav_dep_utxos_slot',
+               'idx_nav_snapshots_vault_slot',
+               'idx_nav_snapshots_vault_inv_slot',
+               'idx_nav_snapshots_vault_basis',
+               'idx_vault_configs_utxo',
+               'idx_vault_states_utxo'
+             )
            ORDER BY indexname`,
         );
         assert.deepEqual(
-          o2Indexes.rows.map((r) => r.indexname),
-          ["idx_nav_snapshot_deps_utxo", "idx_spent_nav_dep_utxos_slot"],
+          reconciledIndexes.rows.map((r) => r.indexname),
+          [
+            "idx_nav_snapshot_deps_utxo",
+            "idx_nav_snapshots_vault_basis",
+            "idx_nav_snapshots_vault_inv_slot",
+            "idx_nav_snapshots_vault_slot",
+            "idx_spent_nav_dep_utxos_slot",
+            "idx_vault_configs_utxo",
+            "idx_vault_states_utxo",
+          ],
         );
 
-        // Verify baseline (0000) was seeded and additive migrations (0001+) applied in "drizzle"."__drizzle_migrations"
+        // Verify baseline (0000_initial_schema) was seeded in "drizzle"."__drizzle_migrations"
         const migrations = await pg.query<{ id: number; hash: string; created_at: string }>(
           `SELECT id, hash, created_at FROM "drizzle"."__drizzle_migrations"`,
         );
-        assert.equal(migrations.rows.length, 3);
+        assert.equal(migrations.rows.length, 1);
         assert.ok(migrations.rows[0]?.hash && migrations.rows[0].hash.length > 0);
         assert.ok(Number(migrations.rows[0]?.created_at) > 0);
 
@@ -219,7 +259,7 @@ describe("PostgreSQL Legacy Upgrade & HTTP Middleware Hardening", () => {
         const migrationsAfterRepeat = await pg.query<{ id: number }>(
           `SELECT id FROM "drizzle"."__drizzle_migrations"`,
         );
-        assert.equal(migrationsAfterRepeat.rows.length, 3);
+        assert.equal(migrationsAfterRepeat.rows.length, 1);
       } finally {
         await driver.close();
       }

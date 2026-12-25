@@ -38,6 +38,8 @@ CREATE TABLE "claims" (
 	"created_slot" bigint NOT NULL,
 	"delivered_slot" bigint,
 	"delivered_tx_id" text,
+	"utxo_value_json" text,
+	"raw_datum_cbor" text,
 	CONSTRAINT "claims_status_check" CHECK ("claims"."status" IN ('unclaimed', 'delivered'))
 );
 --> statement-breakpoint
@@ -68,6 +70,7 @@ CREATE TABLE "metadata_cip68" (
 	"url" text,
 	"raw_metadata_json" text,
 	"cip25_fallback_json" text,
+	"metadata_address_hex" text,
 	"updated_slot" bigint NOT NULL,
 	CONSTRAINT "metadata_cip68_status_check" CHECK ("metadata_cip68"."status" IN ('active', 'burned'))
 );
@@ -192,6 +195,7 @@ CREATE TABLE "vault_configs" (
 	"pending_update_json" text,
 	"storage_lovelace" numeric(39, 0) NOT NULL,
 	"config_cbor" text NOT NULL,
+	"config_address_hex" text,
 	"is_current" integer DEFAULT 1 NOT NULL,
 	"slot" bigint NOT NULL,
 	CONSTRAINT "vault_configs_vault_id_config_version_pk" PRIMARY KEY("vault_id","config_version")
@@ -215,6 +219,8 @@ CREATE TABLE "vault_states" (
 	"managed_json" text,
 	"epoch_json" text,
 	"state_cbor" text NOT NULL,
+	"state_address_hex" text,
+	"state_assets_json" text,
 	"is_current" integer DEFAULT 1 NOT NULL,
 	"slot" bigint NOT NULL,
 	CONSTRAINT "vault_states_vault_id_sequence_pk" PRIMARY KEY("vault_id","sequence")
@@ -249,6 +255,9 @@ CREATE INDEX "idx_claims_vault_receiver" ON "claims" USING btree ("vault_id","re
 CREATE INDEX "idx_nav_snapshot_deps_utxo" ON "nav_snapshot_deps" USING btree ("utxo_ref");--> statement-breakpoint
 CREATE INDEX "idx_nav_snapshots_vault_nonce" ON "nav_snapshots" USING btree ("vault_id","strategy_nonce","id");--> statement-breakpoint
 CREATE INDEX "idx_nav_snapshots_slot" ON "nav_snapshots" USING btree ("as_of_slot");--> statement-breakpoint
+CREATE INDEX "idx_nav_snapshots_vault_slot" ON "nav_snapshots" USING btree ("vault_id","as_of_slot","id");--> statement-breakpoint
+CREATE INDEX "idx_nav_snapshots_vault_inv_slot" ON "nav_snapshots" USING btree ("vault_id","invalidated_slot","as_of_slot");--> statement-breakpoint
+CREATE INDEX "idx_nav_snapshots_vault_basis" ON "nav_snapshots" USING btree ("vault_id","basis_kind","basis_key");--> statement-breakpoint
 CREATE INDEX "idx_position_slots_utxo" ON "position_slots" USING btree ("slot_utxo_ref");--> statement-breakpoint
 CREATE INDEX "idx_requests_vault_status" ON "requests" USING btree ("vault_id","status");--> statement-breakpoint
 CREATE INDEX "idx_requests_vault_controller" ON "requests" USING btree ("vault_id","controller_json");--> statement-breakpoint
@@ -260,7 +269,9 @@ CREATE INDEX "idx_share_utxos_vault_holder" ON "share_utxos" USING btree ("vault
 CREATE INDEX "idx_share_utxos_spent" ON "share_utxos" USING btree ("spent_slot");--> statement-breakpoint
 CREATE INDEX "idx_spent_nav_dep_utxos_slot" ON "spent_nav_dep_utxos" USING btree ("spent_slot");--> statement-breakpoint
 CREATE INDEX "idx_vault_configs_current" ON "vault_configs" USING btree ("vault_id","is_current");--> statement-breakpoint
+CREATE INDEX "idx_vault_configs_utxo" ON "vault_configs" USING btree ("utxo_tx_id","utxo_index");--> statement-breakpoint
 CREATE INDEX "idx_vault_states_current" ON "vault_states" USING btree ("vault_id","is_current");--> statement-breakpoint
+CREATE INDEX "idx_vault_states_utxo" ON "vault_states" USING btree ("utxo_tx_id","utxo_index");--> statement-breakpoint
 CREATE INDEX "idx_vaults_factory_policy" ON "vaults" USING btree ("factory_policy");--> statement-breakpoint
 CREATE INDEX "idx_vaults_underlying" ON "vaults" USING btree ("underlying_policy","underlying_name");--> statement-breakpoint
 CREATE INDEX "idx_vaults_share_asset" ON "vaults" USING btree ("share_asset_policy","share_asset_name");

@@ -1,5 +1,5 @@
 // Normative 16-table PostgreSQL Schema via Drizzle ORM (`drizzle-orm/pg-core`)
-// Matches CVS-ECOSYSTEM §6.2 + O2 (`nav_snapshot_deps`, `spent_nav_dep_utxos`) 1-to-1.
+// Matches CVS-ECOSYSTEM §6.2 (including `nav_snapshot_deps`, `spent_nav_dep_utxos`) 1-to-1.
 // - All slots, POSIX ms timestamps, and surrogate IDs use `BIGINT` (`int8`, mode: "number").
 // - All 128-bit economic quantities (`uqty`, `sqty`) use `NUMERIC(39, 0)` (lossless base-10 strings).
 // - DDL is generated into `../../drizzle` via `drizzle-kit generate` and executed via Drizzle
@@ -409,11 +409,11 @@ const DRIZZLE_MIGRATIONS_SCHEMA = "drizzle";
 const DRIZZLE_MIGRATIONS_TABLE = "__drizzle_migrations";
 
 /**
- * Idempotent O2 additive reconciliation DDL executed when upgrading a legacy pre-Drizzle
+ * Idempotent additive schema reconciliation DDL executed when upgrading a legacy pre-Drizzle
  * PostgreSQL database (where `block_cursors` already exists in `current_schema()` but
  * `"drizzle"."__drizzle_migrations"` has no recorded baseline yet).
  */
-const LEGACY_O2_RECONCILIATION_STATEMENTS: readonly string[] = [
+const LEGACY_SCHEMA_RECONCILIATION_STATEMENTS: readonly string[] = [
   `ALTER TABLE "nav_snapshots" ADD COLUMN IF NOT EXISTS "invalidated_slot" bigint`,
   `CREATE TABLE IF NOT EXISTS "nav_snapshot_deps" (
     "snapshot_id" bigint NOT NULL,
@@ -426,6 +426,17 @@ const LEGACY_O2_RECONCILIATION_STATEMENTS: readonly string[] = [
     "spent_slot" bigint NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS "idx_spent_nav_dep_utxos_slot" ON "spent_nav_dep_utxos" USING btree ("spent_slot")`,
+  `ALTER TABLE "claims" ADD COLUMN IF NOT EXISTS "utxo_value_json" text`,
+  `ALTER TABLE "claims" ADD COLUMN IF NOT EXISTS "raw_datum_cbor" text`,
+  `ALTER TABLE "vault_states" ADD COLUMN IF NOT EXISTS "state_address_hex" text`,
+  `ALTER TABLE "vault_states" ADD COLUMN IF NOT EXISTS "state_assets_json" text`,
+  `CREATE INDEX IF NOT EXISTS "idx_nav_snapshots_vault_slot" ON "nav_snapshots" USING btree ("vault_id","as_of_slot","id")`,
+  `CREATE INDEX IF NOT EXISTS "idx_nav_snapshots_vault_inv_slot" ON "nav_snapshots" USING btree ("vault_id","invalidated_slot","as_of_slot")`,
+  `CREATE INDEX IF NOT EXISTS "idx_nav_snapshots_vault_basis" ON "nav_snapshots" USING btree ("vault_id","basis_kind","basis_key")`,
+  `CREATE INDEX IF NOT EXISTS "idx_vault_configs_utxo" ON "vault_configs" USING btree ("utxo_tx_id","utxo_index")`,
+  `CREATE INDEX IF NOT EXISTS "idx_vault_states_utxo" ON "vault_states" USING btree ("utxo_tx_id","utxo_index")`,
+  `ALTER TABLE "metadata_cip68" ADD COLUMN IF NOT EXISTS "metadata_address_hex" text`,
+  `ALTER TABLE "vault_configs" ADD COLUMN IF NOT EXISTS "config_address_hex" text`,
 ];
 
 let cachedMigrations: readonly MigrationMeta[] | null = null;
@@ -492,9 +503,9 @@ export async function ensurePostgresSchema(runner: TransactionalSqlRunner): Prom
          LIMIT 1`,
       );
       if (legacyTable !== undefined) {
-        // Legacy pre-Drizzle database detected: reconcile O2 additive objects idempotently
+        // Legacy pre-Drizzle database detected: reconcile additive schema objects idempotently
         // and seed the 0000 baseline migration record so any future migrations (0001+) run cleanly.
-        for (const stmt of LEGACY_O2_RECONCILIATION_STATEMENTS) {
+        for (const stmt of LEGACY_SCHEMA_RECONCILIATION_STATEMENTS) {
           await runner.execute(stmt);
         }
         const baseline = migrations[0];

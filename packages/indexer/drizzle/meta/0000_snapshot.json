@@ -1,5 +1,5 @@
 {
-  "id": "a04498ab-a231-4e40-a68b-69f6de3a59fd",
+  "id": "bc923e13-8977-4167-8ddf-e5c1cc322997",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -272,6 +272,18 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "utxo_value_json": {
+          "name": "utxo_value_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raw_datum_cbor": {
+          "name": "raw_datum_cbor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -481,6 +493,12 @@
         },
         "cip25_fallback_json": {
           "name": "cip25_fallback_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "metadata_address_hex": {
+          "name": "metadata_address_hex",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -711,6 +729,87 @@
           "columns": [
             {
               "expression": "as_of_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_nav_snapshots_vault_slot": {
+          "name": "idx_nav_snapshots_vault_slot",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "as_of_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_nav_snapshots_vault_inv_slot": {
+          "name": "idx_nav_snapshots_vault_inv_slot",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "invalidated_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "as_of_slot",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_nav_snapshots_vault_basis": {
+          "name": "idx_nav_snapshots_vault_basis",
+          "columns": [
+            {
+              "expression": "vault_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "basis_kind",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "basis_key",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -1451,6 +1550,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "config_address_hex": {
+          "name": "config_address_hex",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "is_current": {
           "name": "is_current",
           "type": "integer",
@@ -1477,6 +1582,27 @@
             },
             {
               "expression": "is_current",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_vault_configs_utxo": {
+          "name": "idx_vault_configs_utxo",
+          "columns": [
+            {
+              "expression": "utxo_tx_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "utxo_index",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -1609,6 +1735,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "state_address_hex": {
+          "name": "state_address_hex",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state_assets_json": {
+          "name": "state_assets_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "is_current": {
           "name": "is_current",
           "type": "integer",
@@ -1635,6 +1773,27 @@
             },
             {
               "expression": "is_current",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_vault_states_utxo": {
+          "name": "idx_vault_states_utxo",
+          "columns": [
+            {
+              "expression": "utxo_tx_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "utxo_index",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
