@@ -1,4 +1,4 @@
-/// Mandatory global unparameterized Runtime Admin & Emergency Logic Module (`CVS-CORE §5–§7`, v3.4).
+/// Mandatory global unparameterized Runtime Admin & Emergency Logic Module (`CVS-CORE §5–§7`).
 /// Reads `ConfigDatum` STRICTLY from `tx.reference_inputs` (never spends/mutates `ConfigDatum`!).
 /// Implements all 6 runtime `AdminAction` tags (`0..5`):
 ///   0: CollectFees (ClaimUnderlying zero-oracle cash sweep OR DirectCustody ClaimFeeShares)

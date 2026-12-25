@@ -1,4 +1,4 @@
-/// Comprehensive positive & negative tests for `epoch_batch_logic` (`CVS-ASYNC §7.3–§7.4, §8`, v3.4):
+/// Comprehensive positive & negative tests for `epoch_batch_logic` (`CVS-ASYNC §7.3–§7.4, §8`):
 /// - ManagedVault Ready-phase mixed deposit + full redemption (zero Valuation v1, zero mgmt/perf accrual,
 ///   locked (X_lock, Y_lock) pricing, F_in + F_out into owed_fees, ManagedState preserved verbatim)
 /// - Pro-rata partial fill split (complementary slippage ceil/max(1,floor), settler fee split,

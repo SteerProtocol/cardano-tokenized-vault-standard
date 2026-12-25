@@ -1,4 +1,4 @@
-/// Exact parity tests reproducing EVERY vector in `specs/vectors/math-vectors.json` (v3.4)
+/// Exact parity tests reproducing EVERY vector in `specs/vectors/math-vectors.json`
 /// plus `aiken/fuzz` property-based tests for rounding safety, `ceil`-settled anti-loop, and anti-brick survival.
 
 use aiken/fuzz

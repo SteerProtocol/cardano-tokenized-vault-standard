@@ -83,7 +83,7 @@ pub fn without_underlying_and_ada(val: Value, underlying: Asset) -> Value {
   }
 }
 
-/// Verify physical custody on continuing `StateDatum` UTxO (`CVS-CORE §4.2` v3.4: unified `idle_assets`).
+/// Verify physical custody on continuing `StateDatum` UTxO (`CVS-CORE §4.2`: unified `idle_assets`).
 pub fn verify_state_physical_custody(
   state_out: Output,
   vault_id: PolicyId,

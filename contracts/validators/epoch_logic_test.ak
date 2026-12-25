@@ -1,4 +1,4 @@
-/// Comprehensive positive & negative tests for `epoch_logic` (`CVS-ASYNC §7.2, §8`, v3.4):
+/// Comprehensive positive & negative tests for `epoch_logic` (`CVS-ASYNC §7.2, §8`):
 /// SealEpoch, BeginRealizing, LockEpochReady (Mode 1 w/ non-empty slots, Mode 3 EpochAttested,
 /// Mode 2 rejection, CB check, single-shot fee accrual, 4-condition full-drain, deposit-only,
 /// Impaired deposit block, X_lock overflow, zero-mint on CIP-68 & CIP-113),

@@ -1,4 +1,4 @@
-/// Global unparameterized ERC-4626 Synchronous Vault Logic Module (`CVS-SYNC`, v3.4).
+/// Global unparameterized ERC-4626 Synchronous Vault Logic Module (`CVS-SYNC`).
 /// Implements `Deposit (0)`, `Mint (1)`, `Withdraw (2)`, `Redeem (3)` with:
 /// - Unified `owed_fees` (ZERO `fee_output` on user txs, pure share mint/burn!)
 /// - Full CIP-68 & CIP-113 programmable token support (underlying AND shares)

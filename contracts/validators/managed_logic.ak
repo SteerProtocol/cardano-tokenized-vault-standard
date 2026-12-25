@@ -1,4 +1,4 @@
-/// Global unparameterized Managed Vault Strategy & NAV Checkpoint Logic Module (`CVS-MANAGED §3`, v3.4).
+/// Global unparameterized Managed Vault Strategy & NAV Checkpoint Logic Module (`CVS-MANAGED §3`).
 /// Reads `ConfigDatum` strictly from `tx.reference_inputs` via compact `unConstrData` projection
 /// and dispatches all 5 `ManagedAction` tags directly from raw redeemer `Data`:
 ///   0: Allocate      (Healthy, manager + !StrategyPaused, +1 strategy_nonce, additive storage_lovelace)

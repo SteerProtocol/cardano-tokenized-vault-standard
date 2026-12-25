@@ -1,5 +1,8 @@
-/// Canonical CVS-WIRE-3 v3.4 Plutus V3 data types.
+/// Canonical CVS-WIRE-3 Plutus V3 data types.
 /// Every constructor tag and field order matches `specs/vectors/wire.cddl` 100% verbatim.
+/// Note: `managed_logic`, `epoch_logic`, and `epoch_batch_logic` accept opaque `Data` redeemers
+/// in their validator signatures to stay below the 15.5 KB script-size ceiling; CIP-57 blueprint
+/// codegen consumers should consult `specs/vectors/wire.cddl` for their full typed schemas.
 
 use aiken/builtin
 use cardano/address.{Address, StakeCredential}
@@ -677,7 +680,8 @@ pub type ClaimLogicRedeemer {
 }
 
 /// Standalone withdraw-zero redeemer for `config_guard.withdraw` (`InitializeVault` genesis validation).
-/// Shares `config.valid_config_bundle` with `config_guard.spend` (`ProposeUpdate`), keeping EVERY script < 15.2 KB!
+/// Shares `config.valid_config_bundle` with `config_guard.spend` (`ProposeUpdate`), keeping EVERY script < 15.5 KB (below the 16,384-byte Conway transaction size limit).
+/// Note: `managed_logic`, `epoch_logic`, and `epoch_batch_logic` expose opaque `Data` redeemers in the CIP-57 blueprint for compactness; consult `specs/vectors/wire.cddl` for full typed schemas.
 pub type InitVaultRedeemer {
   InitVaultRedeemer {
     magic: ByteArray,

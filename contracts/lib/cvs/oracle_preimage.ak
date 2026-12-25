@@ -1,4 +1,4 @@
-/// Canonical CVS-WIRE-3 v3.4 fixed-width big-endian binary preimage encoders
+/// Canonical CVS-WIRE-3 fixed-width big-endian binary preimage encoders
 /// for Mode 2 (`StrategyNonceExternal`) and Mode 3 (`EpochAttested`) off-chain
 /// Ed25519 NAV attestations (`CVS-MANAGED.md §4.6 & §4.7`).
 ///
@@ -80,7 +80,7 @@ pub fn encode_s128be(n: Int) -> ByteArray {
   }
 }
 
-/// Shared tail shared by Mode 2 and Mode 3 preimages:
+/// Canonical tail shared by Mode 2 and Mode 3 preimages:
 /// `u128be(strategy_nonce) || u64be(valid_from) || u64be(valid_to) || u128be(gross_assets) || u128be(total_liabilities) || s128be(net_equity)`.
 fn encode_nav_tail(
   strategy_nonce: Int,

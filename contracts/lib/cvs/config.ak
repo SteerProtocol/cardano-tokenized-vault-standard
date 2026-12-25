@@ -1,5 +1,6 @@
 /// Canonical `VaultTerms`, `ModuleSet`, `GovernanceConfig`, immutable-field,
-/// and factory-template validation shared by `admin_logic` and `config_guard` (`CVS-CORE §2.4, §7.2, §8`).
+/// and factory-template validation shared by `config_guard`, `lifecycle_logic`,
+/// `admin_logic`, `sync_logic`, `batch_logic`, and `factory` (`CVS-CORE §2.4, §7.2, §8`).
 
 use aiken/builtin
 use aiken/collection/list

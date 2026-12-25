@@ -81,7 +81,7 @@ pub fn resolve_portfolio_nav(
         idle_assets + net_equity
       }
       EpochAttested { .. } ->
-        fail @"Mode 3 EpochAttested NAV is reserved for LockEpochReady"
+        fail @"Mode 3 EpochAttested NAV is reserved for LockEpochReady and CheckpointNAV"
     }
   PortfolioNavResult { e_total, gross_assets, total_liabilities, net_equity }
 }

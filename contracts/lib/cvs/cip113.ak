@@ -5,13 +5,12 @@
 
 use aiken/collection/list
 use cardano/address.{Address, Inline, Script}
-use cardano/assets.{AssetName, PolicyId}
+use cardano/assets.{PolicyId}
 use cardano/transaction.{InlineDatum, Input, Output, OutputReference, Transaction}
-use cvs/auth
 use cvs/constants
 use cvs/types.{
-  Asset, Cip113Programmable, Cip113ProtocolRef, ClaimEscrowDatum, NativeAsset,
-  RecoveryHeader, RequestEscrowDatum, ShareTokenProfile, tag_claim_escrow_datum,
+  Cip113Programmable, Cip113ProtocolRef, ClaimEscrowDatum, RecoveryHeader,
+  RequestEscrowDatum, ShareTokenProfile, tag_claim_escrow_datum,
   tag_request_escrow_datum, unwrap_tagged,
 }
 
@@ -129,37 +128,6 @@ pub fn decode_claim_escrow(out: Output) -> (Int, OutputReference) {
   (claim_output_index, request_ref)
 }
 
-/// Find the unique companion `RequestEscrowDatum` UTxO paired with `req_ref` (same creation `tx_id` & `pair_output_index`).
-pub fn find_paired_request_escrow(
-  tx: Transaction,
-  req_ref: OutputReference,
-  request_guard_hash: ByteArray,
-  pl_base: ByteArray,
-) -> Option<Input> {
-  let escrow_addr =
-    Address {
-      payment_credential: Script(pl_base),
-      stake_credential: Some(Inline(Script(request_guard_hash))),
-    }
-  let matches =
-    list.filter(
-      tx.inputs,
-      fn(i) {
-        if i.output.address == escrow_addr && i.output_reference.transaction_id == req_ref.transaction_id {
-          let (pair_idx, _) = decode_request_escrow(i.output)
-          pair_idx == req_ref.output_index
-        } else {
-          False
-        }
-      },
-    )
-  when matches is {
-    [] -> None
-    [single] -> Some(single)
-    _ -> fail @"duplicate paired RequestEscrowDatum input"
-  }
-}
-
 /// Find the unique companion `ClaimEscrowDatum` UTxO paired with `(claim_ref, request_ref)`.
 pub fn find_paired_claim_escrow(
   tx: Transaction,
@@ -184,67 +152,4 @@ pub fn find_paired_claim_escrow(
     [single] -> Some(single)
     _ -> fail @"duplicate paired ClaimEscrowDatum input"
   }
-}
-
-/// Check if an asset is CIP-113 (either `underlying` when `underlying_cip113 == Some` or shares when `Cip113Programmable`).
-pub fn asset_cip113_base(
-  asset: Asset,
-  underlying: Asset,
-  underlying_cip113: Option<Cip113ProtocolRef>,
-  share_profile: ShareTokenProfile,
-) -> Option<ByteArray> {
-  if asset == underlying {
-    when underlying_cip113 is {
-      Some(p) -> Some(p.programmable_logic_base)
-      None -> None
-    }
-  } else {
-    when share_profile is {
-      Cip113Programmable { share_policy, protocol, .. } ->
-        when asset is {
-          NativeAsset { policy, .. } ->
-            if policy == share_policy {
-              Some(protocol.programmable_logic_base)
-            } else {
-              None
-            }
-          _ -> None
-        }
-      _ -> None
-    }
-  }
-}
-
-/// Assert `out` pays `min_qty` of a CIP-113 asset to a valid non-aliasing PLB address.
-pub fn verify_plb_output_asset(
-  out: Output,
-  pl_base: ByteArray,
-  stake_owner: Address,
-  forbidden_vault_id: PolicyId,
-  asset: Asset,
-  min_qty: Int,
-) -> Bool {
-  let expected_addr =
-    cip113_recipient_address(stake_owner, pl_base, forbidden_vault_id)
-  out.address == expected_addr && auth.asset_quantity(out.value, asset) >= min_qty
-}
-
-/// Helper to sum quantity of a specific asset across all inputs staked to `Script(guard_hash)`.
-pub fn sum_guard_staked_asset(
-  inputs: List<Input>,
-  guard_hash: ByteArray,
-  policy: PolicyId,
-  name: AssetName,
-) -> Int {
-  list.foldl(
-    inputs,
-    0,
-    fn(i, acc) {
-      if is_guard_staked_input(i, guard_hash) {
-        acc + assets.quantity_of(i.output.value, policy, name)
-      } else {
-        acc
-      }
-    },
-  )
 }

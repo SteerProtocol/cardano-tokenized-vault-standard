@@ -1,4 +1,4 @@
-/// Cross-Compiler Aiken-vs-TypeScript CBOR Golden Parity Tests (CVS-WIRE-3 v3.4).
+/// Cross-Compiler Aiken-vs-TypeScript CBOR Golden Parity Tests (CVS-WIRE-3).
 /// Every hex constant below is emitted verbatim by TypeScript `@cvs/schemas` (`encodePlutusDataHex`).
 /// Passing `aiken check` proves 100% bidirectional byte-for-byte CBOR equivalence between Aiken's
 /// Plutus V3 `aiken/cbor.{serialise, deserialise}` and the zero-dependency TypeScript SDK across

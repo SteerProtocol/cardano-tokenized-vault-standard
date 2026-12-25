@@ -1,6 +1,6 @@
 /// Compact `unConstrData` projections, role/settler auth, `EpochState` codecs,
 /// Valuation v1 (Mode 1 & Mode 3 ONLY), and hardened 4-condition full-drain validation
-/// shared by `epoch_logic` and `epoch_batch_logic` (`CVS-ASYNC §7`, v3.4).
+/// shared by `epoch_logic` and `epoch_batch_logic` (`CVS-ASYNC §7`).
 
 use aiken/builtin
 use aiken/collection/list

@@ -12,7 +12,7 @@ use cardano/assets.{AssetName, PolicyId, Value}
 use cardano/transaction.{InlineDatum, Input, Output, OutputReference, Transaction}
 use sundaeswap_v4/types.{
   Ada, Asset, DecodedBasicOrder, NativeAsset, ProjectedVaultConfig, ScriptHash,
-  SundaeV4Config, SundaeV4PoolConfig, SundaeV4SlotState, cip68_ref_prefix,
+  SundaeV4Config, SundaeV4PoolConfig, SundaeV4SlotState, cip68_user_nft_prefix,
   cvs_magic, cvs_wire_version, dir_buy, dir_sell, posix_ms_max, token_config,
   uqty_max,
 }
@@ -409,7 +409,7 @@ pub fn expected_order_value(
 }
 
 /// Single-band SundaeSwap V4 concentrated-liquidity invariant in canonical pool order `(a = res0, b = res1)`.
-/// Matches `v4_usdr_price.ak`: `(a * hi + k * scale) * (b * scale + k * lo) - k^2 * hi * scale`.
+/// Evaluates the SundaeSwap V4 concentrated-liquidity curve: `(a * hi + k * scale) * (b * scale + k * lo) - k^2 * hi * scale`.
 pub fn clmm_invariant(
   a: Int,
   b: Int,
@@ -566,7 +566,7 @@ pub fn load_pool_reserves(
   config: SundaeV4PoolConfig,
   pool_ref: OutputReference,
 ) -> (Int, Int, Bool) {
-  let pool_nft_name = bytearray.concat(cip68_ref_prefix, config.pool_id)
+  let pool_nft_name = bytearray.concat(cip68_user_nft_prefix, config.pool_id)
   expect [pool_in] =
     list.filter(
       tx.reference_inputs,

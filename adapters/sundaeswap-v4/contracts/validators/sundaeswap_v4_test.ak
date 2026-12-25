@@ -16,7 +16,7 @@ use sundaeswap_v4/protocol
 use sundaeswap_v4/types.{
   Ada, Asset, NativeAsset, ScriptHash, SundaeV4AdapterRedeemer, SundaeV4Config,
   SundaeV4PoolConfig, SundaeV4SlotState, SundaeV4ValuationEvidence,
-  cip68_ref_prefix, cvs_magic, cvs_wire_version, dir_buy, dir_sell,
+  cip68_user_nft_prefix, cvs_magic, cvs_wire_version, dir_buy, dir_sell,
   token_config, token_state, uqty_max,
 }
 use sundaeswap_v4_adapter
@@ -388,7 +388,7 @@ fn mk_pool_ref_input_generic(
         builtin.constr_data(0, []),
       ],
     )
-  let pool_nft = bytearray.concat(cip68_ref_prefix, preview_pool_id)
+  let pool_nft = bytearray.concat(cip68_user_nft_prefix, preview_pool_id)
   let val =
     assets.from_lovelace(5_000_000)
       |> protocol.add_asset(tok0, qty0)
@@ -1703,7 +1703,7 @@ fn mk_portfolio_claim_d(gross: Int, valid_from: Int, valid_to: Int) -> Data {
 test valuation_asset_price_and_tier1_plus_all_4_slot_states_cumulative_pass() {
   let pcfg = preview_pool_config()
   let acfg = ada_config()
-  let pool_nft = bytearray.concat(cip68_ref_prefix, preview_pool_id)
+  let pool_nft = bytearray.concat(cip68_user_nft_prefix, preview_pool_id)
   let und_d: Data = Ada
   let asset_claim =
     builtin.constr_data(

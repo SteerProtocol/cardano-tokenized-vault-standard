@@ -1,5 +1,5 @@
 /// Compact `unConstrData` ConfigDatum projection, role-auth, CIP-113 address,
-/// and CheckpointNAV fee-claim helpers for `managed_logic` (`CVS-MANAGED §3`, v3.4).
+/// and CheckpointNAV fee-claim helpers for `managed_logic` (`CVS-MANAGED §3`).
 /// Avoids compiling full `ConfigDatum` / `VaultTerms` / `ModuleSet` / `GovernanceConfig`
 /// / `FeeClaimMode` decoders while preserving 100% identical on-chain invariants.
 

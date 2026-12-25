@@ -1,4 +1,4 @@
-/// Normative CVS-WIRE-3 v3.4 domain constants (matches specs/vectors/wire.cddl verbatim).
+/// Normative CVS-WIRE-3 domain constants (matches specs/vectors/wire.cddl verbatim).
 
 pub const magic: ByteArray = #"43545653"
 

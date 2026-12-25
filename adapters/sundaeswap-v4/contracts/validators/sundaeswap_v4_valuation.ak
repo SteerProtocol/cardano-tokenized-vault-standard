@@ -21,7 +21,7 @@ use cardano/transaction.{InlineDatum, Input, Transaction}
 use sundaeswap_v4/protocol
 use sundaeswap_v4/types.{
   Ada, NativeAsset, SundaeV4PoolConfig, SundaeV4ValuationEvidence,
-  cip68_ref_prefix, cvs_magic, cvs_wire_version, dir_buy, dir_sell,
+  cip68_user_nft_prefix, cvs_magic, cvs_wire_version, dir_buy, dir_sell,
   max_position_slots, max_valuation_claims, token_state,
 }
 
@@ -112,7 +112,7 @@ fn verify_asset_price_claim(
   tx_upper: Int,
 ) -> Bool {
   expect [market_d, subject_d, denom_d, val_d, assertions_d] = fields
-  let pool_nft_name = bytearray.concat(cip68_ref_prefix, config.pool_id)
+  let pool_nft_name = bytearray.concat(cip68_user_nft_prefix, config.pool_id)
   let expected_und_d: Data = config.underlying
   expect
     market_d == protocol.native_asset_d(config.pool_policy, pool_nft_name) && subject_d == protocol.native_asset_d(

@@ -1,4 +1,4 @@
-/// Global unparameterized Tier-2 Pro-Rata Epoch Lifecycle Module (`CVS-ASYNC §7.2`, v3.4).
+/// Global unparameterized Tier-2 Pro-Rata Epoch Lifecycle Module (`CVS-ASYNC §7.2`).
 /// Reads `ConfigDatum` strictly from `tx.reference_inputs` via compact `unConstrData` projection
 /// and dispatches all 5 `EpochAction` tags directly from raw redeemer `Data`:
 ///   0: SealEpoch       (Open -> Sealed; manager or admin/settler if manager == None)

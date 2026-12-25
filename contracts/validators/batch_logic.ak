@@ -1,4 +1,4 @@
-/// Global unparameterized ERC-7540 Lean Full-Fill Async Batch Settlement Module (`CVS-ASYNC §4`, v3.4).
+/// Global unparameterized ERC-7540 Lean Full-Fill Async Batch Settlement Module (`CVS-ASYNC §4`).
 /// - Strict canonical `OutRef` ascending ordering & exact 1-to-1 coverage of `request_guard` inputs
 /// - Single-snapshot order-independent pricing against crystallized `(X, Y)`
 /// - Unified `owed_fees` (ZERO `fee_output` on user batches, ZERO fee share minting, zero-net-mint safe!)
@@ -94,7 +94,7 @@ validator batch_logic {
       ..
     } = st_datum
     expect config_version == cfg_ver
-    // Milestone 1 supports Tier 1 Lean Full-Fill (`epoch == None`; Tier 2 Epoch draining ships in Milestone 3)
+    // Tier-1 Lean Full-Fill settlement only (`epoch == None`; Tier-2 pro-rata epoch draining is handled by `epoch_batch_logic`)
     expect epoch == None
     // Collect ALL request_guard inputs (exact 1-to-1 coverage, strict canonical OutRef order,
     // batch bounds, and pairwise disjoint output indices are all verified in a single pass!)

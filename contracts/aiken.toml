@@ -1,9 +1,14 @@
-name = "steer/cardano-vault-standard"
+name = "steer/cardano-tokenized-vault-standard"
 version = "0.1.0"
 compiler = "v1.1.22"
 plutus = "v3"
 license = "Apache-2.0"
-description = "Cardano Vault Standard (CVS-WIRE-3 v3.4) — Modular Plutus V3 Sync/Async/Managed Vaults with CIP-68 and CIP-113"
+description = "Cardano Vault Standard (CVS-3 / CVS-WIRE-3) Plutus V3 reference validators"
+
+[repository]
+user = "SteerProtocol"
+project = "cardano-tokenized-vault-standard"
+platform = "github"
 
 [[dependencies]]
 name = "aiken-lang/stdlib"

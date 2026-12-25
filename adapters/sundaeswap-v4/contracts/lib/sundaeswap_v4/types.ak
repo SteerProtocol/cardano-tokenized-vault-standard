@@ -13,7 +13,9 @@ pub const token_config: ByteArray = #"434f4e464947"
 
 pub const token_state: ByteArray = #"5354415445"
 
-pub const cip68_ref_prefix: ByteArray = #"000de140"
+/// CIP-67/68 `(222)` user NFT asset-name label prefix used by SundaeSwap V4 pool NFTs
+/// (distinct from the CIP-68 `(100)` reference NFT label prefix `000643b0`).
+pub const cip68_user_nft_prefix: ByteArray = #"000de140"
 
 pub const uqty_max: Int = 340_282_366_920_938_463_463_374_607_431_768_211_455
 

@@ -1,4 +1,4 @@
-/// Global unparameterized Tier-2 Pro-Rata Epoch Batch Draining Module (`CVS-ASYNC §7.3–§7.4`, v3.4).
+/// Global unparameterized Tier-2 Pro-Rata Epoch Batch Draining Module (`CVS-ASYNC §7.3–§7.4`).
 /// Paired with `epoch_logic` (`modules.batch_logic == Some(own_hash) && modules.epoch_logic != None`):
 /// - Executes ONLY while `state.epoch == Some(ep)` with `ep.phase == EpochReady (3)`
 /// - Skips Valuation v1, NAV circuit breaker, and management/HWM fee accrual (done once in `LockEpochReady`)

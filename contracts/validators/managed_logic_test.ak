@@ -1,4 +1,4 @@
-/// Comprehensive positive & negative tests for `managed_logic` (`CVS-MANAGED §3`, v3.4):
+/// Comprehensive positive & negative tests for `managed_logic` (`CVS-MANAGED §3`):
 /// Allocate, Unwind (all 4 slot modes + permissionless post-deadline recovery), Harvest,
 /// Rebalance (cross-adapter co-validation), CheckpointNAV (Modes 1/2/3, CB trip & both CB_EXEMPT,
 /// Insolvency + Closing(_, True), ClaimUnderlying, ClaimFeeShares + CIP-113 issuance + HWM ratchet),

@@ -1,7 +1,7 @@
 {
   "preamble": {
-    "title": "steer/cardano-vault-standard",
-    "description": "Cardano Vault Standard (CVS-WIRE-3 v3.4) — Modular Plutus V3 Sync/Async/Managed Vaults with CIP-68 and CIP-113",
+    "title": "steer/cardano-tokenized-vault-standard",
+    "description": "Cardano Vault Standard (CVS-3 / CVS-WIRE-3) Plutus V3 reference validators",
     "version": "0.1.0",
     "plutusVersion": "v3",
     "compiler": {
@@ -1258,7 +1258,7 @@
     },
     "cvs/types/InitVaultRedeemer": {
       "title": "InitVaultRedeemer",
-      "description": "Standalone withdraw-zero redeemer for `config_guard.withdraw` (`InitializeVault` genesis validation).\n Shares `config.valid_config_bundle` with `config_guard.spend` (`ProposeUpdate`), keeping EVERY script < 15.2 KB!",
+      "description": "Standalone withdraw-zero redeemer for `config_guard.withdraw` (`InitializeVault` genesis validation).\n Shares `config.valid_config_bundle` with `config_guard.spend` (`ProposeUpdate`), keeping EVERY script < 15.5 KB (below the 16,384-byte Conway transaction size limit).\n Note: `managed_logic`, `epoch_logic`, and `epoch_batch_logic` expose opaque `Data` redeemers in the CIP-57 blueprint for compactness; consult `specs/vectors/wire.cddl` for full typed schemas.",
       "anyOf": [
         {
           "title": "InitVaultRedeemer",
