@@ -12,9 +12,12 @@ info:
     - **128-bit quantities (`uqty`, `sqty`):** Serialized losslessly as canonical
       base-10 decimal strings (`DecimalString`, `SignedDecimalString`) — never as
       IEEE-754 floats or 53-bit JSON numbers.
-    - **Hashes & asset names:** Lowercase hexadecimal strings (`Hash28` = 56 hex
-      chars, `Hash32` = 64 hex chars, `AssetNameHex` = 0..64 even hex chars).
-    - **Output references (`OutRefString`):** `<64-char lowercase txId>#<outputIndex>`.
+    - **Hashes & asset names:** Responses emit canonical lowercase hexadecimal
+      strings (`Hash28` = 56 hex chars, `Hash32` = 64 hex chars, `AssetNameHex` =
+      0..64 even hex chars); request parameters and inputs accept case-insensitive
+      hex and normalize to lowercase.
+    - **Output references (`OutRefString`):** `<64-char hex txId>#<outputIndex>`
+      (emitted in canonical lowercase hex on responses).
     - **Coherent `basis` cursor:** Every state-bearing response returns an atomic
       `BasisCursor`. For `DirectCustody` vaults, `strategyNonce` is `"0"`. After
       `FinalizeClose` (`status == "closed"`), `stateRef` is `null` while terminal
@@ -24,9 +27,16 @@ info:
     - **Optimistic concurrency:** `POST /v1/vaults/{vaultId}/read` supports
       `expectedBasis` with all 6 fields individually optional and returns
       `409 Conflict` (`BASIS_MISMATCH`) if any supplied field diverges.
+  contact:
+    name: "Steer Protocol — Cardano Vault Standard"
+    url: "https://github.com/SteerProtocol/cardano-tokenized-vault-standard"
   license:
     name: "Apache-2.0"
     identifier: "Apache-2.0"
+
+externalDocs:
+  description: "Cardano Tokenized Vault Standard (CVS-3) specification and ecosystem documentation"
+  url: "https://github.com/SteerProtocol/cardano-tokenized-vault-standard"
 
 servers:
   - url: "http://localhost:8080"
@@ -35,8 +45,8 @@ servers:
     description: "Deployed @cvs/indexer instance"
     variables:
       host:
-        default: "indexer.cvs.example"
-        description: "Indexer hostname"
+        default: "indexer.example.org"
+        description: "Deployment hostname for your @cvs/indexer instance (RFC 2606 example default)"
 
 tags:
   - name: "Health"
@@ -133,17 +143,17 @@ paths:
         - name: "factory"
           in: "query"
           required: false
-          description: 'Filter by factory policy ID (56-char lowercase hex) or `"none"` for open/unverified vaults.'
+          description: 'Filter by factory policy ID (56-char hex, normalized to lowercase) or `"none"` for standalone vaults where `factory_policy == None`.'
           schema:
             type: "string"
-            pattern: "^(none|[0-9a-f]{56})$"
+            pattern: "^(none|[0-9a-fA-F]{56})$"
         - name: "underlying"
           in: "query"
           required: false
-          description: 'Filter by underlying asset: `"ada"` or `<policy56>.<assetNameHex>`.'
+          description: 'Filter by underlying asset: `"ada"` or `<policy56>.<assetNameHex>` (hex normalized to lowercase).'
           schema:
             type: "string"
-            pattern: "^(ada|[0-9a-f]{56}\\.([0-9a-f]{2}){0,32})$"
+            pattern: "^(ada|[0-9a-fA-F]{56}\\.([0-9a-fA-F]{2}){0,32})$"
         - name: "profile"
           in: "query"
           required: false
@@ -233,8 +243,8 @@ paths:
       parameters:
         - $ref: "#/components/parameters/VaultIdParam"
       requestBody:
-        required: true
-        description: "Atomic read request options, concurrency cursor, sections to include, and quotes."
+        required: false
+        description: "Optional atomic read request options, concurrency cursor, sections to include, and quotes. An omitted or empty body is treated as `{}`."
         content:
           application/json:
             schema:
@@ -420,10 +430,10 @@ paths:
         - name: "share"
           in: "query"
           required: true
-          description: "Fully qualified asset identifier `<policy56>.<assetNameHex>`."
+          description: "Fully qualified asset identifier `<policy56>.<assetNameHex>` (hex normalized to lowercase)."
           schema:
             type: "string"
-            pattern: "^[0-9a-f]{56}\\.([0-9a-f]{2}){0,32}$"
+            pattern: "^[0-9a-fA-F]{56}\\.([0-9a-fA-F]{2}){0,32}$"
       responses:
         "200":
           description: "Vault identity, active UTxO references, metadata, and coherent basis."
@@ -445,7 +455,7 @@ paths:
       summary: "Ingest authenticated external NAV snapshot"
       description: |
         Authenticated internal endpoint for publishing Mode 2 (`STRATEGY_NONCE`) or
-        Mode 3 (`EPOCH_ID`) external `PortfolioNAV` valuation envelopes (`O2`).
+        Mode 3 (`EPOCH_ID`) external `PortfolioNAV` valuation envelopes.
 
         Enforces fail-closed Bearer or HMAC-SHA256 authentication, authoritative
         managed vault lookup, mandatory `ValuationEnvelope` CBOR parity and TTL
@@ -485,6 +495,15 @@ paths:
           $ref: "#/components/responses/NotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: "Vault configuration version changed concurrently during verification (`CONFIG_VERSION_CHANGED`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "CONFIG_VERSION_CHANGED"
+                message: "Vault configuration changed during verification"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
 
@@ -593,7 +612,7 @@ components:
             message: "Missing authentication credentials"
 
     Forbidden:
-      description: "Authenticated principal is not permitted to perform this internal operation."
+      description: "Authenticated principal is not permitted to perform this internal operation (returned by custom authorization hooks or upstream gateways; the default Bearer/HMAC verifier returns `401`)."
       content:
         application/json:
           schema:
@@ -631,9 +650,9 @@ components:
 
     NonEmptyHexString:
       type: "string"
-      pattern: "^([0-9a-f]{2})+$"
+      pattern: "^([0-9a-fA-F]{2})+$"
       minLength: 2
-      description: "Canonical lowercase non-empty even-length hexadecimal byte string."
+      description: "Non-empty even-length hexadecimal byte string (request inputs accept case-insensitive hex and normalize to lowercase; responses emit canonical lowercase hex)."
 
     AssetNameHex:
       type: "string"
@@ -643,22 +662,22 @@ components:
 
     Hash28:
       type: "string"
-      pattern: "^[0-9a-f]{56}$"
+      pattern: "^[0-9a-fA-F]{56}$"
       minLength: 56
       maxLength: 56
-      description: "28-byte (56-char lowercase hex) Blake2b-224 digest (policy ID, script hash, key hash, or vaultId)."
+      description: "28-byte (56-char hex) Blake2b-224 digest (policy ID, script hash, key hash, or vaultId). Responses emit canonical lowercase hex; request inputs accept case-insensitive hex and normalize to lowercase."
 
     Hash32:
       type: "string"
-      pattern: "^[0-9a-f]{64}$"
+      pattern: "^[0-9a-fA-F]{64}$"
       minLength: 64
       maxLength: 64
-      description: "32-byte (64-char lowercase hex) Blake2b-256 digest (txId, blockHash, slotId, or network domain)."
+      description: "32-byte (64-char hex) Blake2b-256 digest (txId, blockHash, slotId, or network domain). Responses emit canonical lowercase hex; request inputs accept case-insensitive hex and normalize to lowercase."
 
     OutRefString:
       type: "string"
-      pattern: "^[0-9a-f]{64}#(0|[1-9][0-9]*)$"
-      description: "Canonical Cardano output reference string (`<64-char lowercase txId>#<outputIndex>`)."
+      pattern: "^[0-9a-fA-F]{64}#(0|[1-9][0-9]*)$"
+      description: "Cardano output reference string (`<64-char hex txId>#<outputIndex>`). Responses emit canonical lowercase hex; request inputs accept case-insensitive hex and normalize to lowercase."
       examples:
         - "9f8e7d6c5b4a3928171605f4e3d2c1b0a9f8e7d6c5b4a3928171605f4e3d2c1b#1"
 
@@ -802,7 +821,7 @@ components:
       properties:
         status:
           type: "string"
-          description: '`\"ok\"` when ready; `\"not_ready\"` (or diagnostic status) when unavailable.'
+          description: '`"ok"` when ready; `"not_ready"` (or diagnostic status) when unavailable.'
           examples:
             - "ok"
             - "not_ready"
@@ -1704,7 +1723,7 @@ components:
           description: "Target POSIX timestamp (ms) for fee accrual and pause evaluation; defaults to current indexed tip time."
         include:
           type: "array"
-          uniqueItems: true
+          description: 'Sections to include in the atomic response. Duplicate entries are silently deduplicated; defaults to `["snapshot", "nav"]` when neither `include` nor `quotes` is supplied.'
           items:
             $ref: "#/components/schemas/VaultReadInclude"
         owner:
@@ -2313,6 +2332,7 @@ components:
         basisKey:
           type: "string"
           minLength: 1
+          maxLength: 256
         strategyNonce:
           $ref: "#/components/schemas/DecimalString"
         asOfSlot:
@@ -2320,8 +2340,12 @@ components:
           minimum: 0
         validFrom:
           $ref: "#/components/schemas/DecimalString"
+          maxLength: 16
+          description: "Canonical base-10 non-negative POSIX timestamp in milliseconds (`0 .. 9007199254740991`, strictly less than `validTo`)."
         validTo:
           $ref: "#/components/schemas/DecimalString"
+          maxLength: 16
+          description: "Canonical base-10 non-negative POSIX timestamp in milliseconds (`0 .. 9007199254740991`, strictly greater than `validFrom`, with `validTo - validFrom <= maxValuationAgeMs`)."
         grossAssets:
           $ref: "#/components/schemas/DecimalString"
         totalLiabilities:

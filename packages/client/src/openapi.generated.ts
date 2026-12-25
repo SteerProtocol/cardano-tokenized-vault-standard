@@ -240,7 +240,7 @@ export interface paths {
         /**
          * Ingest authenticated external NAV snapshot
          * @description Authenticated internal endpoint for publishing Mode 2 (`STRATEGY_NONCE`) or
-         *     Mode 3 (`EPOCH_ID`) external `PortfolioNAV` valuation envelopes (`O2`).
+         *     Mode 3 (`EPOCH_ID`) external `PortfolioNAV` valuation envelopes.
          *
          *     Enforces fail-closed Bearer or HMAC-SHA256 authentication, authoritative
          *     managed vault lookup, mandatory `ValuationEnvelope` CBOR parity and TTL
@@ -273,16 +273,16 @@ export interface components {
         SignedDecimalString: string;
         /** @description Canonical lowercase even-length hexadecimal byte string (may be empty). */
         HexString: string;
-        /** @description Canonical lowercase non-empty even-length hexadecimal byte string. */
+        /** @description Non-empty even-length hexadecimal byte string (request inputs accept case-insensitive hex and normalize to lowercase; responses emit canonical lowercase hex). */
         NonEmptyHexString: string;
         /** @description Canonical Cardano native asset name encoded as lowercase hex (0..32 bytes). */
         AssetNameHex: string;
-        /** @description 28-byte (56-char lowercase hex) Blake2b-224 digest (policy ID, script hash, key hash, or vaultId). */
+        /** @description 28-byte (56-char hex) Blake2b-224 digest (policy ID, script hash, key hash, or vaultId). Responses emit canonical lowercase hex; request inputs accept case-insensitive hex and normalize to lowercase. */
         Hash28: string;
-        /** @description 32-byte (64-char lowercase hex) Blake2b-256 digest (txId, blockHash, slotId, or network domain). */
+        /** @description 32-byte (64-char hex) Blake2b-256 digest (txId, blockHash, slotId, or network domain). Responses emit canonical lowercase hex; request inputs accept case-insensitive hex and normalize to lowercase. */
         Hash32: string;
         /**
-         * @description Canonical Cardano output reference string (`<64-char lowercase txId>#<outputIndex>`).
+         * @description Cardano output reference string (`<64-char hex txId>#<outputIndex>`). Responses emit canonical lowercase hex; request inputs accept case-insensitive hex and normalize to lowercase.
          * @example 9f8e7d6c5b4a3928171605f4e3d2c1b0a9f8e7d6c5b4a3928171605f4e3d2c1b#1
          */
         OutRefString: string;
@@ -349,7 +349,7 @@ export interface components {
         /** @description `GET /v1/health/ready` response (`200 OK` or `503 Service Unavailable`). */
         HealthReadyResponse: {
             /**
-             * @description `\"ok\"` when ready; `\"not_ready\"` (or diagnostic status) when unavailable.
+             * @description `"ok"` when ready; `"not_ready"` (or diagnostic status) when unavailable.
              * @example ok
              * @example not_ready
              */
@@ -693,6 +693,7 @@ export interface components {
             expectedBasis?: components["schemas"]["ExpectedBasis"];
             /** @description Target POSIX timestamp (ms) for fee accrual and pause evaluation; defaults to current indexed tip time. */
             asOfPosixMs?: number;
+            /** @description Sections to include in the atomic response. Duplicate entries are silently deduplicated; defaults to `["snapshot", "nav"]` when neither `include` nor `quotes` is supplied. */
             include?: components["schemas"]["VaultReadInclude"][];
             /**
              * @description Holder identifier for `ownership` / `maxLimits`: canonical credential
@@ -923,7 +924,9 @@ export interface components {
             basisKey: string;
             strategyNonce?: components["schemas"]["DecimalString"];
             asOfSlot: number;
+            /** @description Canonical base-10 non-negative POSIX timestamp in milliseconds (`0 .. 9007199254740991`, strictly less than `validTo`). */
             validFrom: components["schemas"]["DecimalString"];
+            /** @description Canonical base-10 non-negative POSIX timestamp in milliseconds (`0 .. 9007199254740991`, strictly greater than `validFrom`, with `validTo - validFrom <= maxValuationAgeMs`). */
             validTo: components["schemas"]["DecimalString"];
             grossAssets: components["schemas"]["DecimalString"];
             totalLiabilities: components["schemas"]["DecimalString"];
@@ -1037,7 +1040,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description Authenticated principal is not permitted to perform this internal operation. */
+        /** @description Authenticated principal is not permitted to perform this internal operation (returned by custom authorization hooks or upstream gateways; the default Bearer/HMAC verifier returns `401`). */
         Forbidden: {
             headers: {
                 [name: string]: unknown;
@@ -1163,9 +1166,9 @@ export interface operations {
     listVaults: {
         parameters: {
             query?: {
-                /** @description Filter by factory policy ID (56-char lowercase hex) or `"none"` for open/unverified vaults. */
+                /** @description Filter by factory policy ID (56-char hex, normalized to lowercase) or `"none"` for standalone vaults where `factory_policy == None`. */
                 factory?: string;
-                /** @description Filter by underlying asset: `"ada"` or `<policy56>.<assetNameHex>`. */
+                /** @description Filter by underlying asset: `"ada"` or `<policy56>.<assetNameHex>` (hex normalized to lowercase). */
                 underlying?: string;
                 /** @description Filter by accounting or share token profile. */
                 profile?: components["schemas"]["VaultProfileFilter"];
@@ -1240,8 +1243,8 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Atomic read request options, concurrency cursor, sections to include, and quotes. */
-        requestBody: {
+        /** @description Optional atomic read request options, concurrency cursor, sections to include, and quotes. An omitted or empty body is treated as `{}`. */
+        requestBody?: {
             content: {
                 /**
                  * @example {
@@ -1397,7 +1400,7 @@ export interface operations {
     discoverVault: {
         parameters: {
             query: {
-                /** @description Fully qualified asset identifier `<policy56>.<assetNameHex>`. */
+                /** @description Fully qualified asset identifier `<policy56>.<assetNameHex>` (hex normalized to lowercase). */
                 share: string;
             };
             header?: never;
@@ -1457,6 +1460,21 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            /** @description Vault configuration version changed concurrently during verification (`CONFIG_VERSION_CHANGED`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": "CONFIG_VERSION_CHANGED",
+                     *       "message": "Vault configuration changed during verification"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             413: components["responses"]["PayloadTooLarge"];
         };
     };
