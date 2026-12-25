@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://cardano-vault-standard.org/schemas/cvs-wire-3/schema.json",
+  "$id": "https://raw.githubusercontent.com/SteerProtocol/cardano-tokenized-vault-standard/main/specs/vectors/schema.json",
   "title": "Cardano Vault Standard — Canonical Wire Format (CVS-WIRE-3, v3.4)",
   "description": "Canonical JSON Schema Draft 2020-12 mirror of wire.cddl (CVS-WIRE-3, spec v3.4) for Plutus V3 Data (CIP-57 / Canonical Conway CBOR Constructor Encoding). Every Plutus Data constructor carries x-plutus-constr (constructor tag integer), x-cbor-tag (121..127 for Constr 0..6, 1280..1400 for Constr 7..127), and x-plutus-fields (exact positional field order).",
   "x-wire-standard": "CVS-WIRE-3",
@@ -80,9 +80,9 @@
   "$defs": {
     "bounded_bytes": {
       "title": "BoundedBytes",
-      "description": "Arbitrary-length hex-encoded Plutus Data byte string.",
+      "description": "Arbitrary-length lowercase hex-encoded Plutus Data byte string.",
       "type": "string",
-      "pattern": "^([0-9a-fA-F]{2})*$",
+      "pattern": "^([0-9a-f]{2})*$",
       "x-cbor-type": "bounded_bytes",
       "x-cbor-note": "Plutus Data byte strings <= 64 bytes use a definite CBOR byte string; byte strings > 64 bytes MUST use indefinite-length CBOR chunks where every chunk is <= 64 bytes: bytes .size (0..64) / (_ * (bytes .size (0..64)))."
     },
@@ -116,9 +116,9 @@
     },
     "hash28": {
       "title": "Hash28",
-      "description": "28-byte (224-bit) hex-encoded hash (policy ID, script hash, or verification key hash).",
+      "description": "28-byte (224-bit) lowercase hex-encoded hash (policy ID, script hash, or verification key hash).",
       "type": "string",
-      "pattern": "^[0-9a-fA-F]{56}$",
+      "pattern": "^[0-9a-f]{56}$",
       "minLength": 56,
       "maxLength": 56,
       "x-byte-length": 28,
@@ -126,9 +126,9 @@
     },
     "hash32": {
       "title": "Hash32",
-      "description": "32-byte (256-bit) hex-encoded hash (transaction ID, slot ID, network domain, or descriptor hash).",
+      "description": "32-byte (256-bit) lowercase hex-encoded hash (transaction ID, slot ID, network domain, or descriptor hash).",
       "type": "string",
-      "pattern": "^[0-9a-fA-F]{64}$",
+      "pattern": "^[0-9a-f]{64}$",
       "minLength": 64,
       "maxLength": 64,
       "x-byte-length": 32,
@@ -136,9 +136,9 @@
     },
     "asset_name": {
       "title": "AssetName",
-      "description": "Cardano native asset name (0..32 bytes, hex-encoded).",
+      "description": "Cardano native asset name (0..32 bytes, lowercase hex-encoded).",
       "type": "string",
-      "pattern": "^([0-9a-fA-F]{2}){0,32}$",
+      "pattern": "^([0-9a-f]{2}){0,32}$",
       "minLength": 0,
       "maxLength": 64,
       "x-min-bytes": 0,
@@ -147,9 +147,9 @@
     },
     "share_label": {
       "title": "ShareLabel",
-      "description": "Vault share token label (1..28 bytes, hex-encoded), suffixed to 4-byte CIP-67 prefix (total 5..32 bytes).",
+      "description": "Vault share token label (1..28 bytes, lowercase hex-encoded), suffixed to 4-byte CIP-67 prefix (total 5..32 bytes).",
       "type": "string",
-      "pattern": "^([0-9a-fA-F]{2}){1,28}$",
+      "pattern": "^([0-9a-f]{2}){1,28}$",
       "minLength": 2,
       "maxLength": 56,
       "x-min-bytes": 1,
@@ -241,22 +241,6 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 15,
-      "x-cbor-type": "uint"
-    },
-    "u16": {
-      "title": "U16",
-      "description": "16-bit unsigned integer [0, 65535].",
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 65535,
-      "x-cbor-type": "uint"
-    },
-    "u32": {
-      "title": "U32",
-      "description": "32-bit unsigned integer [0, 4294967295].",
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 4294967295,
       "x-cbor-type": "uint"
     },
     "PlutusDataAny": {
@@ -1484,7 +1468,7 @@
             },
             "issuance_logic": {
               "$ref": "#/$defs/hash28",
-              "description": "cvs_substandard_issue_logic withdraw-zero (invoked on mint/burn)."
+              "description": "CIP-113 issuance withdraw-zero logic invoked on share mint/burn (spec role cvs_substandard_issue_logic; reference validator cip113_issuance)."
             },
             "transfer_validator": {
               "$ref": "#/$defs/hash28",
@@ -1757,15 +1741,19 @@
         },
         "config_guard": {
           "$ref": "#/$defs/hash28",
-          "description": "Global unparameterized Config spend guard."
+          "description": "Global unparameterized Config spend guard (+ withdraw-0 InitializeVault via InitVaultRedeemer)."
         },
         "metadata_guard": {
           "$ref": "#/$defs/hash28",
           "description": "Global unparameterized CIP-68 (100) guard."
         },
+        "lifecycle_logic": {
+          "$ref": "#/$defs/hash28",
+          "description": "Withdraw-0 ExecuteUpdate & FinalizeClose (spends ConfigDatum + StateDatum)."
+        },
         "admin_logic": {
           "$ref": "#/$defs/hash28",
-          "description": "Withdraw-0 Core init/admin/pause/health/update/wipeout/close (ALL vaults)."
+          "description": "Withdraw-0 runtime admin & emergency logic: CollectFees/TopUpReserve/SetPause/SetHealth/InsolventWipeoutRedeem/Recapitalize (ALL vaults; read-only ConfigDatum)."
         },
         "sync_logic": {
           "$ref": "#/$defs/option_hash28",
@@ -1773,7 +1761,7 @@
         },
         "batch_logic": {
           "$ref": "#/$defs/option_hash28",
-          "description": "Withdraw-0 Async 7540 batch logic (required if modes & 0xC != 0)."
+          "description": "Withdraw-0 Async 7540 batch logic (required if modes & 0xC != 0). Tier-1 full-fill vaults bind batch_logic; Tier-2 pro-rata epoch vaults (epoch_logic = Some(_)) bind epoch_batch_logic."
         },
         "managed_logic": {
           "$ref": "#/$defs/option_hash28",
@@ -1782,10 +1770,6 @@
         "epoch_logic": {
           "$ref": "#/$defs/option_hash28",
           "description": "Withdraw-0 Pro-Rata Epoch realization logic (opt-in)."
-        },
-        "lifecycle_logic": {
-          "$ref": "#/$defs/hash28",
-          "description": "Withdraw-0 ExecuteUpdate & FinalizeClose (spends ConfigDatum + StateDatum)."
         }
       },
       "required": [
@@ -1926,7 +1910,7 @@
       "properties": {
         "network_domain": {
           "$ref": "#/$defs/hash32",
-          "description": "Blake2b-256(\"CVS/NET/v3\\0\" || network_magic)."
+          "description": "Blake2b-256(\"CVS/NET/v3\\0\" || u32be(network_magic)) (4-byte big-endian network magic)."
         },
         "underlying": {
           "$ref": "#/$defs/asset"
@@ -2307,7 +2291,7 @@
         },
         "realized_exit_liquidity": {
           "$ref": "#/$defs/uqty",
-          "description": "Available underlying allocated to epoch exits (<= idle_assets_post)."
+          "description": "Available underlying allocated to epoch exits (owed_fees_post + realized_exit_liquidity <= idle_assets and realized_exit_liquidity <= E_pre)."
         },
         "fill_numerator": {
           "$ref": "#/$defs/uqty",
@@ -3460,7 +3444,7 @@
         },
         "evidence": {
           "$ref": "#/$defs/PlutusDataAny",
-          "description": "Provider-private proof (signatures, ref indices, Pyth/Pool data)."
+          "description": "Provider-private proof (e.g. List<List<SignerSig>> with SignerSig = Constr 0 [signer_index, signature_64B] for pull_oracle_valuation; ref indices, Pyth/Pool data)."
         }
       },
       "required": [
@@ -3594,10 +3578,10 @@
     },
     "vault_mint_redeemer": {
       "title": "VaultMintRedeemer",
-      "description": "Per-Vault identity minting policy redeemer (vault_mint(seed) < 1.2 KB).",
+      "description": "Per-Vault identity minting policy redeemer (vault_mint(seed) ~2.5 KB).",
       "oneOf": [
         {
-          "title": "InitializeVault",
+          "title": "InitializeVaultMint",
           "description": "Delegates full validation to config_guard.withdraw(InitVaultRedeemer).",
           "type": "object",
           "x-plutus-constr": 0,
@@ -3609,7 +3593,7 @@
           ],
           "properties": {
             "variant": {
-              "const": "InitializeVault"
+              "const": "InitializeVaultMint"
             },
             "config_output": {
               "$ref": "#/$defs/uint"
@@ -4187,7 +4171,7 @@
     },
     "admin_action": {
       "title": "AdminAction",
-      "description": "Core init, admin, governance, wipeout, recapitalize, and closure action variants (Constr 0..8; Constr 7 uses CBOR tag #6.1280, Constr 8 uses CBOR tag #6.1281).",
+      "description": "Runtime admin & emergency action variants on admin_logic (Constr 0..5 / #6.121..#6.126; ConfigDatum strictly read-only. Genesis InitializeVault lives on config_guard.withdraw via InitVaultRedeemer; Config-spending ExecuteUpdate and FinalizeClose live on lifecycle_logic via LifecycleAction).",
       "oneOf": [
         {
           "title": "CollectFees",
@@ -4265,7 +4249,7 @@
         },
         {
           "title": "SetHealth",
-          "description": "Healthy/Impaired/Insolvent/Closing; zero share mint.",
+          "description": "Transitions health to Healthy (recovery with Valuation v1 re-anchor), Impaired, or Closing(close_after, insolvent); zero share mint. Setting new_health=Insolvent is rejected on-chain (use managed_logic::CheckpointNAV for Insolvent transition).",
           "type": "object",
           "x-plutus-constr": 3,
           "x-cbor-tag": 124,
@@ -4317,7 +4301,7 @@
         },
         {
           "title": "Recapitalize",
-          "description": "Donates amount into idle_assets with zero share mint (Constr 7 -> CBOR tag #6.1280).",
+          "description": "Donates amount into idle_assets with zero share mint (Constr 5 -> CBOR tag #6.126).",
           "type": "object",
           "x-plutus-constr": 5,
           "x-cbor-tag": 126,
@@ -4342,7 +4326,7 @@
     },
     "admin_logic_redeemer": {
       "title": "AdminLogicRedeemer",
-      "description": "Core Init, Admin, Governance, Wipeout, Recapitalize & Closure Logic Withdraw-Zero Redeemer (CVS-CORE, ALL vaults).",
+      "description": "Runtime Admin & Emergency Logic Withdraw-Zero Redeemer (CVS-CORE, ALL vaults; Tags 0..5, ConfigDatum strictly read-only; genesis InitializeVault lives on config_guard.withdraw and ExecuteUpdate/FinalizeClose live on lifecycle_logic).",
       "type": "object",
       "x-plutus-constr": 0,
       "x-cbor-tag": 121,
@@ -4692,7 +4676,7 @@
         },
         {
           "title": "ConfigBurnOnClose",
-          "description": "Requires -1 STATE && -1 CONFIG in tx.mint (corresponds to config_action::BurnOnClose in wire.cddl; disambiguated from MetadataBurnOnClose so root oneOf stays unambiguous).",
+          "description": "Requires -1 STATE && -1 CONFIG in tx.mint (matches config_action::ConfigBurnOnClose in wire.cddl & types.ak; disambiguated from MetadataBurnOnClose so root oneOf stays unambiguous).",
           "type": "object",
           "x-plutus-constr": 3,
           "x-cbor-tag": 124,
@@ -4744,7 +4728,7 @@
         },
         {
           "title": "MetadataBurnOnClose",
-          "description": "Requires -1 STATE && -1 CONFIG in tx.mint (corresponds to metadata_action::BurnOnClose in wire.cddl; disambiguated from ConfigBurnOnClose so root oneOf stays unambiguous).",
+          "description": "Requires -1 STATE && -1 CONFIG in tx.mint (matches metadata_action::MetadataBurnOnClose in wire.cddl & types.ak; disambiguated from ConfigBurnOnClose so root oneOf stays unambiguous).",
           "type": "object",
           "x-plutus-constr": 1,
           "x-cbor-tag": 122,
@@ -4833,7 +4817,7 @@
             },
             "exit_liquidity": {
               "$ref": "#/$defs/uqty",
-              "description": "MUST be <= min(idle_assets_post_cryst, E_pre)."
+              "description": "MUST satisfy owed_fees_post + exit_liquidity <= idle_assets and exit_liquidity <= E_pre (< E_pre unless all 4 full-drain conditions hold)."
             },
             "fill_num": {
               "$ref": "#/$defs/uqty"
@@ -4947,9 +4931,6 @@
         "custody_output"
       ],
       "properties": {
-        "variant": {
-          "const": "InitVaultRedeemer"
-        },
         "magic": {
           "$ref": "#/$defs/magic_bytes"
         },
@@ -4976,7 +4957,6 @@
         }
       },
       "required": [
-        "variant",
         "magic",
         "wire_version",
         "vault_id",
@@ -5058,9 +5038,6 @@
         "action"
       ],
       "properties": {
-        "variant": {
-          "const": "LifecycleLogicRedeemer"
-        },
         "magic": {
           "$ref": "#/$defs/magic_bytes"
         },
@@ -5081,7 +5058,6 @@
         }
       },
       "required": [
-        "variant",
         "magic",
         "wire_version",
         "vault_id",

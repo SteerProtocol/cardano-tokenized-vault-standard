@@ -1,6 +1,6 @@
 {
   "standard": "CVS-WIRE-3",
-  "specRevision": "3.4-unified-owed-fees",
+  "specRevision": "cvs-3.0",
   "constants": {
     "BPS": "10000",
     "MS_PER_YEAR": "31557600000",
@@ -253,7 +253,10 @@
         "Va": "1",
         "Vs": "1000",
         "mgmtBps": "2000",
-        "elapsedMs": "315576000000"
+        "perfBps": "0",
+        "elapsedMs": "315576000000",
+        "hwmNum": "1",
+        "hwmDen": "1"
       },
       "expectedAccrual": {
         "fMgmt": "666666666",
@@ -300,6 +303,7 @@
   ],
   "managedPullOracleNav": [
     {
+      "name": "healthy_managed_pull_oracle_nav_and_deposit_quote",
       "Va": "1",
       "Vs": "1000",
       "entryBps": "30",
@@ -319,6 +323,7 @@
       "maxLiquidWithdrawNetWithZeroExitFee": "250000000"
     },
     {
+      "name": "negative_net_equity_triggers_insolvent_health",
       "idleAssets": "40000000",
       "claimGrossExternalAssets": "10000000",
       "claimTotalLiabilities": "70000000",
@@ -330,6 +335,7 @@
   ],
   "insolvencyWipeout": [
     {
+      "name": "insolvent_pro_rata_wipeout_with_nonzero_idle_assets",
       "idleAssets": "40000000",
       "economicSupply": "500000000",
       "sharesIn": "125000000",
@@ -338,6 +344,7 @@
       "receiverOutputRequired": true
     },
     {
+      "name": "insolvent_zero_idle_wipeout_zero_output_carve_out",
       "idleAssets": "0",
       "economicSupply": "500000000",
       "sharesIn": "125000000",
