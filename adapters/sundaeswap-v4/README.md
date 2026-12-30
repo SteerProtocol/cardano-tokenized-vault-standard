@@ -40,7 +40,7 @@ Authenticates a SundaeSwap V4 single-band CLMM `Pool` reference input (Pool NFT 
 
 ## Preview & PV11 Notes
 
-- **Real Preview `order.spend` (`8a7ecdaf...`):** Does not use PV11 builtin `#88` (`dropList`), so **real Preview `order.spend` Cancel co-executes natively inside `aiken v1.1.22` `aiken tx simulate`** alongside CVS-3 `managed_logic` + `state_spend` + `sundaeswap_v4_adapter`.
+- **Real Preview `order.spend` (`8a7ecdaf...`):** Does not use PV11 builtin `#88` (`dropList`), so **real Preview `order.spend` Cancel co-executes natively inside `aiken v1.1.22` `aiken tx simulate`** alongside CVS-3 `managed_logic` + `state_guard` + `sundaeswap_v4_adapter`.
 - **Full 7-Script Preview Pool Scoop:** SundaeSwap V4's pool action-100 modules (`concentrated_liquidity`, `fee_split`, `fairness`) use PV11 `dropList` (builtin `#88`). On Preview testnet, public SundaeSwap V4 scoopers fill orders asynchronously; for local full-scoop simulation, use a PV11 node (e.g. Yaci DevKit PV11 / Cardano node `11.2.2` + Aiken `>= 1.1.24`).
 
 ## Verification Commands
