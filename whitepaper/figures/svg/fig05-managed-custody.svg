@@ -18,104 +18,104 @@
 </defs>
 <rect x="0.0" y="0.0" width="1440.0" height="700.0" rx="8.0" fill="#FFFFFF"/>
 <rect x="10.0" y="10.0" width="1420.0" height="680.0" rx="12.0" fill="#FFFFFF" stroke="#DCE5EE" stroke-width="1.20"/>
-<text x="44.0" y="46.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#4B6175" text-anchor="start" letter-spacing="1.60">FIGURE 5 · CVS-3 MANAGED VAULTS</text>
+<text x="44.0" y="46.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#4B6175" text-anchor="start" letter-spacing="1.60">FIGURE 5 · CVS-3 MANAGED PROFILE</text>
 <text x="44.0" y="84.0" font-family="Charter, Georgia, serif" font-size="30.0" font-weight="700" fill="#0F2233" text-anchor="start">Managed Strategy Custody, Strategy Nonce, and On-Chain Guardrails</text>
 <text x="44.0" y="110.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="400" fill="#4B6175" text-anchor="start">Curators deploy capital into allowlisted DeFi protocols while nonce invalidation and circuit breakers protect shareholders</text>
 <line x1="44.0" y1="126.0" x2="1396.0" y2="126.0" stroke="#CBD7E2" stroke-width="1.20" stroke-linecap="round"/>
-<rect x="40.0" y="154.0" width="355.0" height="512.0" rx="10.0" fill="#FAFEFD" stroke="#D2DEE9" stroke-width="1.10"/>
+<rect x="40.0" y="154.0" width="364.0" height="514.0" rx="10.0" fill="#FAFEFD" stroke="#D2DEE9" stroke-width="1.10"/>
 <rect x="54.0" y="142.0" width="271.0" height="24.0" rx="12.0" fill="#D2EFE7" stroke="#60A391" stroke-width="1.00"/>
 <text x="189.5" y="158.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle" letter-spacing="0.50">USER PRICING (NONCE UNCHANGED)</text>
-<rect x="66.0" y="192.0" width="303.0" height="134.0" rx="10.0" fill="url(#g1)" stroke="#60A391" stroke-width="1.60"/>
-<rect x="66.0" y="192.0" width="5.5" height="134.0" rx="2.5" fill="#146654"/>
-<text x="84.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#146654" text-anchor="start">Concurrent User Flows</text>
-<rect x="276.4" y="203.0" width="80.6" height="22.0" rx="11.0" fill="#D2EFE7" stroke="#60A391" stroke-width="0.90"/>
-<text x="316.7" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle">nonce + 0</text>
-<text x="84.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Unlimited deposits, redemptions,</text>
-<text x="84.0" y="269.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">and NAV checkpoints share one</text>
-<text x="84.0" y="290.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">fresh external valuation until</text>
-<text x="84.0" y="311.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">it expires.</text>
-<rect x="66.0" y="354.0" width="303.0" height="134.0" rx="10.0" fill="url(#g2)" stroke="#C47B84" stroke-width="1.60"/>
-<rect x="66.0" y="354.0" width="5.5" height="134.0" rx="2.5" fill="#8D2B38"/>
-<text x="84.0" y="384.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#8D2B38" text-anchor="start">NAV Circuit Breaker</text>
-<rect x="256.3" y="365.0" width="100.7" height="22.0" rx="11.0" fill="#F5D7DB" stroke="#C47B84" stroke-width="0.90"/>
-<text x="306.6" y="380.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#8D2B38" text-anchor="middle">Safety Gate</text>
-<text x="84.0" y="410.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Compares live share price to a</text>
-<text x="84.0" y="431.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">stored anchor. Abnormal jumps</text>
-<text x="84.0" y="452.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">block deposits and trip the</text>
-<text x="84.0" y="473.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">vault into exit-only Impaired.</text>
-<rect x="66.0" y="516.0" width="303.0" height="124.0" rx="10.0" fill="url(#g3)" stroke="#937BBE" stroke-width="1.60"/>
-<rect x="66.0" y="516.0" width="5.5" height="124.0" rx="2.5" fill="#54358A"/>
-<text x="84.0" y="546.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#54358A" text-anchor="start">Live Valuation Check</text>
-<rect x="262.5" y="527.0" width="94.5" height="22.0" rx="11.0" fill="#E5DBF6" stroke="#937BBE" stroke-width="0.90"/>
-<text x="309.8" y="542.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle">Fail-Closed</text>
-<text x="84.0" y="572.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">Verifies Valuation v1 freshness</text>
-<text x="84.0" y="593.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">and fails closed if any feed is</text>
-<text x="84.0" y="614.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="400" fill="#2B4256" text-anchor="start">missing or stale.</text>
-<rect x="432.0" y="154.0" width="396.0" height="512.0" rx="10.0" fill="#FAFDFE" stroke="#D2DEE9" stroke-width="1.10"/>
-<rect x="446.0" y="142.0" width="186.5" height="24.0" rx="12.0" fill="#DCEAF8" stroke="#6B93BA" stroke-width="1.00"/>
-<text x="539.3" y="158.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#164878" text-anchor="middle" letter-spacing="0.50">MANAGED VAULT CORE</text>
-<rect x="458.0" y="192.0" width="344.0" height="184.0" rx="10.0" fill="url(#g4)" stroke="#6B93BA" stroke-width="1.60"/>
-<rect x="458.0" y="192.0" width="5.5" height="184.0" rx="2.5" fill="#164878"/>
-<text x="476.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#164878" text-anchor="start">Vault State Accounting</text>
-<rect x="699.6" y="203.0" width="90.4" height="22.0" rx="11.0" fill="#DCEAF8" stroke="#6B93BA" stroke-width="0.90"/>
-<text x="744.8" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#164878" text-anchor="middle">Dual Track</text>
-<text x="476.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">Tracks two distinct numbers:</text>
-<text x="476.0" y="268.7" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#164878" text-anchor="start">· On-Vault Cash</text>
-<text x="476.0" y="289.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">  Immediately available for exits.</text>
-<text x="476.0" y="310.2" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#164878" text-anchor="start">· Signed Net Equity</text>
-<text x="476.0" y="330.9" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">  Cash + deployed - liabilities</text>
-<text x="476.0" y="351.6" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">  (detects insolvency explicitly).</text>
-<rect x="458.0" y="398.0" width="344.0" height="134.0" rx="10.0" fill="url(#g5)" stroke="#937BBE" stroke-width="1.60"/>
-<rect x="458.0" y="398.0" width="5.5" height="134.0" rx="2.5" fill="#54358A"/>
-<text x="476.0" y="428.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#54358A" text-anchor="start">Five Curator Actions</text>
-<rect x="697.1" y="409.0" width="92.9" height="22.0" rx="11.0" fill="#E5DBF6" stroke="#937BBE" stroke-width="0.90"/>
-<text x="743.5" y="424.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle">Allowlisted</text>
-<text x="476.0" y="454.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Allocate, Unwind, Harvest, Rebalance,</text>
-<text x="476.0" y="474.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">and Checkpoint NAV.</text>
-<text x="476.0" y="494.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Allocations &amp; unwinds are strictly</text>
-<text x="476.0" y="515.3" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">book-neutral (no fake profit knob).</text>
-<rect x="458.0" y="552.0" width="344.0" height="88.0" rx="10.0" fill="url(#g6)" stroke="#C47B84" stroke-width="1.60"/>
-<rect x="458.0" y="552.0" width="5.5" height="88.0" rx="2.5" fill="#8D2B38"/>
-<text x="476.0" y="582.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#8D2B38" text-anchor="start">Permissionless Safety</text>
-<rect x="712.2" y="563.0" width="77.8" height="22.0" rx="11.0" fill="#F5D7DB" stroke="#C47B84" stroke-width="0.90"/>
-<text x="751.1" y="578.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#8D2B38" text-anchor="middle">Liveness</text>
-<text x="476.0" y="608.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Anyone can unwind overdue positions</text>
-<text x="476.0" y="628.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">or trip Impaired / Insolvent checks.</text>
-<rect x="866.0" y="154.0" width="534.0" height="512.0" rx="10.0" fill="#FFFDF8" stroke="#D2DEE9" stroke-width="1.10"/>
-<rect x="880.0" y="142.0" width="325.5" height="24.0" rx="12.0" fill="#F7E6BF" stroke="#C8A052" stroke-width="1.00"/>
-<text x="1042.8" y="158.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#875D11" text-anchor="middle" letter-spacing="0.50">EXTERNAL CUSTODY (NONCE + 1 ON MOVES)</text>
-<rect x="892.0" y="192.0" width="482.0" height="114.0" rx="10.0" fill="url(#g7)" stroke="#91A4B7" stroke-width="1.60"/>
-<rect x="892.0" y="192.0" width="5.5" height="114.0" rx="2.5" fill="#364C61"/>
-<text x="910.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#364C61" text-anchor="start">Two-Way Adapter Security</text>
-<rect x="1270.0" y="203.0" width="92.0" height="22.0" rx="11.0" fill="#E3EAF1" stroke="#91A4B7" stroke-width="0.90"/>
-<text x="1316.0" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#364C61" text-anchor="middle">2-Way Bind</text>
-<text x="910.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">Vault allowlists approved adapter scripts; each adapter</text>
-<text x="910.0" y="268.7" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">pins the core managed logic hash at compile time.</text>
-<rect x="892.0" y="334.0" width="482.0" height="140.0" rx="10.0" fill="url(#g8)" stroke="#C8A052" stroke-width="1.60"/>
-<rect x="892.0" y="334.0" width="5.5" height="140.0" rx="2.5" fill="#875D11"/>
-<text x="910.0" y="364.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#875D11" text-anchor="start">Tier-1 · Fungible Receipt Tokens</text>
-<rect x="1279.0" y="345.0" width="83.0" height="22.0" rx="11.0" fill="#F7E6BF" stroke="#C8A052" stroke-width="0.90"/>
-<text x="1320.5" y="360.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#875D11" text-anchor="middle">Liqwid V2</text>
-<text x="910.0" y="390.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">Lending or LP receipts (e.g., Liqwid V2 qTokens) sit</text>
-<text x="910.0" y="410.7" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">directly on the vault UTxO and are conserved</text>
-<text x="910.0" y="431.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">automatically on every non-strategy transaction.</text>
-<rect x="892.0" y="502.0" width="482.0" height="138.0" rx="10.0" fill="url(#g9)" stroke="#60A391" stroke-width="1.60"/>
-<rect x="892.0" y="502.0" width="5.5" height="138.0" rx="2.5" fill="#146654"/>
-<text x="910.0" y="532.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#146654" text-anchor="start">Tier-2 · External Position Slots</text>
-<rect x="1242.7" y="513.0" width="119.3" height="22.0" rx="11.0" fill="#D2EFE7" stroke="#60A391" stroke-width="0.90"/>
-<text x="1302.3" y="528.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle">SundaeSwap V4</text>
-<text x="910.0" y="558.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">Asynchronous orders (e.g., SundaeSwap V4) live in</text>
-<text x="910.0" y="578.7" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">beacon-NFT-authenticated external UTxOs with a</text>
-<text x="910.0" y="599.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="400" fill="#2B4256" text-anchor="start">deadline for permissionless recovery.</text>
-<line x1="369.0" y1="258.0" x2="458.0" y2="258.0" stroke="#146654" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-146654)"/>
-<line x1="369.0" y1="420.0" x2="458.0" y2="452.0" stroke="#8D2B38" stroke-width="2.20" stroke-linecap="round" stroke-dasharray="5.0,4.0" marker-end="url(#arr-8D2B38)"/>
-<line x1="369.0" y1="578.0" x2="458.0" y2="505.0" stroke="#54358A" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-54358A)"/>
-<line x1="630.0" y1="376.0" x2="630.0" y2="404.0" stroke="#164878" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-164878)" marker-start="url(#arr-164878)"/>
-<line x1="802.0" y1="450.0" x2="892.0" y2="405.0" stroke="#875D11" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-875D11)"/>
-<rect x="808.6" y="392.0" width="76.8" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#C8A052" stroke-width="1.10"/>
-<text x="847.0" y="408.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#875D11" text-anchor="middle">nonce + 1</text>
-<line x1="802.0" y1="498.0" x2="892.0" y2="558.0" stroke="#146654" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-146654)"/>
-<rect x="808.6" y="536.0" width="76.8" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#60A391" stroke-width="1.10"/>
-<text x="847.0" y="552.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#146654" text-anchor="middle">nonce + 1</text>
-<line x1="802.0" y1="602.0" x2="892.0" y2="602.0" stroke="#8D2B38" stroke-width="2.00" stroke-linecap="round" stroke-dasharray="5.0,4.0" marker-end="url(#arr-8D2B38)"/>
+<rect x="60.0" y="192.0" width="324.0" height="134.0" rx="10.0" fill="url(#g1)" stroke="#60A391" stroke-width="1.60"/>
+<rect x="60.0" y="192.0" width="5.5" height="134.0" rx="2.5" fill="#146654"/>
+<text x="78.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.0" font-weight="700" fill="#146654" text-anchor="start">Concurrent User Flows</text>
+<rect x="291.4" y="203.0" width="80.6" height="22.0" rx="11.0" fill="#D2EFE7" stroke="#60A391" stroke-width="0.90"/>
+<text x="331.7" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle">nonce + 0</text>
+<text x="78.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Unlimited deposits, redemptions,</text>
+<text x="78.0" y="268.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">and NAV checkpoints share one</text>
+<text x="78.0" y="288.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">fresh external valuation until</text>
+<text x="78.0" y="309.3" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">it expires.</text>
+<rect x="60.0" y="354.0" width="324.0" height="134.0" rx="10.0" fill="url(#g2)" stroke="#C47B84" stroke-width="1.60"/>
+<rect x="60.0" y="354.0" width="5.5" height="134.0" rx="2.5" fill="#8D2B38"/>
+<text x="78.0" y="384.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.8" font-weight="700" fill="#8D2B38" text-anchor="start">NAV Circuit Breaker</text>
+<rect x="271.3" y="365.0" width="100.7" height="22.0" rx="11.0" fill="#F5D7DB" stroke="#C47B84" stroke-width="0.90"/>
+<text x="321.6" y="380.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#8D2B38" text-anchor="middle">Safety Gate</text>
+<text x="78.0" y="410.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Compares live share price to a</text>
+<text x="78.0" y="430.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">stored anchor. Abnormal jumps</text>
+<text x="78.0" y="450.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">block swaps &amp; allow permissionless</text>
+<text x="78.0" y="471.3" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Impaired downgrade.</text>
+<rect x="60.0" y="516.0" width="324.0" height="128.0" rx="10.0" fill="url(#g3)" stroke="#937BBE" stroke-width="1.60"/>
+<rect x="60.0" y="516.0" width="5.5" height="128.0" rx="2.5" fill="#54358A"/>
+<text x="78.0" y="546.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.8" font-weight="700" fill="#54358A" text-anchor="start">Live Valuation Check</text>
+<rect x="277.5" y="527.0" width="94.5" height="22.0" rx="11.0" fill="#E5DBF6" stroke="#937BBE" stroke-width="0.90"/>
+<text x="324.8" y="542.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle">Fail-Closed</text>
+<text x="78.0" y="572.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Verifies Valuation v1 freshness</text>
+<text x="78.0" y="592.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">and fails closed if any feed is</text>
+<text x="78.0" y="612.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">missing or stale.</text>
+<rect x="446.0" y="154.0" width="372.0" height="514.0" rx="10.0" fill="#FAFDFE" stroke="#D2DEE9" stroke-width="1.10"/>
+<rect x="460.0" y="142.0" width="186.5" height="24.0" rx="12.0" fill="#DCEAF8" stroke="#6B93BA" stroke-width="1.00"/>
+<text x="553.3" y="158.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#164878" text-anchor="middle" letter-spacing="0.50">MANAGED VAULT CORE</text>
+<rect x="466.0" y="192.0" width="332.0" height="182.0" rx="10.0" fill="url(#g4)" stroke="#6B93BA" stroke-width="1.60"/>
+<rect x="466.0" y="192.0" width="5.5" height="182.0" rx="2.5" fill="#164878"/>
+<text x="484.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.8" font-weight="700" fill="#164878" text-anchor="start">Vault State Accounting</text>
+<rect x="695.6" y="203.0" width="90.4" height="22.0" rx="11.0" fill="#DCEAF8" stroke="#6B93BA" stroke-width="0.90"/>
+<text x="740.8" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#164878" text-anchor="middle">Dual Track</text>
+<text x="484.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.6" font-weight="400" fill="#2B4256" text-anchor="start">Tracks two distinct numbers:</text>
+<text x="484.0" y="268.1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.6" font-weight="700" fill="#164878" text-anchor="start">· On-Vault Cash</text>
+<text x="484.0" y="288.3" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.6" font-weight="400" fill="#2B4256" text-anchor="start">  Immediately available for exits.</text>
+<text x="484.0" y="308.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.6" font-weight="700" fill="#164878" text-anchor="start">· Signed Net Equity</text>
+<text x="484.0" y="328.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.6" font-weight="400" fill="#2B4256" text-anchor="start">  Cash + deployed - liabilities</text>
+<text x="484.0" y="348.6" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.6" font-weight="400" fill="#2B4256" text-anchor="start">  (detects insolvency explicitly).</text>
+<rect x="466.0" y="404.0" width="332.0" height="130.0" rx="10.0" fill="url(#g5)" stroke="#937BBE" stroke-width="1.60"/>
+<rect x="466.0" y="404.0" width="5.5" height="130.0" rx="2.5" fill="#54358A"/>
+<text x="484.0" y="434.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.8" font-weight="700" fill="#54358A" text-anchor="start">Five Curator Actions</text>
+<rect x="693.1" y="415.0" width="92.9" height="22.0" rx="11.0" fill="#E5DBF6" stroke="#937BBE" stroke-width="0.90"/>
+<text x="739.5" y="430.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle">Allowlisted</text>
+<text x="484.0" y="460.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#2B4256" text-anchor="start">Allocate, Unwind, Harvest, Rebalance,</text>
+<text x="484.0" y="480.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#2B4256" text-anchor="start">and Checkpoint NAV.</text>
+<text x="484.0" y="500.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#2B4256" text-anchor="start">Allocations &amp; unwinds are strictly</text>
+<text x="484.0" y="519.9" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#2B4256" text-anchor="start">book-neutral (no fake profit knob).</text>
+<rect x="466.0" y="556.0" width="332.0" height="88.0" rx="10.0" fill="url(#g6)" stroke="#C47B84" stroke-width="1.60"/>
+<rect x="466.0" y="556.0" width="5.5" height="88.0" rx="2.5" fill="#8D2B38"/>
+<text x="484.0" y="586.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.2" font-weight="700" fill="#8D2B38" text-anchor="start">Permissionless Safety</text>
+<rect x="708.2" y="567.0" width="77.8" height="22.0" rx="11.0" fill="#F5D7DB" stroke="#C47B84" stroke-width="0.90"/>
+<text x="747.1" y="582.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#8D2B38" text-anchor="middle">Liveness</text>
+<text x="484.0" y="612.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#2B4256" text-anchor="start">Anyone can unwind overdue slots</text>
+<text x="484.0" y="632.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#2B4256" text-anchor="start">or trip Impaired / Insolvent checks.</text>
+<rect x="914.0" y="154.0" width="486.0" height="514.0" rx="10.0" fill="#FFFDF8" stroke="#D2DEE9" stroke-width="1.10"/>
+<rect x="928.0" y="142.0" width="325.5" height="24.0" rx="12.0" fill="#F7E6BF" stroke="#C8A052" stroke-width="1.00"/>
+<text x="1090.8" y="158.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#875D11" text-anchor="middle" letter-spacing="0.50">EXTERNAL CUSTODY (NONCE + 1 ON MOVES)</text>
+<rect x="934.0" y="192.0" width="446.0" height="114.0" rx="10.0" fill="url(#g7)" stroke="#91A4B7" stroke-width="1.60"/>
+<rect x="934.0" y="192.0" width="5.5" height="114.0" rx="2.5" fill="#364C61"/>
+<text x="952.0" y="222.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.8" font-weight="700" fill="#364C61" text-anchor="start">Two-Way Adapter Security</text>
+<rect x="1276.0" y="203.0" width="92.0" height="22.0" rx="11.0" fill="#E3EAF1" stroke="#91A4B7" stroke-width="0.90"/>
+<text x="1322.0" y="218.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#364C61" text-anchor="middle">2-Way Bind</text>
+<text x="952.0" y="248.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Vault allowlists approved adapter scripts; each</text>
+<text x="952.0" y="268.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">adapter pins managed_logic hash at compile time.</text>
+<rect x="934.0" y="334.0" width="446.0" height="140.0" rx="10.0" fill="url(#g8)" stroke="#C8A052" stroke-width="1.60"/>
+<rect x="934.0" y="334.0" width="5.5" height="140.0" rx="2.5" fill="#875D11"/>
+<text x="952.0" y="364.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.8" font-weight="700" fill="#875D11" text-anchor="start">Receipt Custody (Fungible)</text>
+<rect x="1285.0" y="345.0" width="83.0" height="22.0" rx="11.0" fill="#F7E6BF" stroke="#C8A052" stroke-width="0.90"/>
+<text x="1326.5" y="360.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#875D11" text-anchor="middle">Liqwid V2</text>
+<text x="952.0" y="390.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Lending or LP receipts (e.g., Liqwid V2 qTokens)</text>
+<text x="952.0" y="410.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">sit directly on the vault UTxO and are conserved</text>
+<text x="952.0" y="430.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">automatically on every non-strategy transaction.</text>
+<rect x="934.0" y="502.0" width="446.0" height="142.0" rx="10.0" fill="url(#g9)" stroke="#60A391" stroke-width="1.60"/>
+<rect x="934.0" y="502.0" width="5.5" height="142.0" rx="2.5" fill="#146654"/>
+<text x="952.0" y="532.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.8" font-weight="700" fill="#146654" text-anchor="start">Position-Slot Custody</text>
+<rect x="1248.7" y="513.0" width="119.3" height="22.0" rx="11.0" fill="#D2EFE7" stroke="#60A391" stroke-width="0.90"/>
+<text x="1308.3" y="528.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle">SundaeSwap V4</text>
+<text x="952.0" y="558.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Async orders (e.g., SundaeSwap V4) live in</text>
+<text x="952.0" y="578.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Slot-Beacon-authenticated external UTxOs</text>
+<text x="952.0" y="598.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">with a deadline for permissionless unwind.</text>
+<line x1="384.0" y1="258.0" x2="466.0" y2="258.0" stroke="#146654" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-146654)"/>
+<line x1="384.0" y1="420.0" x2="466.0" y2="452.0" stroke="#8D2B38" stroke-width="2.20" stroke-linecap="round" stroke-dasharray="5.0,4.0" marker-end="url(#arr-8D2B38)"/>
+<line x1="384.0" y1="578.0" x2="466.0" y2="504.0" stroke="#54358A" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-54358A)"/>
+<line x1="632.0" y1="374.0" x2="632.0" y2="404.0" stroke="#164878" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-164878)" marker-start="url(#arr-164878)"/>
+<line x1="798.0" y1="444.0" x2="934.0" y2="412.0" stroke="#875D11" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-875D11)"/>
+<rect x="828.7" y="416.0" width="74.5" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#C8A052" stroke-width="1.10"/>
+<text x="866.0" y="432.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#875D11" text-anchor="middle">nonce + 1</text>
+<line x1="798.0" y1="496.0" x2="934.0" y2="550.0" stroke="#146654" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-146654)"/>
+<rect x="828.7" y="511.0" width="74.5" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#60A391" stroke-width="1.10"/>
+<text x="866.0" y="527.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#146654" text-anchor="middle">nonce + 1</text>
+<line x1="798.0" y1="600.0" x2="934.0" y2="600.0" stroke="#8D2B38" stroke-width="2.00" stroke-linecap="round" stroke-dasharray="5.0,4.0" marker-end="url(#arr-8D2B38)"/>
 </svg>

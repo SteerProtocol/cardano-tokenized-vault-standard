@@ -18,15 +18,13 @@ TEMPLATE_PATH = ROOT / "tools" / "template.tex"
 LUA_FILTER = ROOT / "tools" / "breakcode.lua"
 DRAW_SCRIPT = ROOT / "tools" / "draw_figures.py"
 RENDER_SWIFT = ROOT / "tools" / "render_pdf.swift"
-RENDER_BIN = Path("/tmp/cvs_render_pdf")
-SWIFT_CACHE = Path("/tmp/swift-cache")
 OUT_DIR = ROOT / "output"
 OUT_PDF = OUT_DIR / "CVS-Whitepaper.pdf"
 
 
-def run(cmd: list[str], cwd: Path | None = None):
+def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None):
     print("+", " ".join(cmd))
-    subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=True)
+    subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env, check=True)
 
 
 def main():
@@ -44,7 +42,9 @@ def main():
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cvs-wp-") as tmp:
-        tex_path = Path(tmp) / "CVS-Whitepaper.tex"
+        tmp_dir = Path(tmp)
+        tex_path = tmp_dir / "CVS-Whitepaper.tex"
+        graphics_root = f"{ROOT.as_posix().rstrip('/')}/"
         run(
             [
                 "pandoc",
@@ -54,36 +54,41 @@ def main():
                 "--standalone",
                 f"--template={TEMPLATE_PATH}",
                 f"--lua-filter={LUA_FILTER}",
+                f"--variable=graphicspath:{graphics_root}",
                 "--wrap=none",
                 "--output", str(tex_path),
             ],
             cwd=ROOT,
         )
 
-        # Place transient .tex inside ROOT so Tectonic resolves figures/pdf/*.pdf cleanly
-        local_tex = ROOT / "CVS-Whitepaper.tex"
-        local_tex.write_text(tex_path.read_text(encoding="utf-8"), encoding="utf-8")
-        try:
-            tectonic_cmd = ["tectonic"]
-            if not args.allow_network:
-                tectonic_cmd.append("--only-cached")
-            tectonic_cmd += ["--outdir", str(OUT_DIR), str(local_tex)]
-            run(tectonic_cmd, cwd=ROOT)
-        finally:
-            if local_tex.exists():
-                local_tex.unlink()
+        # Keep transient .tex strictly inside TemporaryDirectory; resolve figures via graphicspath + TEXINPUTS
+        tex_env = os.environ.copy()
+        existing_texinputs = tex_env.get("TEXINPUTS", "")
+        tex_env["TEXINPUTS"] = f"{ROOT}{os.pathsep}{existing_texinputs}"
 
-    if not OUT_PDF.exists():
-        raise SystemExit(f"Expected output PDF not produced: {OUT_PDF}")
-    size_kb = OUT_PDF.stat().st_size / 1024.0
-    print(f"Built {OUT_PDF} ({size_kb:.1f} KiB)")
+        tectonic_cmd = ["tectonic"]
+        if not args.allow_network:
+            tectonic_cmd.append("--only-cached")
+        tectonic_cmd += ["--outdir", str(OUT_DIR), str(tex_path)]
+        run(tectonic_cmd, cwd=ROOT, env=tex_env)
 
-    if args.qa_dir:
-        if not RENDER_BIN.exists() or RENDER_BIN.stat().st_mtime < RENDER_SWIFT.stat().st_mtime:
-            SWIFT_CACHE.mkdir(parents=True, exist_ok=True)
-            run(["swiftc", "-O", "-module-cache-path", str(SWIFT_CACHE), str(RENDER_SWIFT), "-o", str(RENDER_BIN)])
-        pages_dir = args.qa_dir / "pages"
-        run([str(RENDER_BIN), "--pdf-to-png", str(OUT_PDF), str(pages_dir), "144"])
+        if not OUT_PDF.exists():
+            raise SystemExit(f"Expected output PDF not produced: {OUT_PDF}")
+        size_kb = OUT_PDF.stat().st_size / 1024.0
+        print(f"Built {OUT_PDF} ({size_kb:.1f} KiB)")
+
+        if args.qa_dir:
+            render_bin = tmp_dir / "cvs_render_pdf"
+            swift_cache = tmp_dir / "swift-cache"
+            swift_cache.mkdir(parents=True, exist_ok=True)
+            run([
+                "swiftc", "-O",
+                "-module-cache-path", str(swift_cache),
+                str(RENDER_SWIFT),
+                "-o", str(render_bin),
+            ])
+            pages_dir = args.qa_dir / "pages"
+            run([str(render_bin), "--pdf-to-png", str(OUT_PDF), str(pages_dir), "144"])
 
 
 if __name__ == "__main__":

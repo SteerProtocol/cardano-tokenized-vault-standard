@@ -27,7 +27,7 @@
 \definecolor{TableHead}{HTML}{EAF0F6}
 \definecolor{Rule}{HTML}{CBD7E2}
 \usepackage{graphicx,booktabs,longtable,array,calc,float,caption,placeins}
-\graphicspath{{figures/pdf/}{figures/}}
+\graphicspath{$if(graphicspath)${$graphicspath$}$endif${figures/pdf/}{figures/}}
 \captionsetup{font={small,sf},labelfont={bf,color=Ink},textfont={color=Muted},justification=raggedright,singlelinecheck=false,skip=6pt}
 \setlength{\intextsep}{12pt}
 \setlength{\textfloatsep}{14pt}
@@ -55,9 +55,9 @@ $endif$
 \usepackage{fancyhdr,lastpage}
 \pagestyle{fancy}
 \fancyhf{}
-\fancyhead[L]{\sffamily\scriptsize\color{Muted}THE CARDANO VAULT STANDARD (CVS-1, CVS-2, AND CVS-3)}
+\fancyhead[L]{\sffamily\scriptsize\color{Muted}\MakeUppercase{$title$}}
 \fancyhead[R]{\sffamily\scriptsize\color{Muted}TECHNICAL WHITEPAPER}
-\fancyfoot[L]{\sffamily\scriptsize\color{Muted}STEER PROTOCOL \textperiodcentered\ $version$ \textperiodcentered\ $date$}
+\fancyfoot[L]{\sffamily\scriptsize\color{Muted}\MakeUppercase{$authors$} \textperiodcentered\ $version$ \textperiodcentered\ $date$}
 \fancyfoot[R]{\sffamily\scriptsize\color{Muted}Page \thepage\ of \pageref*{LastPage}}
 \renewcommand{\headrulewidth}{0.4pt}
 \renewcommand{\headrule}{\hbox to\headwidth{\color{Rule}\leaders\hrule height \headrulewidth\hfill}}
@@ -67,7 +67,7 @@ $endif$
 \hypersetup{
   pdftitle={$title$},
   pdfauthor={$authors$},
-  pdfsubject={Cardano Vault Standard (CVS-1, CVS-2, and CVS-3) Technical Whitepaper}
+  pdfsubject={$title$ Technical Whitepaper}
 }
 \urlstyle{same}
 \setcounter{secnumdepth}{0}
@@ -91,11 +91,13 @@ $endif$
 \thispagestyle{empty}
 \noindent{\color{Accent}\rule{\textwidth}{3.5pt}}\par
 \vspace{0.26in}
-{\sffamily\footnotesize\bfseries\color{Muted}STEER PROTOCOL \textperiodcentered\ CARDANO ARCHITECTURE SPECIFICATION}\par
+{\sffamily\footnotesize\bfseries\color{Muted}\MakeUppercase{$authors$} \textperiodcentered\ CARDANO ARCHITECTURE SPECIFICATION$if(shorttitle)$ \textperiodcentered\ $shorttitle$$endif$}\par
 \vspace{0.55in}
-{\sffamily\bfseries\fontsize{34}{40}\selectfont\color{Ink}\raggedright The Cardano Vault Standard\par}
+{\sffamily\bfseries\fontsize{34}{40}\selectfont\color{Ink}\raggedright $title$\par}
+$if(shorttitle)$
 \vspace{0.10in}
-{\sffamily\bfseries\fontsize{20}{25}\selectfont\color{Accent}\raggedright CVS-1, CVS-2, and CVS-3\par}
+{\sffamily\bfseries\fontsize{18}{23}\selectfont\color{Accent}\raggedright $shorttitle$ Technical Whitepaper\par}
+$endif$
 \vspace{0.24in}
 {\sffamily\large\color{Muted}\raggedright $subtitle$\par}
 \vspace{0.35in}

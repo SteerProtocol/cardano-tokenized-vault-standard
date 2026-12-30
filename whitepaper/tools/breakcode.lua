@@ -1,41 +1,63 @@
 -- Pandoc Lua filter for CVS Whitepaper PDF typography:
 -- 1. Inserts soft break opportunities inside inline monospace spans so long
---    on-chain identifiers wrap cleanly inside narrow table columns.
+--    on-chain identifiers wrap cleanly inside narrow table columns, without
+--    splitting numeric thousands separators (e.g. 5,000) or short file
+--    extensions (e.g. schema.json, AUDIT_HANDOFF.md).
 -- 2. Auto-balances pipe-table column widths based on actual cell text lengths
 --    so label/operation columns never get squished by 1-digit numeric columns.
--- 3. Attaches italic *Table N: ...* paragraphs cleanly beneath tables without
---    orphaning across page breaks.
+-- 3. Attaches italic *Table N: ...* and *Figure N: ...* paragraphs cleanly to
+--    their preceding Table / Figure blocks so LaTeX renders a single crisp
+--    numbered caption without orphans or duplicate captions.
 -- 4. Rewrites figures/svg/*.svg -> figures/pdf/*.pdf for pure vector embedding.
 
-local function escape_latex(s)
-  local map = {
-    ["\\"] = "\\textbackslash{}",
-    ["{"]  = "\\{",
-    ["}"]  = "\\}",
-    ["$"]  = "\\$",
-    ["&"]  = "\\&",
-    ["#"]  = "\\#",
-    ["%"]  = "\\%",
-    ["_"]  = "\\_",
-    ["^"]  = "\\textasciicircum{}",
-    ["~"]  = "\\textasciitilde{}",
-  }
-  return (s:gsub("[\\{}$&#%%_^~]", map))
-end
+local LATEX_ESCAPE = {
+  ["\\"] = "\\textbackslash{}",
+  ["{"]  = "\\{",
+  ["}"]  = "\\}",
+  ["$"]  = "\\$",
+  ["&"]  = "\\&",
+  ["#"]  = "\\#",
+  ["%"]  = "\\%",
+  ["_"]  = "\\_",
+  ["^"]  = "\\textasciicircum{}",
+  ["~"]  = "\\textasciitilde{}",
+}
 
 function Code(el)
   if FORMAT ~= "latex" then
     return nil
   end
-  local escaped = escape_latex(el.text)
-  escaped = escaped:gsub("\\_", "\\_\\allowbreak{}")
-  escaped = escaped:gsub("%-", "-\\allowbreak{}")
-  escaped = escaped:gsub("%.", ".\\allowbreak{}")
-  escaped = escaped:gsub("/", "/\\allowbreak{}")
-  escaped = escaped:gsub("::", "::\\allowbreak{}")
-  escaped = escaped:gsub("%(", "(\\allowbreak{}")
-  escaped = escaped:gsub(",", ",\\allowbreak{}")
-  return pandoc.RawInline("latex", "\\cvscode{" .. escaped .. "}")
+  local s = el.text
+  local n = #s
+  local out = {}
+  for i = 1, n do
+    local ch = s:sub(i, i)
+    table.insert(out, LATEX_ESCAPE[ch] or ch)
+    if i < n then
+      if ch == "_" or ch == "-" or ch == "/" or ch == "(" then
+        table.insert(out, "\\allowbreak{}")
+      elseif ch == ":" and i >= 2 and s:sub(i - 1, i) == "::" then
+        table.insert(out, "\\allowbreak{}")
+      elseif ch == "," then
+        local prev = i > 1 and s:sub(i - 1, i - 1) or ""
+        local nxt = s:sub(i + 1, i + 1)
+        -- Keep numeric thousands separators intact (e.g., 5,000 or 100,500,000)
+        if not (prev:match("%d") and nxt:match("%d")) then
+          table.insert(out, "\\allowbreak{}")
+        end
+      elseif ch == "." then
+        local rest = s:sub(i + 1)
+        -- Keep decimals/versions (1.084208, v1.1.22) and short file extensions (.md, .json, .yaml, .cddl) intact
+        local is_digit = rest:match("^%d") ~= nil
+        local is_short_ext = rest:match("^[%a%d][%a%d]?[%a%d]?[%a%d]?[%a%d]?$") ~= nil
+          or rest:match("^[%a%d][%a%d]?[%a%d]?[%a%d]?[%a%d]?[^%w_]") ~= nil
+        if not is_digit and not is_short_ext then
+          table.insert(out, "\\allowbreak{}")
+        end
+      end
+    end
+  end
+  return pandoc.RawInline("latex", "\\cvscode{" .. table.concat(out) .. "}")
 end
 
 -- Auto-size table columns proportionally to content length (compact numeric cols)
@@ -99,8 +121,46 @@ function Table(tbl)
   return tbl
 end
 
--- Attach following *Table N: ...* caption paragraphs directly to their Table
--- as native Pandoc table captions so longtable NEVER orphans a caption!
+-- Helper: extract caption inlines from a trailing italic *Table N: ...* or *Figure N: ...* paragraph,
+-- stripping the leading "Table N: " / "Figure N: " prefix because LaTeX \caption adds it automatically.
+local function extract_caption_inlines(para_blk, kind)
+  if para_blk.t ~= "Para" then
+    return nil
+  end
+  if #para_blk.content ~= 1 or para_blk.content[1].t ~= "Emph" then
+    return nil
+  end
+  local txt = pandoc.utils.stringify(para_blk.content[1])
+  if not txt:match("^" .. kind .. " %d+:") then
+    return nil
+  end
+  local stripped_inlines = {}
+  local removed = false
+  for _, inl in ipairs(para_blk.content[1].content) do
+    if not removed and inl.t == "Str" then
+      if inl.text == kind then
+        -- skip "Table" / "Figure"
+      elseif inl.text:match("^%d+:$") then
+        removed = true
+      else
+        table.insert(stripped_inlines, inl)
+      end
+    elseif not removed and inl.t == "Space" then
+      -- skip space between kind and "N:"
+    else
+      if removed and #stripped_inlines == 0 and inl.t == "Space" then
+        -- skip leading space after "N:"
+      else
+        table.insert(stripped_inlines, inl)
+      end
+    end
+  end
+  return stripped_inlines
+end
+
+-- Attach following *Table N: ...* and *Figure N: ...* caption paragraphs directly
+-- to their Table / Figure blocks so LaTeX renders ONE crisp numbered caption
+-- without orphans or duplicate captions (while GitHub Markdown still shows the italic line).
 function Blocks(blocks)
   if FORMAT ~= "latex" then
     return nil
@@ -109,40 +169,12 @@ function Blocks(blocks)
   local i = 1
   while i <= #blocks do
     local blk = blocks[i]
-    if blk.t == "Table" and i < #blocks and blocks[i + 1].t == "Para" then
-      local nxt = blocks[i + 1]
-      if #nxt.content == 1 and nxt.content[1].t == "Emph" then
-        local txt = pandoc.utils.stringify(nxt.content[1])
-        if txt:match("^Table %d+:") then
-          -- Strip leading "Table N: " because LaTeX \caption adds "Table N:" automatically
-          local stripped_inlines = {}
-          local removed = false
-          for _, inl in ipairs(nxt.content[1].content) do
-            if not removed and inl.t == "Str" then
-              if inl.text == "Table" then
-                -- skip "Table"
-              elseif inl.text:match("^%d+:$") then
-                removed = true
-              else
-                table.insert(stripped_inlines, inl)
-              end
-            elseif not removed and inl.t == "Space" then
-              -- skip space between "Table" and "N:"
-            else
-              if removed and #stripped_inlines == 0 and inl.t == "Space" then
-                -- skip leading space after "N:"
-              else
-                table.insert(stripped_inlines, inl)
-              end
-            end
-          end
-          blk.caption = pandoc.Caption({pandoc.Plain(stripped_inlines)})
-          table.insert(out, blk)
-          i = i + 2
-        else
-          table.insert(out, blk)
-          i = i + 1
-        end
+    if (blk.t == "Table" or blk.t == "Figure") and i < #blocks then
+      local cap_inlines = extract_caption_inlines(blocks[i + 1], blk.t)
+      if cap_inlines then
+        blk.caption = pandoc.Caption({pandoc.Plain(cap_inlines)})
+        table.insert(out, blk)
+        i = i + 2
       else
         table.insert(out, blk)
         i = i + 1
@@ -190,9 +222,10 @@ function Figure(el)
   )
 end
 
--- Execute Table width sizing BEFORE Code converts inlines into RawInline latex
--- so pandoc.utils.stringify(cell) measures code-heavy columns accurately.
+-- Pass 1: Size Table columns BEFORE Code converts inlines, and attach trailing
+--         *Table N:* / *Figure N:* captions BEFORE Figure converts to RawBlock.
+-- Pass 2: Format inline Code spans and emit LaTeX figure environments.
 return {
-  { Table = Table },
-  { Blocks = Blocks, Code = Code, Figure = Figure },
+  { Table = Table, Blocks = Blocks },
+  { Code = Code, Figure = Figure },
 }

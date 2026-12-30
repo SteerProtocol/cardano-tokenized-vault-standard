@@ -7,11 +7,6 @@ import UniformTypeIdentifiers
 
 // MARK: - Declarative Vector Spec Types
 
-struct ColorSpec: Decodable {
-    let hex: String
-    let alpha: Double?
-}
-
 struct DrawOp: Decodable {
     let op: String
     // Geometry
