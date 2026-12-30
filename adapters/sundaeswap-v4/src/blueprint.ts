@@ -1,5 +1,7 @@
-// Pure-TS Blueprint Loader, UPLC Parameterizer & Canonical Single/Double-CBOR Plutus V3 Normalizer
+// Blueprint Loader, UPLC Parameterizer & Canonical Single/Double-CBOR Plutus V3 Normalizer
 // for `sundaeswap_v4_adapter`, `sundaeswap_v4_valuation`, and SundaeSwap V4 `order.spend`.
+// Browser/edge-compatible ESM using `@cvs/schemas` UPLC parameterization (`applyUplcParams`),
+// with optional Node `node:fs/promises` loading for `file:` blueprint URLs.
 
 import {
   bytesToHex,
@@ -14,6 +16,7 @@ import {
   assertHex28,
   hashPlutusV3Script,
   loadCvsBlueprint,
+  unwrapCborByteString,
   type AppliedScript,
   type Cip57Blueprint,
   type CvsBlueprintIndex,
@@ -95,7 +98,7 @@ function applyValidatorParams(
   return applied;
 }
 
-/** Instantiate Plutus V3 `sundaeswap_v4_adapter(config, expected_managed_logic)` via pure-TS UPLC parameterization. */
+/** Instantiate Plutus V3 `sundaeswap_v4_adapter(config, expected_managed_logic)` via `@cvs/schemas` `applyUplcParams`. */
 export function applySundaeV4Adapter(
   blueprint: SundaeV4BlueprintInput,
   config: SundaeV4Config,
@@ -108,7 +111,7 @@ export function applySundaeV4Adapter(
   ]);
 }
 
-/** Instantiate Plutus V3 `sundaeswap_v4_valuation(poolConfig)` via pure-TS UPLC parameterization. */
+/** Instantiate Plutus V3 `sundaeswap_v4_valuation(poolConfig)` via `@cvs/schemas` `applyUplcParams`. */
 export function applySundaeV4Valuation(
   blueprint: SundaeV4BlueprintInput,
   poolConfig: SundaeV4PoolConfig,
@@ -139,34 +142,12 @@ export function applySundaeV4Scripts(
   return { adapter, valuation, poolConfig };
 }
 
-function readCanonicalCborBytesItem(
-  raw: Uint8Array,
-): { readonly inner: Uint8Array; readonly consumed: number } | null {
-  if (raw.length === 0) return null;
-  const b0 = raw[0]!;
-  if ((b0 & 0xe0) !== 0x40) return null;
-  const ai = b0 & 0x1f;
-  let len = 0;
-  let header = 1;
-  if (ai < 24) {
-    len = ai;
-  } else if (ai === 24 && raw.length >= 2) {
-    len = raw[1]!;
-    if (len < 24) return null; // non-canonical
-    header = 2;
-  } else if (ai === 25 && raw.length >= 3) {
-    len = (raw[1]! << 8) | raw[2]!;
-    if (len < 256) return null; // non-canonical
-    header = 3;
-  } else if (ai === 26 && raw.length >= 5) {
-    len = ((raw[1]! << 24) >>> 0) + (raw[2]! << 16) + (raw[3]! << 8) + raw[4]!;
-    if (len < 65_536) return null; // non-canonical
-    header = 5;
-  } else {
+function tryUnwrapCborByteString(raw: Uint8Array): Uint8Array | null {
+  try {
+    return unwrapCborByteString(raw);
+  } catch {
     return null;
   }
-  if (header + len !== raw.length) return null;
-  return { inner: raw.subarray(header, header + len), consumed: header + len };
 }
 
 /**
@@ -180,24 +161,24 @@ export function normalizeSundaeV4PlutusV3Script(
   expectedHash?: Hash28,
 ): { readonly compiledBytes: Uint8Array; readonly compiledHex: HexString; readonly hash: Hash28 } {
   const raw = hexToBytes(scriptHex);
-  const outer = readCanonicalCborBytesItem(raw);
-  if (!outer || outer.inner.length === 0) {
+  const outer = tryUnwrapCborByteString(raw);
+  if (!outer || outer.length === 0) {
     throw new Error(
       "normalizeSundaeV4PlutusV3Script: input must be a non-empty canonical CBOR definite byte string",
     );
   }
-  const doubleInner = readCanonicalCborBytesItem(outer.inner);
+  const doubleInner = tryUnwrapCborByteString(outer);
   let singleBytes: Uint8Array;
   if (doubleInner !== null) {
-    if (doubleInner.inner.length === 0) {
+    if (doubleInner.length === 0) {
       throw new Error("normalizeSundaeV4PlutusV3Script: unwrapped Plutus V3 FLAT payload is empty");
     }
-    if (readCanonicalCborBytesItem(doubleInner.inner) !== null) {
+    if (tryUnwrapCborByteString(doubleInner) !== null) {
       throw new Error(
         "normalizeSundaeV4PlutusV3Script: triple-or-more CBOR-wrapped script is rejected",
       );
     }
-    singleBytes = outer.inner;
+    singleBytes = outer;
   } else {
     singleBytes = raw;
   }

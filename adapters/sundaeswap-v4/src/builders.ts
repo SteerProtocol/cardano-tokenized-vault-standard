@@ -1,4 +1,4 @@
-// Pure-TS SundaeSwap V4 Tier-2 `PositionSlot` 2-Hop TxPlan Builders composing over `@cvs/tx`.
+// SundaeSwap V4 Tier-2 `PositionSlot` 2-Hop TxPlan Builders composing over `@cvs/tx`.
 // Covers all 8 lifecycle flows (zero fund lock in any health state):
 // 1.  `buildSundaeV4BuyOrderTx`            — Buy Hop 1 (`Allocate`, mint beacon `+1`)
 // 2.  `buildSundaeV4ReconcileBuyTx`        — Buy Hop 2a (`Rebalance`, receipt -> StateDatum, burn `-1`)
@@ -8,7 +8,7 @@
 // 6.  `buildSundaeV4CancelSellTx`          — Sell Hop 2b (`Rebalance`, Healthy cancel of Sell `order.spend` `Constr 0 []`)
 // 7a. `buildSundaeV4RepostSellTx`          — Sell Hop 2c (`Unwind(0, Some, Some)`, all-health cancel + atomic re-post with lower `minOut`)
 // 7b. `buildSundaeV4LiquidateBuyReceiptTx` — Buy Receipt Liquidation (`Unwind(0, Some, Some)`, all-health scooped Buy receipt -> Sell order)
-// STRICT: Zero Node globals, zero WASM.
+// Browser/edge-compatible ESM (no Node built-ins).
 
 import {
   validPosixMs,

@@ -1,6 +1,6 @@
-// Pure-TS SundaeSwap V4 PlutusData codecs (`BasicOrder`, `Pool`, `PositionSlotDatum`),
+// SundaeSwap V4 PlutusData codecs (`BasicOrder`, `Pool`, `PositionSlotDatum`),
 // deterministic `slot_id` derivation, and orientation-safe single-band CLMM math + solver.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/edge-compatible ESM (no Node built-ins).
 
 import {
   blake2b256,

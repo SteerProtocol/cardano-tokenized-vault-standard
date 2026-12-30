@@ -1,5 +1,5 @@
 // @cvs/adapter-sundaeswap-v4 — Isolated CVS-3 SundaeSwap V4 Tier-2 PositionSlot Reference Adapter
-// Pure TypeScript (zero Node globals except optional file blueprint loader, zero WASM).
+// Browser/edge-compatible ESM using `@cvs/schemas` UPLC parameterization (`applyUplcParams`) and optional Node `fs` blueprint loading.
 
 export {
   SUNDAE_V4_ADAPTER_VALIDATOR_ID,
@@ -68,8 +68,11 @@ export {
 } from "./datums.ts";
 
 export {
-  PREVIEW_USDR_V4_ADAPTER_CONFIG,
-  PREVIEW_USDR_V4_POOL_BASE_CONFIG,
+  SUNDAESWAP_V4_PREVIEW_PRESETS,
+  type SundaeV4PreviewMarketPreset,
+} from "./preview-presets.ts";
+
+export {
   SUNDAE_V4_CANCEL_REDEEMER,
   SUNDAE_V4_POOL_NFT_PREFIX,
   SUNDAE_V4_UNIT_REDEEMER,

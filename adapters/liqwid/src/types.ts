@@ -1,5 +1,5 @@
 // Isolated CVS-3 Liqwid V2 qToken Adapter Domain Types & Typed Errors.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/edge-compatible ESM (no Node built-ins).
 
 import {
   pdConstr,

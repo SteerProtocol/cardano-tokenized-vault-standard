@@ -1,7 +1,7 @@
 // Advisory Liqwid V2 GraphQL Reader (Strictly Off-Chain Discovery / UX Metadata).
 // SECURITY INVARIANT: GraphQL output is NEVER trusted for transaction pricing, exchange rates,
 // or script hashes — callers MUST authenticate on-chain `MarketState` and `MarketParams` datums!
-// STRICT: Zero Node globals, zero WASM.
+// Browser/edge-compatible ESM (no Node built-ins).
 
 import type { Hash28, HexString } from "@cvs/core";
 

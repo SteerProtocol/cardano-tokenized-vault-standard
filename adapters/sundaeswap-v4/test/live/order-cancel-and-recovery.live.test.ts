@@ -26,10 +26,12 @@ import {
   type LivePreviewContext,
 } from "@cvs/testing/live";
 import {
-  PREVIEW_USDR_V4_ADAPTER_CONFIG,
+  SUNDAESWAP_V4_PREVIEW_PRESETS,
   buildSundaeV4BuyOrderTx,
   buildSundaeV4CancelBuyTx,
 } from "../../src/index.ts";
+
+const { adapterConfig: PREVIEW_USDR_V4_ADAPTER_CONFIG } = SUNDAESWAP_V4_PREVIEW_PRESETS.usdrAda;
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const PREVIEW_FIXTURE_PATH = resolve(TEST_DIR, "../fixtures/preview-v4-usdr.json");

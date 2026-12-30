@@ -1,5 +1,5 @@
 // Official Liqwid v6 Registry Parser, Single/Double-CBOR Normalizer & Fail-Closed Plutus V2 Hash Verifier.
-// STRICT: Zero Node globals, zero WASM (pure fetch + Uint8Array).
+// Browser/edge-compatible ESM (no Node built-ins; uses standard fetch + Uint8Array).
 
 import {
   bytesToHex,

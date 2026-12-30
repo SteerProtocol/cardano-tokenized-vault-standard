@@ -1,6 +1,6 @@
-// Pure-TS Blueprint Loader & UPLC Parameterizer for `liqwid_adapter` and `liqwid_valuation`.
-// Browser-safe: accepts explicit `Cip57Blueprint` / JSON string / `CvsBlueprintIndex`,
-// plus an async default loader for `contracts/plutus.json`.
+// Blueprint Loader & UPLC Parameterizer for `liqwid_adapter` and `liqwid_valuation`.
+// Browser/edge-compatible ESM using `@cvs/schemas` UPLC parameterization (`applyUplcParams`),
+// with optional Node `node:fs/promises` loading for `file:` blueprint URLs.
 
 import { pdBytes, type Hash28, type PlutusData } from "@cvs/core";
 import {
@@ -88,7 +88,7 @@ function applyValidatorParams(
   return applied;
 }
 
-/** Instantiate Plutus V3 `liqwid_adapter(config, expected_managed_logic)` via pure-TS UPLC parameterization. */
+/** Instantiate Plutus V3 `liqwid_adapter(config, expected_managed_logic)` via `@cvs/schemas` `applyUplcParams`. */
 export function applyLiqwidAdapter(
   blueprint: LiqwidBlueprintInput,
   config: LiqwidMarketConfig,
@@ -101,7 +101,7 @@ export function applyLiqwidAdapter(
   ]);
 }
 
-/** Instantiate Plutus V3 `liqwid_valuation(config)` via pure-TS UPLC parameterization. */
+/** Instantiate Plutus V3 `liqwid_valuation(config)` via `@cvs/schemas` `applyUplcParams`. */
 export function applyLiqwidValuation(
   blueprint: LiqwidBlueprintInput,
   config: LiqwidMarketConfig,

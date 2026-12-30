@@ -1,6 +1,6 @@
 // Mode 1 Deterministic Valuation Envelope Builder for `liqwid_valuation.ak`.
 // Supports both `AssetPrice` (Tag 0) and `PortfolioNAV(OnChainSnapshot)` (Tag 1).
-// STRICT: Zero Node globals, zero WASM.
+// Browser/edge-compatible ESM (no Node built-ins).
 
 import {
   CVS_MAGIC_HEX,

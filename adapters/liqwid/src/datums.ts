@@ -1,6 +1,6 @@
-// Pure-TS CBOR / PlutusData Codecs & Exact Integer Math for Liqwid V2 Markets.
+// CBOR / PlutusData Codecs & Exact Integer Math for Liqwid V2 Markets.
 // Verified 1-to-1 against Mainnet Liqwid V2 captures & `contracts/lib/liqwid/{types,market}.ak`.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/edge-compatible ESM (no Node built-ins).
 
 import {
   decodePlutusData,

@@ -1,8 +1,8 @@
-// Pure-TS Mode 1 Deterministic Valuation Envelope Builder for `sundaeswap_v4_valuation.ak`.
+// Mode 1 Deterministic Valuation Envelope Builder for `sundaeswap_v4_valuation.ak`.
 // Mirrors every on-chain check: Pool NFT / action 100 / band & fee config hashes / canonical
 // `(res0, res1, underlyingIsTok0)` orientation / effectiveMaxAge / Tier-1 exhaustiveness /
 // duplicate slotId rejection / cumulative CLMM price impact across all 4 Tier-2 slot states.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/edge-compatible ESM (no Node built-ins).
 
 import {
   CVS_MAGIC_HEX,

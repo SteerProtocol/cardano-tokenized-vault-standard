@@ -54,8 +54,7 @@ import {
   type UplcEvaluationRecord,
 } from "@cvs/testing";
 import {
-  PREVIEW_USDR_V4_ADAPTER_CONFIG,
-  PREVIEW_USDR_V4_POOL_BASE_CONFIG,
+  SUNDAESWAP_V4_PREVIEW_PRESETS,
   SUNDAE_V4_CANCEL_REDEEMER,
   applySundaeV4Adapter,
   applySundaeV4Scripts,
@@ -109,9 +108,6 @@ interface PreviewFixture {
     }[];
     readonly inlineDatumHex: string;
   };
-  readonly historicalOrder: {
-    readonly inlineDatumHex: string;
-  };
   readonly band: {
     readonly lo: string;
     readonly hi: string;
@@ -124,6 +120,11 @@ interface PreviewFixture {
     readonly equivalentLovelaceAtCheckedState: string;
   };
 }
+
+const {
+  adapterConfig: PREVIEW_USDR_V4_ADAPTER_CONFIG,
+  poolBaseConfig: PREVIEW_USDR_V4_POOL_BASE_CONFIG,
+} = SUNDAESWAP_V4_PREVIEW_PRESETS.usdrAda;
 
 const FIXTURE = JSON.parse(
   readFileSync(new URL("./fixtures/preview-v4-usdr.json", import.meta.url), "utf8"),

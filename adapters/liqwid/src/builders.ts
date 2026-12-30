@@ -1,5 +1,5 @@
-// Pure-TS Liqwid V2 Atomic Allocate & Unwind TxPlan Builders composing over `@cvs/tx`.
-// STRICT: Zero Node globals, zero WASM.
+// Liqwid V2 Atomic Allocate & Unwind TxPlan Builders composing over `@cvs/tx`.
+// Browser/edge-compatible ESM (no Node built-ins).
 
 import { validPosixMs, type Asset, type Hash28, type OutputReference } from "@cvs/core";
 import {

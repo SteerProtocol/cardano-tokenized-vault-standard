@@ -90,9 +90,9 @@ function captureToUtxo(c: CaptureUtxo): Utxo {
 }
 
 // Real Mainnet ADA Market UTxOs & Plutus V2 Scripts loaded strictly from adapter fixtures
-const SUPPLY_ACTION_UTXO = captureToUtxo(CAPTURES.supply_ada.inputs[1]!);
-const SUPPLY_STATE_UTXO = captureToUtxo(CAPTURES.supply_ada.ref_inputs[1]!);
-const SUPPLY_PARAMS_UTXO = captureToUtxo(CAPTURES.supply_ada.ref_inputs[2]!);
+const SUPPLY_ACTION_UTXO = captureToUtxo(CAPTURES.supply_ada.inputs[0]!);
+const SUPPLY_STATE_UTXO = captureToUtxo(CAPTURES.supply_ada.ref_inputs[0]!);
+const SUPPLY_PARAMS_UTXO = captureToUtxo(CAPTURES.supply_ada.ref_inputs[1]!);
 const REDEEM_STATE_UTXO = captureToUtxo(CAPTURES.redeem_ada.ref_inputs[0]!);
 const ACTION_SCRIPT_CBOR = REF_SCRIPTS["70b23fa72b7da87997d971f916150e17fbe2c4adfc209123338e1060a8f1ea4b#0"]!.ref_script;
 const QTOKEN_SCRIPT_CBOR = REF_SCRIPTS["fc08d1ad4c5c700008ab72e8ecb9d4f7e09bd0e6a172f77cd4d5135b823c2e96#1"]!.ref_script;
@@ -621,7 +621,7 @@ describe("Liqwid Adapter Unit Tests — Suite 3: Codecs, v6 Registry, GraphQL & 
     };
     assert.deepEqual(decodeLiqwidMarketConfig(encodeLiqwidMarketConfig(usdmConfig)), usdmConfig);
 
-    const supplyOut = applyActionDelta(decodeLiqwidActionDatum(CAPTURES.supply_ada.inputs[1]!.datum!), 100_000_000n, 4_720_706_638n);
+    const supplyOut = applyActionDelta(decodeLiqwidActionDatum(CAPTURES.supply_ada.inputs[0]!.datum!), 100_000_000n, 4_720_706_638n);
     assert.deepEqual(decodePlutusDataHex(encodePlutusDataHex(encodeLiqwidActionDatum(supplyOut))), decodePlutusDataHex(CAPTURES.supply_ada.outputs[0]!.datum!));
     const redeemOut = applyActionDelta(decodeLiqwidActionDatum(CAPTURES.redeem_ada.inputs[0]!.datum!), -99_999_998n, -4_720_665_976n);
     assert.deepEqual(decodePlutusDataHex(encodePlutusDataHex(encodeLiqwidActionDatum(redeemOut))), decodePlutusDataHex(CAPTURES.redeem_ada.outputs[0]!.datum!));

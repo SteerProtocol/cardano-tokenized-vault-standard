@@ -1,5 +1,5 @@
 // Liqwid V2 Action UTxO Liquidity Selection & Full-Unwind Planner (`MarketParams.minValue` safe).
-// STRICT: Zero Node globals, zero WASM.
+// Browser/edge-compatible ESM (no Node built-ins).
 
 import { compareOutRef, type Asset } from "@cvs/core";
 import { assertHex28 } from "@cvs/schemas";
