@@ -1,7 +1,7 @@
 // CIP-113 Programmable Token address validation, companion custody, escrow routing,
 // and Plutus V3 redeemer/context helpers (CVS-ECOSYSTEM §4).
 // Mirrors `lib/cvs/cip113.ak` and `lib/cvs/custody.ak` verbatim.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import {
   CIP67_FT_PREFIX_HEX,
@@ -63,7 +63,7 @@ export function validPlbAddress(
 }
 
 /**
- * Non-throwing check mirroring `lib/cvs/cip113.ak::valid_cip113_recipient` (lines 38-48):
+ * Non-throwing check mirroring `lib/cvs/cip113.ak::valid_cip113_recipient`:
  * - If `recipient.paymentCredential == Script(plBase)`: must satisfy `validPlbAddress`.
  * - Else: `recipient.paymentCredential` must not equal `Script(forbiddenVaultId)` (when supplied).
  */

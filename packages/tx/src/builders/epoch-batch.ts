@@ -1,6 +1,6 @@
 // CVS-WIRE-3 Tier-2 Pro-Rata Epoch Draining Batch Builder (`CVS-ASYNC.md §7.3–§7.4`).
 // Delegates from `buildSettleBatchTx` whenever `state.epoch !== null`.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import {
   CVS_MAGIC_HEX, CVS_WIRE_VERSION, MAX_BATCH_HARD_CAP, MODE_ASYNC_ENTRY, MODE_ASYNC_EXIT,
@@ -168,14 +168,14 @@ function pushRemainderOutputs(spec: {
 
 /**
  * Build a Tier-2 pro-rata epoch draining `batch_logic` transaction (`CVS-ASYNC.md §7.3–§7.4`).
- * Skips Valuation v2, NAV circuit breaker, and management/HWM fee accrual; prices all requests
+ * Skips Valuation v1, NAV circuit breaker, and management/HWM fee accrual; prices all requests
  * against `(ep.lockedEpochX, ep.lockedEpochY)` and splits partial redemptions with exact
  * remainder `RequestDatum` (+ CIP-113 `RequestEscrowDatum`) outputs.
  */
 export function buildEpochSettleBatchTx(p: SettleBatchParams): TxPlan {
   const { config, state } = p;
   if (config.modules.batchLogic === null || config.modules.claimScript === null || config.modules.epochLogic === null) {
-    throw new Error("Tier-2 Epoch.SettleBatch requires batchLogic, claimScript, and epochLogic modules");
+    throw new Error("Epoch.SettleBatch requires batchLogic, claimScript, and epochLogic modules");
   }
   assertStateConfigAndSequence(config, state, "Epoch.SettleBatch");
   if (state.epoch === null) throw new Error("Epoch.SettleBatch requires state.epoch != null");

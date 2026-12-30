@@ -1,5 +1,5 @@
 // Browser/Edge-safe typed `fetch` OpenAPI v1 Client for `@cvs/indexer` (CVS-ECOSYSTEM §5.2 & §6.3).
-// Implements all 10 normative v1 endpoints, fail-closed `409 BASIS_MISMATCH` handling with opt-in
+// Implements all 11 normative v1 endpoints, fail-closed `409 BASIS_MISMATCH` handling with opt-in
 // pinned-key retry, hardened cursor pagination, and atomic local `@cvs/core` sync quote verification.
 // STRICT: Zero Node globals, zero WASM.
 
@@ -785,8 +785,8 @@ export class CvsClient {
     } finally {
       cleanup?.();
     }
-    let parsed: unknown = undefined;
-    let parseError: unknown = undefined;
+    let parsed: unknown;
+    let parseError: unknown;
     if (text.length > 0) {
       try {
         parsed = JSON.parse(text);
@@ -1097,7 +1097,7 @@ export class CvsClient {
     const limit = validateLimit(opts.pageLimit ?? 50);
     const maxPages = opts.maxPages !== undefined ? validateMaxPages(opts.maxPages) : undefined;
     const seenCursors = new Set<string>();
-    let cursor: string | undefined = undefined;
+    let cursor: string | undefined;
     let pages = 0;
 
     while (true) {

@@ -1,5 +1,5 @@
 // Pure CIP-57 `plutus.json` Blueprint Loader & Script-Hash Indexer (CVS-ECOSYSTEM §5.2).
-// STRICT: Zero Node globals, zero WASM (accepts parsed JSON object or string).
+// Browser/Edge-safe: zero Node built-ins (accepts parsed JSON object or string; UPLC helpers in `@cvs/schemas` use `@lucid-evolution/uplc` WASM).
 
 import { hexToBytes, type Hash28, type ModuleSet } from "@cvs/core";
 import { assertHex28 } from "./datums.ts";

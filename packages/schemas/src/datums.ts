@@ -1,6 +1,6 @@
 // Exact CVS-WIRE-3 PlutusData encoders/decoders for ALL primitive types, Datums Tags 0..7,
 // ValuationEnvelope, and CIP-68 (100) metadata datum (matches wire.cddl & lib/cvs/types.ak 1-to-1).
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins (`@cvs/schemas` UPLC helpers use `@lucid-evolution/uplc` WASM).
 
 import {
   CVS_MAGIC_HEX,
@@ -1505,7 +1505,7 @@ export interface Cip68VaultMetadata {
   readonly factoryPolicy: Hash28 | null;
   readonly extra?: PlutusData;
   readonly extraEntries?: readonly (readonly [string, PlutusData])[];
-  /** Lossless non-UTF-8 binary extension keys (permitted by `cip68.ak:83-102`). */
+  /** Lossless non-UTF-8 binary extension keys (permitted by `cip68.ak`). */
   readonly extraRawEntries?: readonly (readonly [Uint8Array, PlutusData])[];
 }
 

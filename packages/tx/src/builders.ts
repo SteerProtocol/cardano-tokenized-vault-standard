@@ -1,11 +1,11 @@
-// Complete CVS-WIRE-3 Transaction Plan Builders (100% Milestone 1 Validator Coverage):
+// Complete CVS-WIRE-3 Transaction Plan Builders (Full Validator Coverage):
 // - Genesis (InitializeVault + CIP-68 + CIP-113 companion custody + optional Factory & CIP-113 issuance)
 // - Sync ERC-4626 (Deposit, Mint, Withdraw, Redeem — ZERO fee_output on user txs!)
 // - Async ERC-7540 (SubmitRequest, CancelRequest, ExpiryRefund, RecoverRequestEscrow, SettleBatch, DeliverClaims)
 // - Admin & Lifecycle (CollectFees Cash/Shares, TopUpReserve, SetPause, SetHealth, InsolventWipeoutRedeem,
 //   Recapitalize, ProposeUpdate, ExecuteUpdate, CancelUpdate, FinalizeClose, UpdateMetadata)
 // - Factory & Registry (InitRegistry, UpdateRegistry)
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import {
   CVS_MAGIC_HEX,
@@ -127,15 +127,13 @@ import {
   type Value,
 } from "./adapter.ts";
 import {
+  encodeConwayTransaction,
+  encodeConwayTxOutputsCbor,
   posixMsToSlot,
   slotToPosixMs,
   snapValidityRangeToSlots,
-  type SlotConfig,
-} from "./blaze.ts";
-import {
-  encodeConwayTransaction,
-  encodeConwayTxOutputsCbor,
   type CardanoNetworkId,
+  type SlotConfig,
 } from "./conway-cbor.ts";
 import {
   addressesEqual,
@@ -471,6 +469,8 @@ export interface RoleAuthWitnessTarget {
  * Apply one or more `RoleAuthWitness` entries (plus optional legacy key signer hashes) to a mutable
  * transaction builder context. MUST be called AFTER all fixed-index outputs have been pushed so
  * `CapabilityNft` return outputs are appended strictly at the END of `outputs`.
+ *
+ * @param legacySigners - @deprecated Pass `{ kind: "Key", vkh }` entries via `auth` instead.
  */
 export function applyRoleAuthWitness(
   target: RoleAuthWitnessTarget,
@@ -596,7 +596,7 @@ export function applyRoleAuthWitness(
 }
 
 /**
- * Unified Valuation v2 transaction input (`CVS-MANAGED §3`, `lib/cvs/valuation.ak`).
+ * Unified Valuation v1 transaction input (`CVS-MANAGED §3`, `lib/cvs/valuation.ak`).
  */
 export interface ValuationTxInput {
   readonly envelope: ValuationEnvelope;
@@ -1108,6 +1108,7 @@ export interface InitializeVaultParams {
     readonly factoryPolicy: Hash28;
     readonly templateVersion: bigint;
     readonly registryRef: OutputReference;
+    /** @deprecated Use `deployerAuth` instead. */
     readonly deployerSigner?: Hash28;
     readonly deployerAuth?: RoleAuthWitness | readonly RoleAuthWitness[];
   };
@@ -1117,7 +1118,7 @@ export interface InitializeVaultParams {
   readonly companionLovelace?: bigint;
   /** Register `shareProfile.issuanceLogic` stake credential during genesis (CIP-113 shares) */
   readonly registerIssuanceLogic?: boolean;
-  /** Invoke `shareProfile.issuanceLogic` withdraw-zero during genesis for atomic CIP-113 RegistryInsert (`cip113_issuance.ak:78-95`) */
+  /** Invoke `shareProfile.issuanceLogic` withdraw-zero during genesis for atomic CIP-113 RegistryInsert (`cip113_issuance.ak`) */
   readonly atomicRegistryInsert?: boolean;
   readonly cip113?: Cip113TxContext;
   readonly txLower?: bigint;
@@ -1506,7 +1507,7 @@ export function buildSyncTx(p: SyncTxParams): TxPlan {
     p.globalRefs?.syncLogic,
   ];
 
-  // Resolve pre-fee total equity E_0 & per-share virtual NAV circuit breaker (`sync_logic.ak:109-155`)
+  // Resolve pre-fee total equity E_0 & per-share virtual NAV circuit breaker (`sync_logic.ak`)
   const owed0 = owedFeesOf(state.fees);
   let e0: bigint;
   if (terms.accountingProfile.kind === "DirectCustody") {
@@ -1581,7 +1582,7 @@ export function buildSyncTx(p: SyncTxParams): TxPlan {
     txLower,
   );
 
-  // Quote & slippage checks (`sync_logic.ak:173-236`)
+  // Quote & slippage checks (`sync_logic.ak`)
   let q;
   switch (op.kind) {
     case "Deposit":
@@ -1701,7 +1702,7 @@ export function buildSyncTx(p: SyncTxParams): TxPlan {
         : updated;
   }
 
-  // Validate CIP-113 recipient address upfront (mirrors sync_logic.ak:345-366)
+  // Validate CIP-113 recipient address upfront (mirrors sync_logic.ak)
   if (isEntry && terms.shareProfile.kind === "Cip113Programmable") {
     if (
       !validPlbAddress(
@@ -1884,11 +1885,11 @@ export function buildSubmitRequestTx(p: SubmitRequestParams): TxPlan {
   }
   if (config.modules.epochLogic !== null) {
     if (epochId === null) {
-      throw new Error("SubmitRequest: Tier-2 epoch vault requires non-null epochId");
+      throw new Error("SubmitRequest: epoch-enabled vault requires a non-null epochId");
     }
   } else if (epochId !== null || allowPartialFill) {
     throw new Error(
-      "SubmitRequest: Tier-1 vault (epochLogic == null) forbids epochId != null and allowPartialFill == true",
+      "SubmitRequest: full-fill async vault (epochLogic == null) does not support epochId or allowPartialFill",
     );
   }
 
@@ -2016,6 +2017,7 @@ export interface RecoverRequestParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   /** Uniform signer list alias (merged with `controllerSigner` when both are provided). */
   readonly signers?: readonly Hash28[];
+  /** @deprecated Use `signers` (or `auth`) instead. */
   readonly controllerSigner?: Hash28;
   readonly cip113Protocol?: Cip113ProtocolRef;
   readonly cip113?: Cip113AssetContext;
@@ -2118,7 +2120,7 @@ export function buildRecoverRequestTx(p: RecoverRequestParams): TxPlan {
 }
 
 /**
- * Standalone CIP-113 `RequestEscrowDatum` recovery item (`request_guard.ak:235-257`).
+ * Standalone CIP-113 `RequestEscrowDatum` recovery item (`request_guard.ak`).
  */
 export interface RecoverRequestEscrowItem {
   readonly escrowUtxo: Utxo;
@@ -2134,6 +2136,7 @@ export interface RecoverRequestEscrowParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   /** Uniform signer list alias (merged with `controllerSigners` when both are provided). */
   readonly signers?: readonly Hash28[];
+  /** @deprecated Use `signers` (or `auth`) instead. */
   readonly controllerSigners?: readonly Hash28[];
   readonly cip113Protocol?: Cip113ProtocolRef;
   readonly cip113Asset?: Cip113AssetContext;
@@ -2144,7 +2147,7 @@ export interface RecoverRequestEscrowParams {
 }
 
 /**
- * Batchable standalone CIP-113 `RequestEscrowDatum` recovery (`request_guard.ak:235-257`).
+ * Batchable standalone CIP-113 `RequestEscrowDatum` recovery (`request_guard.ak`).
  * Emits a unique `InlineDatum(escrowUtxo.ref)` refund output for each orphaned escrow UTxO.
  */
 export function buildRecoverRequestEscrowTx(p: RecoverRequestEscrowParams): TxPlan {
@@ -2284,6 +2287,7 @@ export interface SettleBatchParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   /** Uniform signer list alias (merged with `settlerSigners` when both are provided). */
   readonly signers?: readonly Hash28[];
+  /** @deprecated Use `signers` (or `auth`) instead. */
   readonly settlerSigners?: readonly Hash28[];
   readonly companionCustodyInputs?: readonly Utxo[];
   readonly valuation?: ValuationTxInput;
@@ -2302,7 +2306,7 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
     return buildEpochSettleBatchTx(p);
   }
   if (config.modules.epochLogic !== null) {
-    throw new Error("SettleBatch: Tier-2 vault (config.modules.epochLogic != null) requires state.epoch != null");
+    throw new Error("SettleBatch: epoch-enabled vault (config.modules.epochLogic != null) requires state.epoch != null");
   }
   if (config.modules.batchLogic === null || config.modules.claimScript === null) {
     throw new Error("Vault requires batchLogic and claimScript for async settlement");
@@ -2369,7 +2373,7 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
     p.globalRefs?.batchLogic,
   ];
 
-  // Valuation v2 & NAV circuit breaker (`batch_logic.ak:139-184`)
+  // Valuation v1 & NAV circuit breaker (`batch_logic.ak`)
   const owed0 = owedFeesOf(state.fees);
   let e0: bigint;
   if (terms.accountingProfile.kind === "DirectCustody") {
@@ -2511,7 +2515,9 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
       );
     }
     if (body.allowPartialFill || body.epochId !== null) {
-      throw new Error("Milestone 1 batch_logic rejects allowPartialFill and epochId != null");
+      throw new Error(
+        "Full-fill batch settlement does not support allowPartialFill or epochId; use epoch batch settlement for partial-fill epochs",
+      );
     }
     if (!validUQtyPos(body.offered) || !validUQtyPos(body.minimumOutput)) {
       throw new Error("Batch request offered and minimumOutput must be positive UQty");
@@ -2697,7 +2703,7 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
     }
   }
 
-  // Present-kind mode/pause/health gates (`batch_logic.ak:250-263`)
+  // Present-kind mode/pause/health gates (`batch_logic.ak`)
   const hasDeposits = sOutTotal > 0n;
   if (hasDeposits) {
     if (!depositsAllowedHealth) {
@@ -2719,7 +2725,7 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
     }
   }
 
-  // Settler reward output with stake anti-aliasing & ADA min-UTxO floor (`batch_logic.ak:349-364`)
+  // Settler reward output with stake anti-aliasing & ADA min-UTxO floor (`batch_logic.ak`)
   let settlerRewardOutput: number | null = null;
   if (settlerFeeTotal > 0n) {
     if (!p.settlerRewardAddress) {
@@ -2748,7 +2754,7 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
     });
   }
 
-  // Aggregate accounting, solvency, UQty bounds & maxBacking (`batch_logic.ak:276-296`)
+  // Aggregate accounting, solvency, UQty bounds & maxBacking (`batch_logic.ak`)
   if (sInTotal > state.economicSupply) {
     throw new Error(`Batch total redeemed shares (${sInTotal}) exceeds economicSupply (${state.economicSupply})`);
   }
@@ -3326,7 +3332,7 @@ export interface TopUpReserveParams {
 }
 
 /**
- * Permissionless storage reserve top-up (`admin_logic.ak:203-209`).
+ * Permissionless storage reserve top-up (`admin_logic.ak`).
  */
 export function buildTopUpReserveTx(p: TopUpReserveParams): TxPlan {
   const { config, state } = p;
@@ -3403,6 +3409,7 @@ export interface SetPauseParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   /** Uniform signer list alias (merged with `pauseSigners` when both are provided). */
   readonly signers?: readonly Hash28[];
+  /** @deprecated Use `signers` (or `auth`) instead. */
   readonly pauseSigners?: readonly Hash28[];
   readonly txLower?: bigint;
   readonly txUpper?: bigint;
@@ -3411,7 +3418,7 @@ export interface SetPauseParams {
 }
 
 /**
- * Bounded operational pause control (`admin_logic.ak:214-231`).
+ * Bounded operational pause control (`admin_logic.ak`).
  */
 export function buildSetPauseTx(p: SetPauseParams): TxPlan {
   const { config, state } = p;
@@ -3564,7 +3571,7 @@ export function buildInsolventWipeoutRedeemTx(params: InsolventWipeoutRedeemPara
     params.globalRefs?.adminLogic,
   ];
 
-  // Solvent Closing(_, false) dust-burn verification (`admin_logic.ak:341-380`)
+  // Solvent Closing(_, false) dust-burn verification (`admin_logic.ak`)
   if (state.health.kind === "Closing" && !state.health.insolvent) {
     if (txLower === null || txLower < state.health.closeAfter) {
       throw new Error(
@@ -3690,7 +3697,7 @@ export function buildInsolventWipeoutRedeemTx(params: InsolventWipeoutRedeemPara
     });
 
     // CIP-113 companion custody update ONLY when assetsOut > 0n!
-    // When assetsOut === 0n, Withdraw(Script(vaultId)) is STRICTLY omitted (`custody.ak:180-181`)!
+    // When assetsOut === 0n, Withdraw(Script(vaultId)) is STRICTLY omitted (`custody.ak`)!
     wireCompanionCustodyDelta({
       underlyingCip113: terms.underlyingCip113,
       underlying: terms.underlying,
@@ -3787,7 +3794,7 @@ export interface RecapitalizeParams {
 }
 
 /**
- * Permissionless vault recapitalization in `Impaired` or `Insolvent` health (`admin_logic.ak:444-473`).
+ * Permissionless vault recapitalization in `Impaired` or `Insolvent` health (`admin_logic.ak`).
  */
 export function buildRecapitalizeTx(p: RecapitalizeParams): TxPlan {
   const { config, state } = p;
@@ -3921,7 +3928,10 @@ export interface SetHealthParams {
   readonly newHealth: HealthState;
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   readonly signers?: readonly Hash28[];
-  /** Backwards-compatible alias for `signers` (merged when both are provided). */
+  /**
+   * Backwards-compatible alias for `signers` (merged when both are provided).
+   * @deprecated Use `signers` (or `auth`) instead.
+   */
   readonly adminSigners?: readonly Hash28[];
   readonly valuation?: ValuationTxInput;
   readonly txLower?: bigint;
@@ -4166,7 +4176,7 @@ function computeExactOutputMinLovelaceForValue(params: {
 }): bigint {
   if (params.coinsPerUtxoByte <= 0n) {
     throw new Error(
-      `computeProposeUpdateMinAddedLovelace: coinsPerUtxoByte must be positive (got ${params.coinsPerUtxoByte})`,
+      `computeExactOutputMinLovelaceForValue: coinsPerUtxoByte must be positive (got ${params.coinsPerUtxoByte})`,
     );
   }
   const normalizedAssets = params.assets
@@ -4250,6 +4260,7 @@ export interface ProposeUpdateParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   /** Uniform signer list alias (merged with `adminSigners` when both are provided). */
   readonly signers?: readonly Hash28[];
+  /** @deprecated Use `signers` (or `auth`) instead. */
   readonly adminSigners?: readonly Hash28[];
   readonly txLower: bigint;
   readonly txUpper: bigint;
@@ -4395,12 +4406,13 @@ export interface CancelUpdateParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   /** Uniform signer list alias (merged with `adminSigners` when both are provided). */
   readonly signers?: readonly Hash28[];
+  /** @deprecated Use `signers` (or `auth`) instead. */
   readonly adminSigners?: readonly Hash28[];
   readonly globalRefs?: GlobalReferenceScripts;
 }
 
 /**
- * Cancel a pending timelocked config update (`config_guard.ak:101-116`).
+ * Cancel a pending timelocked config update (`config_guard.ak`).
  */
 export function buildCancelUpdateTx(p: CancelUpdateParams): TxPlan {
   if (p.config.governance.admin === null) {
@@ -4464,7 +4476,7 @@ export interface ExecuteUpdateParams {
 }
 
 /**
- * Execute a matured timelocked configuration upgrade (`lifecycle_logic.ak:50-347`).
+ * Execute a matured timelocked configuration upgrade (`lifecycle_logic.ak`).
  * Enforces PV10 mutual exclusion (`configUtxo` spent in `inputs`, NEVER in `referenceInputs`),
  * optional factory active-template reference, `evalPause`, `fee_changed` crystallization & HWM init,
  * `managed`/`epoch` state transitions, and upgraded script/stake addresses.
@@ -4538,7 +4550,7 @@ export function buildExecuteUpdateTx(p: ExecuteUpdateParams): TxPlan {
     p.globalRefs?.lifecycleLogic,
   ];
 
-  // Fee crystallization & HWM initialization (`lifecycle_logic.ak:93-234`)
+  // Fee crystallization & HWM initialization (`lifecycle_logic.ak`)
   const oldMgmt = terms.fees.managementBps;
   const oldPerf = terms.fees.performanceBps;
   const propMgmt = propTerms.fees.managementBps;
@@ -4674,7 +4686,7 @@ export function buildExecuteUpdateTx(p: ExecuteUpdateParams): TxPlan {
     };
   }
 
-  // ManagedState transition (`lifecycle_logic.ak:235-274`)
+  // ManagedState transition (`lifecycle_logic.ak`)
   const isDirect = terms.accountingProfile.kind === "DirectCustody";
   const propIsDirect = propTerms.accountingProfile.kind === "DirectCustody";
   let managedNext: ManagedState | null;
@@ -4720,7 +4732,7 @@ export function buildExecuteUpdateTx(p: ExecuteUpdateParams): TxPlan {
     managedNext = state.managed;
   }
 
-  // EpochState transition (`lifecycle_logic.ak:276-282`)
+  // EpochState transition (`lifecycle_logic.ak`)
   const propHasEpoch = propMods.epochLogic !== null;
   const epochNext =
     config.modules.epochLogic === null
@@ -4808,6 +4820,7 @@ export interface FinalizeCloseParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   /** Uniform signer list alias (merged with `adminSigners` when both are provided). */
   readonly signers?: readonly Hash28[];
+  /** @deprecated Use `signers` (or `auth`) instead. */
   readonly adminSigners?: readonly Hash28[];
   readonly cip113?: Cip113TxContext;
   readonly txLower: bigint;
@@ -5038,12 +5051,13 @@ export interface UpdateMetadataParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   /** Uniform signer list alias (merged with `metadataSigners` when both are provided). */
   readonly signers?: readonly Hash28[];
+  /** @deprecated Use `signers` (or `auth`) instead. */
   readonly metadataSigners?: readonly Hash28[];
   readonly globalRefs?: GlobalReferenceScripts;
 }
 
 /**
- * Update mutable CIP-68 `(100)` display fields (`metadata_guard.ak:33-57`),
+ * Update mutable CIP-68 `(100)` display fields (`metadata_guard.ak`),
  * verifying all 6 immutable keys (`decimals`, `cvs_standard`, `vault_id`,
  * `underlying_policy`, `underlying_name`, `factory_policy`) are preserved verbatim.
  */
@@ -5209,7 +5223,7 @@ export interface InitRegistryParams {
 }
 
 /**
- * One-shot factory registry genesis (`factory.ak:43-76`).
+ * One-shot factory registry genesis (`factory.ak`).
  */
 export function buildInitRegistryTx(p: InitRegistryParams): TxPlan {
   if (!validRoleAuth(p.admin)) {
@@ -5236,7 +5250,7 @@ export function buildInitRegistryTx(p: InitRegistryParams): TxPlan {
   return {
     ...emptyPlanBase("Factory.InitRegistry"),
     inputs: [p.factorySeedUtxo],
-    referenceInputs: [],
+    referenceInputs: collectRefInputs([p.globalRefs?.factoryMint]),
     outputs: [
       {
         address: {
@@ -5283,12 +5297,13 @@ export interface UpdateRegistryParams {
   readonly auth?: RoleAuthWitness | readonly RoleAuthWitness[];
   /** Uniform signer list alias (merged with `adminSigners` when both are provided). */
   readonly signers?: readonly Hash28[];
+  /** @deprecated Use `signers` (or `auth`) instead. */
   readonly adminSigners?: readonly Hash28[];
   readonly globalRefs?: GlobalReferenceScripts;
 }
 
 /**
- * Curated factory registry governance update (`factory.ak:197-275`):
+ * Curated factory registry governance update (`factory.ak`):
  * `UpdateTemplates | RotateAdmin | RotateDeployer` authorized by `registry.admin`.
  */
 export function buildUpdateRegistryTx(p: UpdateRegistryParams): TxPlan {
@@ -5936,7 +5951,7 @@ export function buildPublishReferenceScriptTx(p: PublishReferenceScriptTxParams)
   }
 
   return {
-    ...emptyPlanBase("publish_reference_script"),
+    ...emptyPlanBase("Deploy.PublishReferenceScript"),
     inputs: [...p.fundingInputs],
     outputs,
     feeLovelace: resolved.feeLovelace,
@@ -6064,7 +6079,7 @@ export function buildRegisterWithdrawScriptsTx(p: RegisterWithdrawScriptsTxParam
     : [];
 
   return {
-    ...emptyPlanBase("register_withdraw_scripts"),
+    ...emptyPlanBase("Deploy.RegisterWithdrawScripts"),
     inputs: [...p.fundingInputs],
     outputs,
     certificates,

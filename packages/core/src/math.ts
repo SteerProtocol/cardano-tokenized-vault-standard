@@ -415,7 +415,7 @@ export function ratchetHwmOnReentry(
 }
 
 /**
- * Bulk ClaimFeeShares (CVS-CORE §5.2 Option B — virtual-offset ceil-settled pricing + optional HWM ratchet).
+ * Bulk `ClaimFeeShares` share-based fee claim (CVS-CORE §5.2 — virtual-offset ceil-settled pricing + optional HWM ratchet).
  * Guarantees zero holder dilution (even post-drawdown), zero arbitrage, zero dt=0 retry loop,
  * and zero dt=0 phantom performance-fee loop when paired with `ratchetHwmOnReentry`.
  */

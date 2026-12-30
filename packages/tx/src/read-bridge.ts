@@ -1,7 +1,7 @@
 // Browser-Pure Indexer DTO-to-TxBuilder Bridge & Plan-Derived Wallet Verification Context.
 // Enables browser & edge dApps to consume `@cvs/indexer` / `@cvs/client` read responses and build
 // Conway-verified `@cvs/tx` transactions with ZERO server-only dependencies or Node globals.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import {
   TOKEN_CONFIG_HEX,

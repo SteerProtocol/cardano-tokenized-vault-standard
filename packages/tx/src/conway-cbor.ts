@@ -330,6 +330,24 @@ export interface ConwayMintEncodeInput {
   readonly tokens: Readonly<Record<HexString, bigint>>;
 }
 
+export interface ConwayVotingProcedureEncodeInput {
+  readonly voterKeyHash: Hash28;
+  readonly govTxId: Hash32;
+  readonly govIndex: number;
+  readonly vote: 0 | 1 | 2;
+}
+
+export interface ConwayProposalAnchorEncodeInput {
+  readonly url: string;
+  readonly dataHash: Hash32;
+}
+
+export interface ConwayProposalProcedureEncodeInput {
+  readonly deposit: bigint;
+  readonly rewardCredential: Credential;
+  readonly anchor?: ConwayProposalAnchorEncodeInput;
+}
+
 export interface ConwayTxBodyEncodeInput {
   readonly networkId: CardanoNetworkId;
   readonly inputs: readonly OutputReference[];
@@ -348,17 +366,10 @@ export interface ConwayTxBodyEncodeInput {
   readonly collateralReturn?: ConwayTxOutputEncodeInput | null;
   readonly totalCollateral?: bigint | null;
   readonly referenceInputs?: readonly OutputReference[];
-  /** Optional raw governance entries for testing Conway verifier rejection */
-  readonly votingProcedures?: readonly {
-    readonly voterKeyHash: Hash28;
-    readonly govTxId: Hash32;
-    readonly govIndex: number;
-    readonly vote: 0 | 1 | 2;
-  }[];
-  readonly proposalProcedures?: readonly {
-    readonly deposit: bigint;
-    readonly rewardCredential: Credential;
-  }[];
+  /** Optional Conway governance voting procedures (e.g. for verifier rejection tests). */
+  readonly votingProcedures?: readonly ConwayVotingProcedureEncodeInput[];
+  /** Optional Conway governance proposal procedures (e.g. for verifier rejection tests). */
+  readonly proposalProcedures?: readonly ConwayProposalProcedureEncodeInput[];
   readonly currentTreasuryValue?: bigint | null;
   readonly donationLovelace?: bigint | null;
 }
@@ -1430,16 +1441,29 @@ export function encodeConwayTxBody(input: ConwayTxBodyEncodeInput): Uint8Array {
     body.setVotingProcedures(vp);
   }
   if (input.proposalProcedures && input.proposalProcedures.length > 0) {
+    const emptyAnchorHash = bytesToHex(new Uint8Array(32));
     const proposals: Cardano.ProposalProcedure[] = input.proposalProcedures.map((p) => {
       const rewardHex = encodeRewardAccountHex(input.networkId, p.rewardCredential);
       const rewardBech = Cardano.Address.fromBytes(asHexBlob(rewardHex)).toBech32() as unknown as Cardano.RewardAccount;
+      let anchorUrl = "";
+      let anchorHash = emptyAnchorHash;
+      if (p.anchor !== undefined) {
+        const hashBytes = hexToBytes(p.anchor.dataHash);
+        if (hashBytes.length !== 32) {
+          throw new Error(
+            `Invalid proposalProcedure anchor dataHash length ${hashBytes.length} (expected 32 bytes)`,
+          );
+        }
+        anchorUrl = p.anchor.url;
+        anchorHash = bytesToHex(hashBytes);
+      }
       return {
         deposit: p.deposit,
         rewardAccount: rewardBech,
         governanceAction: { __typename: Cardano.GovernanceActionType.info_action },
         anchor: {
-          url: "https://example.com",
-          dataHash: "00".repeat(32) as unknown as Cardano.Anchor["dataHash"],
+          url: anchorUrl,
+          dataHash: anchorHash as unknown as Cardano.Anchor["dataHash"],
         },
       };
     });

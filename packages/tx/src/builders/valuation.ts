@@ -1,6 +1,6 @@
 // Unified Valuation v1 Preimage, Pull-Oracle Ed25519 Assembly/Verification & Mode-1 VoV Builders
 // (CVS-MANAGED §4.5–§4.7, 1-to-1 with `oracle_preimage.ak`, `pull_oracle_valuation.ak`, `cvs_vault_pricer.ak`).
-// STRICT: Zero Node globals, zero WASM — pure JS (`@noble/curves/ed25519`) & Uint8Array.
+// Browser/Edge-safe: zero Node built-ins — pure JS (`@noble/curves/ed25519`) & Uint8Array.
 
 import { ed25519 } from "@noble/curves/ed25519";
 import {

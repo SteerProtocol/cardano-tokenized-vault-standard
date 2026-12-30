@@ -1,6 +1,6 @@
 // CVS-WIRE-3 Managed Vault Strategy & CheckpointNAV Transaction Builders (CVS-MANAGED §3.1–§3.7).
 // Covers all 5 `managed_logic` actions: Allocate, Unwind, Harvest, Rebalance, CheckpointNAV.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import {
   CVS_MAGIC_HEX, CVS_WIRE_VERSION, PAUSE_STRATEGY, TOKEN_CONFIG_HEX, TOKEN_STATE_HEX,
@@ -20,7 +20,7 @@ import {
   type GlobalReferenceScripts, type PlannedMint, type PlannedOutput, type PlannedWithdrawal,
   type SpendRedeemerEntry, type TxPlan, type Utxo, type Value,
 } from "../adapter.ts";
-import type { SlotConfig } from "../blaze.ts";
+import type { SlotConfig } from "../conway-cbor.ts";
 import {
   addressesEqual, companionCustodyAddress, hexEq, resolveFeeOutputAddress, shareAssetOf,
   validPlbAddress, type Cip113TxContext,
@@ -622,7 +622,7 @@ export function buildUnwindTx(p: UnwindTxParams): TxPlan {
     assertSlotDeadline(newOrUpdatedSlot, txUpper, "Managed.Unwind");
     nextSlots = [...ms.positionSlots, newOrUpdatedSlot];
   } else {
-    if (p.returnedAssets < 1n) throw new Error("Managed.Unwind atomic Tier-1 unwind requires returnedAssets >= 1");
+    if (p.returnedAssets < 1n) throw new Error("Managed.Unwind atomic receipt unwind requires returnedAssets >= 1");
     nextSlots = [...ms.positionSlots];
   }
 

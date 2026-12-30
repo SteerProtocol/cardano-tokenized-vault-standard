@@ -1,8 +1,8 @@
 // Concrete Blaze (`@blaze-cardano/sdk`) `TxAdapter` Implementation (CVS-ECOSYSTEM §5.2).
 // Uses structural TypeScript interfaces matching real `@blaze-cardano/sdk` (`Blaze`, `TxBuilder`,
-// `Provider`, `Core`) so `@cvs/tx` compiles with zero forced WASM/Node dependencies while plugging
+// `Provider`, `Core`) so `@cvs/tx` compiles with zero forced Node or wallet-provider dependencies while plugging
 // directly into live Blaze + Ogmios / Maestro / Blockfrost / Kupmios instances.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import {
   blake2b224Hex,
@@ -41,26 +41,10 @@ import {
   decodeRewardAccountHex,
   encodeCardanoAddressHex,
   encodeRewardAccountHex,
-  posixMsToSlot,
-  slotToPosixMs,
-  snapValidityRangeToSlots,
   type CardanoNetworkId,
   type ConwayRedeemerTag,
   type SlotConfig,
 } from "./conway-cbor.ts";
-
-// Re-export shared Cardano network, Bech32, CIP-19 & slot helpers for 100% backward compatibility
-export {
-  CARDANO_SLOT_CONFIGS,
-  bech32Encode,
-  encodeCardanoAddressHex,
-  encodeRewardAccountHex,
-  posixMsToSlot,
-  slotToPosixMs,
-  snapValidityRangeToSlots,
-  type CardanoNetworkId,
-  type SlotConfig,
-};
 
 function assertValidSlotConfig(cfg: SlotConfig): void {
   if (cfg.slotLengthMs <= 0n) {
@@ -1377,7 +1361,7 @@ export class BlazeTxAdapter implements TxAdapter {
         const actualOut = decoded.body.outputs[i]!;
         if (actualOut.value.lovelace !== planned.value.lovelace) {
           throw new Error(
-            `BlazeTxAdapter: output[${i}] lovelace was silently altered from ${planned.value.lovelace} to ${actualOut.value.lovelace} (min-UTxO adjustment); increase the corresponding datum lovelace field (carryLovelace / storageLovelace / orderDeposit) so on-chain exact-value checks pass`,
+            `BlazeTxAdapter: output[${i}] lovelace was silently altered from ${planned.value.lovelace} to ${actualOut.value.lovelace} (min-UTxO adjustment); increase the corresponding datum lovelace field (carryLovelace / storageLovelace) so on-chain exact-value checks pass`,
           );
         }
       }
@@ -1641,7 +1625,7 @@ export class BlazeTxAdapter implements TxAdapter {
 
     if (decoded.body.rawBodyHex !== evaluated.txBodyHex.toLowerCase()) {
       throw new Error(
-        "BlazeTxAdapter.signTx: wallet mutated transaction body CBOR during signing!",
+        "BlazeTxAdapter.signTx: wallet mutated transaction body CBOR during signing",
       );
     }
     if (decoded.body.txBodyHash !== bodyHash) {
@@ -1650,7 +1634,7 @@ export class BlazeTxAdapter implements TxAdapter {
       );
     }
     if (!decoded.isValid) {
-      throw new Error("BlazeTxAdapter.signTx: wallet set is_valid = false during signing!");
+      throw new Error("BlazeTxAdapter.signTx: wallet set is_valid = false during signing");
     }
     const signedId = signed.getId?.();
     if (signedId !== undefined && signedId.toLowerCase() !== bodyHash) {

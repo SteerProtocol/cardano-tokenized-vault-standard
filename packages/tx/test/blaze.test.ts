@@ -1398,7 +1398,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
       changeAddress: VK_ADMIN_ADDR,
       networkId: 0,
     });
-    assert.equal(plan.intent, "publish_reference_script");
+    assert.equal(plan.intent, "Deploy.PublishReferenceScript");
     assert.equal(plan.outputs.length, 2);
     assert.equal(plan.outputs[0]!.value.lovelace, minAda);
     assert.equal(plan.outputs[0]!.referenceScriptHash, realScriptHash);
@@ -1610,7 +1610,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
       fundingInputs: [fundingUtxo],
       changeAddress: VK_ADMIN_ADDR,
     });
-    assert.equal(plan.intent, "register_withdraw_scripts");
+    assert.equal(plan.intent, "Deploy.RegisterWithdrawScripts");
     assert.equal(plan.certificates.length, 3);
     assert.deepEqual(plan.certificates, [
       { kind: "RegisterCredential", credential: { type: "Script", hash: h2 } },

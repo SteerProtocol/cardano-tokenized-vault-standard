@@ -1,7 +1,7 @@
 // Provider-Agnostic `TxAdapter` Port, Canonical `TxPlan` IR, and Global Reference Script Registry (CVS-ECOSYSTEM §5.2).
 // Blaze (`@blaze-cardano/sdk`), Mesh, Lucid Evolution, or institutional signers implement `TxAdapter`
 // while delegating ExUnits evaluation to the configured provider (e.g., Ogmios evaluateTransaction).
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import { ed25519 } from "@noble/curves/ed25519";
 import {
@@ -28,7 +28,9 @@ import {
   posixMsToSlot,
   snapValidityRangeToSlots,
   type CardanoNetworkId,
+  type ConwayProposalProcedureEncodeInput,
   type ConwayRedeemerEncodeInput,
+  type ConwayVotingProcedureEncodeInput,
   type DecodedVkeyWitness,
   type SlotConfig,
   type Value,
@@ -305,6 +307,38 @@ export interface InMemoryMockTxAdapterOptions {
   readonly keypairs?: readonly MockEd25519Keypair[];
   readonly networkId?: CardanoNetworkId;
   readonly slotConfig?: SlotConfig;
+  /** Optional typed voting procedure synthesized when `plan.votingProcedures` carries untyped test markers. */
+  readonly defaultVotingProcedure?: ConwayVotingProcedureEncodeInput;
+  /** Optional typed proposal procedure synthesized when `plan.proposalProcedures` carries untyped test markers. */
+  readonly defaultProposalProcedure?: ConwayProposalProcedureEncodeInput;
+}
+
+const ZERO_HASH_28 = bytesToHex(new Uint8Array(28));
+const ZERO_HASH_32 = bytesToHex(new Uint8Array(32));
+
+function isTypedVotingProcedure(entry: unknown): entry is ConwayVotingProcedureEncodeInput {
+  if (typeof entry !== "object" || entry === null) return false;
+  const v = entry as Record<string, unknown>;
+  return (
+    typeof v["voterKeyHash"] === "string" &&
+    typeof v["govTxId"] === "string" &&
+    typeof v["govIndex"] === "number" &&
+    (v["vote"] === 0 || v["vote"] === 1 || v["vote"] === 2)
+  );
+}
+
+function isTypedProposalProcedure(entry: unknown): entry is ConwayProposalProcedureEncodeInput {
+  if (typeof entry !== "object" || entry === null) return false;
+  const p = entry as Record<string, unknown>;
+  const rc = p["rewardCredential"];
+  return (
+    typeof p["deposit"] === "bigint" &&
+    typeof rc === "object" &&
+    rc !== null &&
+    ((rc as Record<string, unknown>)["type"] === "VerificationKey" ||
+      (rc as Record<string, unknown>)["type"] === "Script") &&
+    typeof (rc as Record<string, unknown>)["hash"] === "string"
+  );
 }
 
 function addressesEqualIgnoreCase(a: Address, b: Address): boolean {
@@ -334,6 +368,8 @@ export class InMemoryMockTxAdapter implements TxAdapter {
   private readonly keypairs = new Map<Hash28, MockEd25519Keypair>();
   private readonly networkId: CardanoNetworkId;
   private readonly slotConfig: SlotConfig;
+  private readonly defaultVotingProcedure: ConwayVotingProcedureEncodeInput | undefined;
+  private readonly defaultProposalProcedure: ConwayProposalProcedureEncodeInput | undefined;
   readonly submitted: SignedTx[] = [];
 
   constructor(utxosOrOptions: readonly Utxo[] | InMemoryMockTxAdapterOptions = []) {
@@ -348,6 +384,8 @@ export class InMemoryMockTxAdapter implements TxAdapter {
       this.slotConfig =
         opts.slotConfig ??
         (this.networkId === 1 ? CARDANO_SLOT_CONFIGS.mainnet : CARDANO_SLOT_CONFIGS.preprod);
+      this.defaultVotingProcedure = opts.defaultVotingProcedure;
+      this.defaultProposalProcedure = opts.defaultProposalProcedure;
       for (const kp of opts.keypairs ?? []) {
         this.keypairs.set(kp.vkh.toLowerCase(), kp);
       }
@@ -545,23 +583,29 @@ export class InMemoryMockTxAdapter implements TxAdapter {
         referenceInputs: plan.referenceInputs,
         votingProcedures:
           plan.votingProcedures.length > 0
-            ? [
-                {
-                  voterKeyHash: "11".repeat(28),
-                  govTxId: "22".repeat(32),
-                  govIndex: 0,
-                  vote: 1,
-                },
-              ]
+            ? plan.votingProcedures.map((entry, idx) => {
+                if (isTypedVotingProcedure(entry)) return entry;
+                if (this.defaultVotingProcedure) return this.defaultVotingProcedure;
+                const fallbackVkh = this.keypairs.keys().next().value ?? ZERO_HASH_28;
+                return {
+                  voterKeyHash: fallbackVkh,
+                  govTxId: ZERO_HASH_32,
+                  govIndex: idx,
+                  vote: 1 as const,
+                };
+              })
             : undefined,
         proposalProcedures:
           plan.proposalProcedures.length > 0
-            ? [
-                {
-                  deposit: 100_000_000n,
-                  rewardCredential: { type: "VerificationKey", hash: "11".repeat(28) },
-                },
-              ]
+            ? plan.proposalProcedures.map((entry, idx) => {
+                if (isTypedProposalProcedure(entry)) return entry;
+                if (this.defaultProposalProcedure) return this.defaultProposalProcedure;
+                const fallbackVkh = this.keypairs.keys().next().value ?? ZERO_HASH_28;
+                return {
+                  deposit: 100_000_000n + BigInt(idx),
+                  rewardCredential: { type: "VerificationKey" as const, hash: fallbackVkh },
+                };
+              })
             : undefined,
         donationLovelace: plan.donationLovelace > 0n ? plan.donationLovelace : null,
       },

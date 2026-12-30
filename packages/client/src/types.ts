@@ -180,7 +180,7 @@ export interface SyncQuoteItem {
 
 // Compile-time guard (zero runtime emit): SyncQuoteItem must remain assignable to OpenAPI's QuoteResponseItem
 type _AssertAssignable<T extends VaultReadQuoteItem> = T;
-export type _SyncQuoteOpenApiParity = _AssertAssignable<SyncQuoteItem>;
+type _SyncQuoteOpenApiParity = _AssertAssignable<SyncQuoteItem>;
 
 export type DecomposedExitLimitDto = DeepReadonly<OpenApiSchemas["DecomposedExitLimit"]>;
 

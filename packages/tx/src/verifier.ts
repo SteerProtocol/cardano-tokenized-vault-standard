@@ -2,7 +2,7 @@
 // Decodes `evaluated.txHex` Conway CBOR directly as the sole source of truth (NEVER trusting `evaluated.plan`!)
 // and enforces all 13 normative Conway & Composability invariants before signing, plus full cryptographic
 // witness-binding verification after CIP-30 / hardware-wallet signing.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import { ed25519 } from "@noble/curves/ed25519";
 import {
@@ -48,7 +48,7 @@ export interface WalletVerificationContext {
   readonly userAddresses?: readonly Address[];
   /**
    * Allowed staking credentials when paired with a user payment credential.
-   * Defaults to `userCredentials` (prevents stake-credential hijacking [H-4]).
+   * Defaults to `userCredentials` (prevents stake-credential hijacking).
    */
   readonly allowedUserStakeCredentials?: readonly Credential[];
   /** Whether stake-less Enterprise user addresses are permitted (default: true) */
@@ -61,7 +61,10 @@ export interface WalletVerificationContext {
   readonly cip113PlBaseHashes?: readonly Hash28[];
   /** Allowed withdraw-zero script hashes (withdrawal amount MUST be 0n) */
   readonly allowedWithdrawZeroScripts?: readonly Hash28[];
-  /** Optional legacy alias for `allowedWithdrawZeroScripts` (merged if provided) */
+  /**
+   * Optional legacy alias for `allowedWithdrawZeroScripts` (merged if provided).
+   * @deprecated Use `allowedWithdrawZeroScripts` instead.
+   */
   readonly allowedWithdrawalScripts?: readonly Hash28[];
   /** Allowed `RoleAuth::WithdrawScript` hashes (withdrawal amount >= 0n permitted) */
   readonly allowedRoleAuthWithdrawScripts?: readonly Hash28[];
@@ -85,9 +88,9 @@ export interface WalletVerificationContext {
   readonly allowedAdapterScriptHashes?: readonly Hash28[];
   /** When set and present in withdrawals, decodes & validates `ValuationEnvelope` defense-in-depth */
   readonly valuationValidatorScriptHash?: Hash28;
-  /** When set and present in withdrawals, decodes & validates `EpochLogicRedeemer` defense-in-depth (Check 13e) */
+  /** When set and present in withdrawals, decodes & validates `EpochLogicRedeemer` defense-in-depth */
   readonly epochLogicScriptHash?: Hash28;
-  /** Optional CIP-113 share policy ID explicitly checked for zero minting under Check 13e */
+  /** Optional CIP-113 share policy ID explicitly checked for zero minting during epoch transitions */
   readonly epochSharePolicyId?: Hash28;
   /** Whether outputs may attach reference scripts (default: false — blocks reference-script injection) */
   readonly allowReferenceScriptsOnOutputs?: boolean;
@@ -263,7 +266,7 @@ function classifyAddressOwnership(
     return "other";
   }
 
-  // 3. Direct user payment credential — enforce stake-credential hijack guard [H-4]!
+  // 3. Direct user payment credential — enforce stake-credential hijack guard
   if (ctx.userCredentials.some((c) => credEquals(addr.paymentCredential, c))) {
     if (addr.stakeCredential === null) {
       return allowEnterprise ? "user" : "hijacked";
@@ -481,7 +484,7 @@ export function verifyWalletEffects(
   }
   checks.push("fee_and_validity_sane");
 
-  // 5. CIP-113 PLB User Ownership & Explicit Stake-Credential Hijack Ban [H-4]
+  // 5. CIP-113 PLB User Ownership & Explicit Stake-Credential Hijack Ban
   for (let i = 0; i < decoded.body.outputs.length; i++) {
     const out = decoded.body.outputs[i]!;
     const cls = classifyAddressOwnership(
@@ -1522,7 +1525,7 @@ export async function verifySignedWitnessBinding(
   options: WitnessBindingOptions = {},
 ): Promise<void> {
   if (signed.evaluated.txBodyHash.toLowerCase() !== approval.txBodyHash.toLowerCase()) {
-    throw new Error("Witness binding failed: txBodyHash mutated between approval and signing!");
+    throw new Error("Witness binding failed: txBodyHash mutated between approval and signing");
   }
   if (!signed.txHex || signed.txHex.length === 0) {
     throw new Error("Witness binding failed: missing signed.txHex CBOR payload");
@@ -1531,19 +1534,19 @@ export async function verifySignedWitnessBinding(
   const decoded = decodeConwayTransaction(hexToBytes(signed.txHex), { strictCanonical: false });
 
   if (decoded.body.rawBodyHex !== approval.txBodyHex) {
-    throw new Error("Witness binding failed: txBody CBOR bytes mutated between approval and signing!");
+    throw new Error("Witness binding failed: txBody CBOR bytes mutated between approval and signing");
   }
   if (decoded.body.txBodyHash !== approval.txBodyHash) {
-    throw new Error("Witness binding failed: decoded txBodyHash mismatch!");
+    throw new Error("Witness binding failed: decoded txBodyHash mismatch");
   }
   if (!decoded.isValid) {
-    throw new Error("Witness binding failed: signed transaction has is_valid = false!");
+    throw new Error("Witness binding failed: signed transaction has is_valid = false");
   }
 
   // Auxiliary data immutability
   if (approval.auxiliaryDataHash === null) {
     if (decoded.body.auxiliaryDataHash !== null || decoded.auxiliaryData !== null) {
-      throw new Error("Witness binding failed: auxiliary_data was injected during signing!");
+      throw new Error("Witness binding failed: auxiliary_data was injected during signing");
     }
   } else {
     if (
@@ -1551,14 +1554,14 @@ export async function verifySignedWitnessBinding(
       decoded.auxiliaryData === null ||
       decoded.auxiliaryData.computedAuxiliaryDataHash !== approval.auxiliaryDataHash
     ) {
-      throw new Error("Witness binding failed: auxiliary_data mutated during signing!");
+      throw new Error("Witness binding failed: auxiliary_data mutated during signing");
     }
   }
 
   // Non-VKey witness set immutability (keys 1..7: scripts, redeemers, datums, ExUnits)
   if (decoded.witnessSet.fingerprint !== approval.witnessSetFingerprint) {
     throw new Error(
-      "Witness binding failed: witness set keys 1..7 (scripts/redeemers/datums/ExUnits) mutated during signing!",
+      "Witness binding failed: witness set keys 1..7 (scripts/redeemers/datums/ExUnits) mutated during signing",
     );
   }
 

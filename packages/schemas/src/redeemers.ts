@@ -1,5 +1,5 @@
 // Exact CVS-WIRE-3 PlutusData encoders/decoders for ALL Redeemers (wire.cddl §5.1–§5.10).
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins (`@cvs/schemas` UPLC helpers use `@lucid-evolution/uplc` WASM).
 
 import {
   CVS_MAGIC_HEX,

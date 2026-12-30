@@ -3,7 +3,7 @@
 // - cvsPresets.syncVault     (Level 1 DirectCustody sync ERC-4626, CIP-68 or CIP-113)
 // - cvsPresets.asyncVault    (Level 1 lean full-fill ERC-7540, optional Tier-2 Epoch upgrade)
 // - cvsPresets.managedVault  (Level 2 ManagedVault + Valuation v1 + per-share virtual NAV CB)
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import {
   MAX_BATCH_HARD_CAP,
@@ -36,7 +36,7 @@ import {
 import { hexEq, validCip113Recipient } from "./cip113.ts";
 
 const MAX_ALLOWLIST_ENTRIES = 16;
-const MAX_POSITION_SLOTS = 16;
+const MAX_ALLOWED_ADAPTERS = 16;
 
 function isValidHexBytes(hex: string, minBytes: number, maxBytes: number): boolean {
   try {
@@ -130,7 +130,7 @@ export interface PresetConfigBundle {
 
 /**
  * Complete normative off-chain validation of `(VaultTerms, ModuleSet, GovernanceConfig)`
- * mirroring `lib/cvs/config.ak::valid_config_bundle` (lines 34-324) 1-to-1.
+ * mirroring `lib/cvs/config.ak::valid_config_bundle` 1-to-1.
  * Throws a descriptive error on the first violation.
  */
 export function validatePresetConfig(bundle: PresetConfigBundle): void {
@@ -382,9 +382,9 @@ export function validatePresetConfig(bundle: PresetConfigBundle): void {
     if (ap.maxNavDeviationBps > 0n && governance.admin === null) {
       throw new Error("Invalid ManagedVault: maxNavDeviationBps > 0 requires governance.admin != null");
     }
-    if (ap.allowedAdapters.length > MAX_POSITION_SLOTS) {
+    if (ap.allowedAdapters.length > MAX_ALLOWED_ADAPTERS) {
       throw new Error(
-        `Invalid ManagedVault.allowedAdapters: length must be <= ${MAX_POSITION_SLOTS}`,
+        `Invalid ManagedVault.allowedAdapters: length must be <= ${MAX_ALLOWED_ADAPTERS}`,
       );
     }
     const seenAdapters = new Set<string>();

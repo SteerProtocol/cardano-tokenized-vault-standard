@@ -1,6 +1,6 @@
 // CVS-WIRE-3 Tier-2 Pro-Rata Epoch Lifecycle Builders (`CVS-ASYNC.md §7.1–§7.2`).
 // Covers all 5 `epoch_logic` actions: SealEpoch, BeginRealizing, LockEpochReady, CompleteEpoch, AbortEpoch.
-// STRICT: Zero Node globals, zero WASM.
+// Browser/Edge-safe: zero Node built-ins.
 
 import {
   CVS_MAGIC_HEX, CVS_WIRE_VERSION, MODE_ASYNC_ENTRY, MODE_ASYNC_EXIT, PAUSE_ASYNC_REQUEST,
@@ -16,7 +16,7 @@ import {
   assetKey, type GlobalReferenceScripts, type PlannedOutput, type PlannedWithdrawal,
   type SpendRedeemerEntry, type TxPlan, type Utxo,
 } from "../adapter.ts";
-import type { SlotConfig } from "../blaze.ts";
+import type { SlotConfig } from "../conway-cbor.ts";
 import { hexEq, type Cip113TxContext } from "../cip113.ts";
 import {
   addInputDedup, addSpendRedeemerDedup, addWithdrawalDedup, applyRoleAuthWitness,
@@ -70,16 +70,16 @@ function requireEpochCtx(config: ConfigDatum, state: StateDatum, label: string) 
     throw new Error(`${label}: ConfigDatum.modules.epochLogic must be set`);
   }
   if (state.epoch === null) {
-    throw new Error(`${label}: StateDatum.epoch must be non-null for Tier-2 epoch transitions`);
+    throw new Error(`${label}: StateDatum.epoch must be non-null for epoch transitions`);
   }
   if (config.terms.settlers.kind !== "AllowlistedSettlers") {
-    throw new Error(`${label}: Tier-2 epoch vaults require AllowlistedSettlers`);
+    throw new Error(`${label}: epoch-enabled vaults require AllowlistedSettlers`);
   }
   if (
     config.terms.epochDrainTimeoutMs <= 0n ||
     config.terms.epochDrainTimeoutMs > config.terms.maxRequestTtlMs
   ) {
-    throw new Error(`${label}: Tier-2 requires 0 < epochDrainTimeoutMs <= maxRequestTtlMs`);
+    throw new Error(`${label}: epoch-enabled vaults require 0 < epochDrainTimeoutMs <= maxRequestTtlMs`);
   }
   if (config.terms.accountingProfile.kind === "DirectCustody" && state.managed !== null) {
     throw new Error(`${label}: DirectCustody vault must have state.managed == null`);

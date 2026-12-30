@@ -2397,16 +2397,16 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
     );
     assert.throws(
       () => buildSubmitRequestTx({ ...baseSub, epochId: null }),
-      /Tier-2 epoch vault requires non-null epochId/,
+      /epoch-enabled vault requires a non-null epochId/,
     );
     const tier1Cfg: ConfigDatum = { ...fx.config, modules: { ...fx.config.modules, epochLogic: null } };
     assert.throws(
       () => buildSubmitRequestTx({ ...baseSub, config: tier1Cfg, epochId: 0n }),
-      /Tier-1 vault .* forbids/,
+      /full-fill async vault .* does not support/,
     );
     assert.throws(
       () => buildSubmitRequestTx({ ...baseSub, config: tier1Cfg, epochId: null, allowPartialFill: true }),
-      /Tier-1 vault .* forbids/,
+      /full-fill async vault .* does not support/,
     );
     const cip113Fx = mkTier2Fixture({
       managerVkh: manager.vkh,
@@ -2727,7 +2727,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
           txLower: t0,
           txUpper: t0 + 60_000n,
         }),
-      /Tier-2 vault .* requires state\.epoch != null/,
+      /epoch-enabled vault .* requires state\.epoch != null/,
     );
 
     const readyFx = mkTier2Fixture({

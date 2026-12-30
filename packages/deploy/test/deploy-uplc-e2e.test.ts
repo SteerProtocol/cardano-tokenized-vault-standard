@@ -724,7 +724,7 @@ describe("Suite 3 — Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Liv
       (tx) =>
         tx.phase !== "deploy.publish_refs" &&
         tx.phase !== "deploy.register_scripts" &&
-        tx.label !== "publish_reference_script",
+        tx.label !== "Deploy.PublishReferenceScript",
     );
     assert.ok(
       plutusScriptTxs.length >= 10,
