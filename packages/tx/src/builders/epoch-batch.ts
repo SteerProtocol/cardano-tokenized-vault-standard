@@ -27,8 +27,8 @@ import {
   wireCompanionCustodyDelta, wireShareSupplyDelta, type SettleBatchParams,
 } from "../builders.ts";
 
-const MIN_BRANCH_B_CLAIM_ADA = 1_600_000n;
-const MIN_BRANCH_B_ESCROW_ADA = 1_800_000n;
+const MIN_CIP113_ESCROWED_CLAIM_ADA = 1_600_000n;
+const MIN_CIP113_CLAIM_ESCROW_ADA = 1_800_000n;
 
 function pushDeliveryOutputs(spec: {
   readonly outputs: PlannedOutput[];
@@ -69,13 +69,13 @@ function pushDeliveryOutputs(spec: {
     });
     return outIdx;
   }
-  const minTotal = MIN_BRANCH_B_CLAIM_ADA + MIN_BRANCH_B_ESCROW_ADA;
+  const minTotal = MIN_CIP113_ESCROWED_CLAIM_ADA + MIN_CIP113_CLAIM_ESCROW_ADA;
   if (pAda < minTotal) {
     throw new Error(
-      `Epoch.SettleBatch Branch-B FundedClaim pAda (${pAda}) < required min-UTxO floor ${minTotal}; increase topupLovelace by at least ${minTotal - pAda}`,
+      `Epoch.SettleBatch CIP-113 escrowed FundedClaim pAda (${pAda}) < required min-UTxO floor ${minTotal}; increase topupLovelace by at least ${minTotal - pAda}`,
     );
   }
-  const claimAda = MIN_BRANCH_B_CLAIM_ADA + (pAda - minTotal) / 2n;
+  const claimAda = MIN_CIP113_ESCROWED_CLAIM_ADA + (pAda - minTotal) / 2n;
   const escOutAda = pAda - claimAda;
   outputs.push(
     {

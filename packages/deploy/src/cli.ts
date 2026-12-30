@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { Core } from "@blaze-cardano/sdk";
-import type { Address, Asset, Cip113ProtocolRef } from "@cvs/core";
+import type { Address, Asset, Cip113ProtocolRef, Hash32 } from "@cvs/core";
 import { loadCvsBlueprint } from "@cvs/schemas";
 import {
   InMemoryMockTxAdapter,
@@ -54,6 +54,8 @@ interface CommonCliOptions {
   readonly blueprint?: string;
   readonly manifest?: string;
   readonly network?: DeploymentNetwork;
+  readonly networkMagic?: number;
+  readonly networkDomain?: Hash32;
   readonly json?: boolean;
 }
 
@@ -156,6 +158,32 @@ function parseNetworkArg(raw: string): DeploymentNetwork {
   return parsed.data;
 }
 
+function parseNetworkMagicArg(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^(?:0|[1-9][0-9]*)$/.test(trimmed)) {
+    throw new InvalidArgumentError(
+      `Invalid --network-magic "${raw}": expected uint32 integer 0..4294967295`,
+    );
+  }
+  const value = BigInt(trimmed);
+  if (value < 0n || value > 4_294_967_295n) {
+    throw new InvalidArgumentError(
+      `Invalid --network-magic "${raw}": expected uint32 integer 0..4294967295`,
+    );
+  }
+  return Number(value);
+}
+
+function parseNetworkDomainArg(raw: string): Hash32 {
+  const trimmed = raw.trim();
+  if (!/^[0-9a-fA-F]{64}$/.test(trimmed)) {
+    throw new InvalidArgumentError(
+      `Invalid --network-domain "${raw}": expected 64-character hex string (Hash32)`,
+    );
+  }
+  return trimmed.toLowerCase();
+}
+
 function parseVaultModeArg(raw: string): "cip68" | "cip113" {
   const lower = raw.toLowerCase();
   if (lower !== "cip68" && lower !== "cip113") {
@@ -238,6 +266,8 @@ interface ResolvedRuntimeContext {
   readonly effectiveEnv: LiveDeployEnvConfig;
   readonly network: DeploymentNetwork;
   readonly networkId: CardanoNetworkId;
+  readonly networkMagic?: number;
+  readonly networkDomain?: Hash32;
   readonly slotConfig: ReturnType<typeof slotConfigForNetwork>;
   readonly blueprintPath?: string;
   readonly manifestPath: string;
@@ -255,14 +285,25 @@ function resolveRuntimeContext(opts: HolderCliOptions): ResolvedRuntimeContext {
     // CLI --holder overrides ambient/.env HOLDER_ADDRESS_BECH32 so a different-network env value does not fail validation
     Reflect.deleteProperty(scopedEnv, "HOLDER_ADDRESS_BECH32");
   }
+  if (opts.networkMagic !== undefined) {
+    Reflect.deleteProperty(scopedEnv, "CVS_NETWORK_MAGIC");
+  }
+  if (opts.networkDomain !== undefined) {
+    Reflect.deleteProperty(scopedEnv, "CVS_NETWORK_DOMAIN");
+  }
   const envCfg = loadLiveDeployEnv(scopedEnv);
   const network: DeploymentNetwork = opts.network ?? envCfg.network;
   const networkId = networkIdForDeploymentNetwork(network);
+  const networkMagic = opts.networkMagic ?? envCfg.networkMagic;
+  const networkDomain =
+    opts.networkDomain ?? (opts.networkMagic !== undefined ? undefined : envCfg.networkDomain);
   const slotConfig = envCfg.slotConfig;
   const effectiveEnv: LiveDeployEnvConfig = {
     ...envCfg,
     network,
     networkId,
+    ...(networkMagic !== undefined ? { networkMagic } : {}),
+    ...(networkDomain !== undefined ? { networkDomain } : {}),
     slotConfig,
   };
   const explicitManifest = opts.manifest !== undefined;
@@ -277,6 +318,8 @@ function resolveRuntimeContext(opts: HolderCliOptions): ResolvedRuntimeContext {
     effectiveEnv,
     network,
     networkId,
+    ...(networkMagic !== undefined ? { networkMagic } : {}),
+    ...(networkDomain !== undefined ? { networkDomain } : {}),
     slotConfig,
     ...(opts.blueprint !== undefined ? { blueprintPath: opts.blueprint } : {}),
     manifestPath,
@@ -291,6 +334,16 @@ function addCommonOptions(cmd: Command): Command {
     .option("--blueprint <path>", "Path to compiled plutus.json blueprint")
     .option("--manifest <path>", "Path to deployment manifest JSON")
     .option("--network <name>", "preview | preprod | mainnet | custom", parseNetworkArg)
+    .option(
+      "--network-magic <u32>",
+      "Custom Cardano network magic uint32 (overrides CVS_NETWORK_MAGIC)",
+      parseNetworkMagicArg,
+    )
+    .option(
+      "--network-domain <hash32>",
+      "Explicit 64-hex networkDomain override (overrides CVS_NETWORK_DOMAIN)",
+      parseNetworkDomainArg,
+    )
     .option("--json", "Emit structured JSON output");
 }
 
@@ -325,6 +378,8 @@ async function runLiveDeploymentCommand(
       compilerVersion,
       network: ctx.network,
       networkId: ctx.networkId,
+      ...(ctx.networkMagic !== undefined ? { networkMagic: ctx.networkMagic } : {}),
+      ...(ctx.networkDomain !== undefined ? { networkDomain: ctx.networkDomain } : {}),
       slotConfig: ctx.slotConfig,
       payerAddress: live.payerAddress,
       payerKeyHash: live.payerKeyHash,
@@ -424,6 +479,8 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           compilerVersion,
           network: ctx.network,
           networkId: ctx.networkId,
+          ...(ctx.networkMagic !== undefined ? { networkMagic: ctx.networkMagic } : {}),
+          ...(ctx.networkDomain !== undefined ? { networkDomain: ctx.networkDomain } : {}),
           slotConfig: ctx.slotConfig,
           payerAddress: holderAddress,
           payerKeyHash: holderAddress.paymentCredential.hash,
@@ -624,6 +681,8 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
             shareMode,
             vaultKind: opts.vaultKind,
             underlying,
+            ...(ctx.networkMagic !== undefined ? { networkMagic: ctx.networkMagic } : {}),
+            ...(ctx.networkDomain !== undefined ? { networkDomain: ctx.networkDomain } : {}),
             ...(opts.shareLabel !== undefined ? { shareLabel: opts.shareLabel } : {}),
             factoryRegistered: Boolean(opts.factory),
             ...(opts.enableEpoch ? { enableEpoch: true } : {}),

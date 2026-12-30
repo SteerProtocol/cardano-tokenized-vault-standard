@@ -1,7 +1,7 @@
 // CVS-WIRE-3 Autonomous Pro-Rata Epoch Lifecycle Worker (`EpochKeeperWorker`).
 // Drives `Open -> SealEpoch -> BeginRealizing -> LockEpochReady -> CompleteEpoch` & `AbortEpoch`
 // (`CVS-ASYNC.md §7.1–§7.2`) with `owedFees` liquidity protection, Mode 3 `EpochAttested`
-// / Mode 1 `OnChainSnapshot` valuation binding, Conway Check 13e verification, economic gate,
+// / Mode 1 `OnChainSnapshot` valuation binding, Conway transaction verification, economic gate,
 // and Ed25519 witness binding.
 
 import {
@@ -615,7 +615,7 @@ export class EpochKeeperWorker {
         if ((config.terms.accountingProfile.kind === "DirectCustody") !== (state.managed === null)) {
           return this.skip(vault.vaultId, "accounting_profile_state_mismatch", now);
         }
-        if (state.epoch === null) return this.skip(vault.vaultId, "not_tier2_epoch_vault", now);
+        if (state.epoch === null) return this.skip(vault.vaultId, "not_epoch_vault", now);
         if (!validUQty(state.sequence + 1n)) return this.skip(vault.vaultId, "sequence_overflow", now);
 
         const ep = state.epoch;

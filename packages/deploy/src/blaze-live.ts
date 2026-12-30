@@ -68,6 +68,8 @@ export function createSdkBlazeCoreBridge(): BlazeCoreBridge {
 export interface LiveDeployEnvConfig {
   readonly network: DeploymentNetwork;
   readonly networkId: CardanoNetworkId;
+  readonly networkMagic?: number;
+  readonly networkDomain?: Hash32;
   readonly slotConfig: SlotConfig;
   readonly blockfrostProjectId?: string;
   readonly blockfrostUrl?: string;
@@ -79,9 +81,34 @@ export interface LiveDeployEnvConfig {
   readonly manifestPath?: string;
 }
 
+const UINT32_MAX_BIGINT = 4_294_967_295n;
+const HASH32_HEX_RE = /^[0-9a-fA-F]{64}$/;
+
 function readOptionalEnv(env: NodeJS.ProcessEnv, key: string): string | undefined {
   const raw = env[key]?.trim();
   return raw && raw.length > 0 ? raw : undefined;
+}
+
+function parseOptionalNetworkMagic(env: NodeJS.ProcessEnv, key: string): number | undefined {
+  const raw = readOptionalEnv(env, key);
+  if (raw === undefined) return undefined;
+  if (!/^(?:0|[1-9][0-9]*)$/.test(raw)) {
+    throw new Error(`Invalid ${key}="${raw}": expected uint32 integer 0..4294967295`);
+  }
+  const value = BigInt(raw);
+  if (value < 0n || value > UINT32_MAX_BIGINT) {
+    throw new Error(`Invalid ${key}="${raw}": expected uint32 integer 0..4294967295`);
+  }
+  return Number(value);
+}
+
+function parseOptionalNetworkDomain(env: NodeJS.ProcessEnv, key: string): Hash32 | undefined {
+  const raw = readOptionalEnv(env, key);
+  if (raw === undefined) return undefined;
+  if (!HASH32_HEX_RE.test(raw)) {
+    throw new Error(`Invalid ${key}="${raw}": expected 64-character hex string (Hash32)`);
+  }
+  return raw.toLowerCase();
 }
 
 function parseOptionalCustomSlotBigInt(
@@ -149,6 +176,8 @@ export function loadLiveDeployEnv(env: NodeJS.ProcessEnv = process.env): LiveDep
   const rawNet = (readOptionalEnv(env, "CVS_NETWORK") ?? "preview").toLowerCase();
   const network = DeploymentNetworkSchema.parse(rawNet);
   const networkId = networkIdForDeploymentNetwork(network);
+  const networkMagic = parseOptionalNetworkMagic(env, "CVS_NETWORK_MAGIC");
+  const networkDomain = parseOptionalNetworkDomain(env, "CVS_NETWORK_DOMAIN");
   const customZeroTimeMs = parseOptionalCustomSlotBigInt(env, "CVS_CUSTOM_SLOT_ZERO_MS", 0n);
   const customSlotLengthMs = parseOptionalCustomSlotBigInt(env, "CVS_CUSTOM_SLOT_LENGTH_MS", 1n);
   const customZeroSlot = parseOptionalCustomSlotBigInt(env, "CVS_CUSTOM_ZERO_SLOT", 0n);
@@ -176,6 +205,8 @@ export function loadLiveDeployEnv(env: NodeJS.ProcessEnv = process.env): LiveDep
   return {
     network,
     networkId,
+    ...(networkMagic !== undefined ? { networkMagic } : {}),
+    ...(networkDomain !== undefined ? { networkDomain } : {}),
     slotConfig,
     ...(blockfrostProjectId ? { blockfrostProjectId } : {}),
     ...(blockfrostUrl ? { blockfrostUrl } : {}),

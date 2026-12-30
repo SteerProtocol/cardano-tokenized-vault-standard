@@ -433,6 +433,12 @@ export const INDEXER_CLI_HELP_TEXT = `cvs-indexer — Cardano Vault Standard (CV
 Usage:
   cvs-indexer [--env-file <path>] [--manifest <path>] [--version | -v] [--help | -h]
 
+Options:
+  --env-file <path>               Load environment variables from a .env file (overrides ambient env)
+  --manifest <path>               Path to deployment manifest JSON for context.referenceScripts
+  -v, --version                   Output the CLI version
+  -h, --help                      Show this help message
+
 Environment variables:
   DATABASE_URL                    postgres://..., sqlite://..., file path, or :memory: (default: ./cvs-indexer.sqlite)
   PG_POOL_MAX                     PostgreSQL pool size 1..100 (default: 10)

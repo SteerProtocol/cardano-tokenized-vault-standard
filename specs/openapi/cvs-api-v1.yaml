@@ -789,6 +789,7 @@ components:
     ErrorResponse:
       type: "object"
       description: "Standard structured API error payload."
+      additionalProperties: false
       required:
         - "error"
       properties:

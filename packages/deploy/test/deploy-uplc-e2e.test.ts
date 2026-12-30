@@ -2979,5 +2979,111 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
       underlying: { kind: "Ada" },
     });
     assert.equal(customRes.config.terms.networkDomain, computeNetworkDomain(42));
+
+    // 4. CVS_NETWORK_MAGIC & CVS_NETWORK_DOMAIN parsing/validation + CvsDeployer wiring
+    const customMagicEnv = loadLiveDeployEnv({
+      CVS_NETWORK: "custom",
+      CVS_NETWORK_MAGIC: "42",
+    });
+    assert.equal(customMagicEnv.networkMagic, 42);
+    assert.equal(customMagicEnv.networkDomain, undefined);
+
+    const customDomainEnv = loadLiveDeployEnv({
+      CVS_NETWORK: "custom",
+      CVS_NETWORK_DOMAIN: "AB".repeat(32),
+    });
+    assert.equal(customDomainEnv.networkDomain, "ab".repeat(32));
+
+    const maxMagicEnv = loadLiveDeployEnv({
+      CVS_NETWORK: "custom",
+      CVS_NETWORK_MAGIC: "4294967295",
+    });
+    assert.equal(maxMagicEnv.networkMagic, 4_294_967_295);
+
+    const zeroMagicEnv = loadLiveDeployEnv({
+      CVS_NETWORK: "custom",
+      CVS_NETWORK_MAGIC: "0",
+    });
+    assert.equal(zeroMagicEnv.networkMagic, 0);
+
+    // Reject out-of-range / malformed CVS_NETWORK_MAGIC and invalid CVS_NETWORK_DOMAIN
+    assert.throws(
+      () => loadLiveDeployEnv({ CVS_NETWORK: "custom", CVS_NETWORK_MAGIC: "-1" }),
+      /CVS_NETWORK_MAGIC/,
+    );
+    assert.throws(
+      () => loadLiveDeployEnv({ CVS_NETWORK: "custom", CVS_NETWORK_MAGIC: "4294967296" }),
+      /CVS_NETWORK_MAGIC/,
+    );
+    assert.throws(
+      () => loadLiveDeployEnv({ CVS_NETWORK: "custom", CVS_NETWORK_MAGIC: "1.5" }),
+      /CVS_NETWORK_MAGIC/,
+    );
+    assert.throws(
+      () => loadLiveDeployEnv({ CVS_NETWORK: "custom", CVS_NETWORK_DOMAIN: "deadbeef" }),
+      /CVS_NETWORK_DOMAIN/,
+    );
+    assert.throws(
+      () => loadLiveDeployEnv({ CVS_NETWORK: "custom", CVS_NETWORK_DOMAIN: "zz".repeat(32) }),
+      /CVS_NETWORK_DOMAIN/,
+    );
+
+    // Verify env-loaded networkMagic wires cleanly into CvsDeployer -> normative computeNetworkDomain(magic)
+    const envWiredDeployer = new CvsDeployer({
+      adapter: makeAdapter(0),
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      network: customMagicEnv.network,
+      networkId: customMagicEnv.networkId,
+      ...(customMagicEnv.networkMagic !== undefined
+        ? { networkMagic: customMagicEnv.networkMagic }
+        : {}),
+      ...(customMagicEnv.networkDomain !== undefined
+        ? { networkDomain: customMagicEnv.networkDomain }
+        : {}),
+      payerAddress: addr,
+      payerKeyHash: kp.vkh,
+      holderAddress: addr,
+    });
+    const envWiredRes = await envWiredDeployer.deployVault({
+      shareMode: "Cip68Default",
+      vaultKind: "sync",
+      underlying: { kind: "Ada" },
+    });
+    assert.equal(envWiredRes.config.terms.networkDomain, computeNetworkDomain(42));
+
+    // CLI validation for --network-magic and --network-domain
+    const capBadMagic = makeCliCapture();
+    assert.equal(
+      await runCli(["deploy-vault", "--network", "custom", "--network-magic", "4294967296"], capBadMagic.io),
+      2,
+    );
+    const capBadDomain = makeCliCapture();
+    assert.equal(
+      await runCli(["deploy-vault", "--network", "custom", "--network-domain", "not-hex"], capBadDomain.io),
+      2,
+    );
+    const capCustomPlan = makeCliCapture();
+    const customManifestPath = join(SHARED_TMP_DIR, "nonexistent-custom-plan.manifest.json");
+    assert.equal(
+      await runCli(
+        [
+          "plan",
+          "--network",
+          "custom",
+          "--manifest",
+          customManifestPath,
+          "--network-magic",
+          "42",
+          "--network-domain",
+          "CD".repeat(32),
+          "--json",
+        ],
+        capCustomPlan.io,
+      ),
+      0,
+      `Unexpected stderr: ${capCustomPlan.stderrLines.join("\n")}`,
+    );
   });
 });

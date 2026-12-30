@@ -2341,7 +2341,19 @@ export class CvsReadEngine {
 
     const effWithdraw = syncNavValid ? coreMaxWithdraw(terms, state, e0, asOfBigInt, ownerShares) : 0n;
     const effRedeem = syncNavValid ? coreMaxRedeem(terms, state, e0, asOfBigInt, ownerShares) : 0n;
-    const wipeoutRedeem = coreMaxWipeoutRedeem(terms, state, e0, asOfBigInt, ownerShares);
+    const requiresLiveNavForWipeout =
+      state.health.kind === "Closing" &&
+      !state.health.insolvent &&
+      terms.accountingProfile.kind === "ManagedVault" &&
+      (state.managed === null ||
+        state.managed.deployedValue !== 0n ||
+        state.managed.liabilities !== 0n ||
+        state.managed.positionSlots.length > 0 ||
+        terms.underlyingCip113 !== null);
+    const wipeoutRedeem =
+      !requiresLiveNavForWipeout || syncNavValid
+        ? coreMaxWipeoutRedeem(terms, state, e0, asOfBigInt, ownerShares)
+        : 0n;
 
     // Decomposed NAV entitlement (without idle liquidity cap) vs idle liquidity bound
     const fullIdle = e0 > state.idleAssets ? e0 : state.idleAssets;

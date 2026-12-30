@@ -875,7 +875,7 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
-  // Phase 0: Read-Only Dry-Run Deployment Planner
+  // Read-Only Dry-Run Deployment Planner
   // --------------------------------------------------------------------------
 
   async planDeployment(): Promise<DeploymentPlanSummary> {

@@ -98,7 +98,7 @@ import {
   witnessMatchesRoleAuth,
 } from "./utils.ts";
 
-const MIN_BRANCH_B_FUNDED_CLAIM_ADA = 3_400_000n;
+const MIN_CIP113_ESCROWED_FUNDED_CLAIM_ADA = 3_400_000n;
 const DEFAULT_MIN_OUTPUT_ADA = 1_000_000n;
 const DEFAULT_SETTLER_REWARD_MIN_ADA = 1_000_000n;
 const DEFAULT_MAX_BASIS_RETRIES = 3;
@@ -711,7 +711,7 @@ export class SettleBatchWorker {
             escAda = pairedEscrowUtxo.value.lovelace;
           } else {
             if (dto.cip113EscrowUtxo !== null) continue;
-            // Branch A: exact lovelace + exact offered asset, zero foreign non-ADA tokens
+            // Standard (non-CIP-113) request: exact lovelace + exact offered asset, zero foreign non-ADA tokens
             const expectedAda =
               carryLovelace + settlerFee + (escrowedAsset.kind === "Ada" ? offered : 0n);
             if (reqValue.lovelace !== expectedAda) continue;
@@ -735,7 +735,7 @@ export class SettleBatchWorker {
           if (
             deliveryMode === "FundedClaim" &&
             entPlBase !== null &&
-            carryLovelace + escAda < MIN_BRANCH_B_FUNDED_CLAIM_ADA
+            carryLovelace + escAda < MIN_CIP113_ESCROWED_FUNDED_CLAIM_ADA
           ) {
             continue;
           }

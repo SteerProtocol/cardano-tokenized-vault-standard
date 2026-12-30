@@ -5278,4 +5278,255 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       await db.close();
     }
   });
+
+  it("gates maxWipeoutRedeem on syncNavValid only for non-oracle-free Closing(_, false) ManagedVaults", async () => {
+    const db = new CvsIndexerDb(":memory:");
+    try {
+      const vaultNonOracleFree = h28("d1");
+      const vaultEmptyManaged = h28("d2");
+      const vaultInsolvent = h28("d3");
+      const vaultClosingInsolvent = h28("d4");
+
+      const ingestor = new CvsBlockIngestor({
+        db,
+        networkId: 0,
+        slotConfig: CARDANO_SLOT_CONFIGS.preprod,
+        trackedVaults: [
+          vaultNonOracleFree,
+          vaultEmptyManaged,
+          vaultInsolvent,
+          vaultClosingInsolvent,
+        ],
+        trackedFactories: [FACTORY_POLICY],
+      });
+      const router = createIndexerRouter(ingestor);
+      const client = new CvsClient({
+        baseUrl: "http://indexer.local",
+        fetchFn: createFetchHandler(router),
+      });
+
+      const slot0 = 1_070_000;
+      const slot0Ms = slotToPosixMs(BigInt(slot0), CARDANO_SLOT_CONFIGS.preprod);
+
+      const managedTerms = makeBaseTerms({
+        underlying: { kind: "Ada" },
+        underlyingCip113: null,
+        shareProfile: { kind: "Cip68Default", label: SHARE_LABEL_MANAGED },
+        accountingProfile: {
+          kind: "ManagedVault",
+          valuationValidator: VALUATION_VALIDATOR,
+          maxValuationAgeMs: 300_000n,
+          maxNavDeviationBps: 500n,
+          allowedAdapters: [ADAPTER_HASH],
+        },
+        fees: {
+          entryBps: 0n,
+          exitBps: 0n,
+          managementBps: 0n,
+          performanceBps: 0n,
+          feeRecipient: FEE_ADDR,
+        },
+      });
+
+      const mkVaultOutputs = (vaultId: Hash28, state: StateDatum) => [
+        {
+          address: scriptAddr(MODULES_V1.configGuard),
+          value: {
+            lovelace: 3_000_000n,
+            assets: {
+              [`${vaultId}.${TOKEN_CONFIG_HEX}`]: 1n,
+              [`${FACTORY_POLICY}.${vaultId}`]: 1n,
+            },
+          },
+          inlineDatumCbor: cborHex(encodeConfigDatum(makeConfigDatum(vaultId, managedTerms))),
+        },
+        {
+          address: scriptAddr(MODULES_V1.stateGuard),
+          value: {
+            lovelace: 3_000_000n,
+            assets: { [`${vaultId}.${TOKEN_STATE_HEX}`]: 1n },
+          },
+          inlineDatumCbor: cborHex(encodeStateDatum(state)),
+        },
+      ];
+
+      await ingestor.applyBlock({
+        slot: slot0,
+        blockHash: h32("d0"),
+        height: 10700,
+        transactions: [
+          {
+            txId: h32("d1"),
+            inputs: [],
+            outputs: mkVaultOutputs(
+              vaultNonOracleFree,
+              makeStateDatum(vaultNonOracleFree, {
+                sequence: 1n,
+                health: { kind: "Closing", closeAfter: slot0Ms - 1_000n, insolvent: false },
+                idleAssets: 0n,
+                economicSupply: 5_000_000n,
+                fees: {
+                  owedFees: 0n,
+                  feeMgmtRem: 0n,
+                  lastFeeTimestamp: slot0Ms,
+                  hwmNum: 1n,
+                  hwmDen: 1n,
+                },
+                managed: {
+                  strategyNonce: 1n,
+                  deployedValue: 100n,
+                  liabilities: 200n,
+                  navAnchorNum: 1n,
+                  navAnchorDen: 1n,
+                  positionSlots: [],
+                },
+              }),
+            ),
+          },
+          {
+            txId: h32("d2"),
+            inputs: [],
+            outputs: mkVaultOutputs(
+              vaultEmptyManaged,
+              makeStateDatum(vaultEmptyManaged, {
+                sequence: 1n,
+                health: { kind: "Closing", closeAfter: slot0Ms - 1_000n, insolvent: false },
+                idleAssets: 0n,
+                economicSupply: 5_000_000n,
+                fees: {
+                  owedFees: 0n,
+                  feeMgmtRem: 0n,
+                  lastFeeTimestamp: slot0Ms,
+                  hwmNum: 1n,
+                  hwmDen: 1n,
+                },
+                managed: {
+                  strategyNonce: 1n,
+                  deployedValue: 0n,
+                  liabilities: 0n,
+                  navAnchorNum: 1n,
+                  navAnchorDen: 1n,
+                  positionSlots: [],
+                },
+              }),
+            ),
+          },
+          {
+            txId: h32("d3"),
+            inputs: [],
+            outputs: mkVaultOutputs(
+              vaultInsolvent,
+              makeStateDatum(vaultInsolvent, {
+                sequence: 1n,
+                health: { kind: "Insolvent" },
+                idleAssets: 0n,
+                economicSupply: 5_000_000n,
+                fees: {
+                  owedFees: 0n,
+                  feeMgmtRem: 0n,
+                  lastFeeTimestamp: slot0Ms,
+                  hwmNum: 1n,
+                  hwmDen: 1n,
+                },
+                managed: {
+                  strategyNonce: 1n,
+                  deployedValue: 100n,
+                  liabilities: 200n,
+                  navAnchorNum: 1n,
+                  navAnchorDen: 1n,
+                  positionSlots: [],
+                },
+              }),
+            ),
+          },
+          {
+            txId: h32("d4"),
+            inputs: [],
+            outputs: mkVaultOutputs(
+              vaultClosingInsolvent,
+              makeStateDatum(vaultClosingInsolvent, {
+                sequence: 1n,
+                health: { kind: "Closing", closeAfter: slot0Ms + 60_000n, insolvent: true },
+                idleAssets: 0n,
+                economicSupply: 5_000_000n,
+                fees: {
+                  owedFees: 0n,
+                  feeMgmtRem: 0n,
+                  lastFeeTimestamp: slot0Ms,
+                  hwmNum: 1n,
+                  hwmDen: 1n,
+                },
+                managed: {
+                  strategyNonce: 1n,
+                  deployedValue: 100n,
+                  liabilities: 200n,
+                  navAnchorNum: 1n,
+                  navAnchorDen: 1n,
+                  positionSlots: [],
+                },
+              }),
+            ),
+          },
+        ],
+      });
+
+      const asOfMs = Number(slot0Ms + 5_000n);
+
+      // 1. Non-oracle-free Closing(_, false) ManagedVault with stale NAV -> maxWipeoutRedeem MUST be "0"
+      const staleClosing = await client.readVault(vaultNonOracleFree, {
+        asOfPosixMs: asOfMs,
+        include: ["nav", "maxLimits"],
+      });
+      assert.equal(staleClosing.nav?.staleness.isStale, true);
+      assert.equal(staleClosing.maxLimits?.maxWipeoutRedeem, "0");
+
+      // Once a fresh NAV snapshot is ingested (netEquity <= 0), maxWipeoutRedeem opens up
+      await ingestor.ingestNavSnapshot({
+        vaultId: vaultNonOracleFree,
+        basisKind: "strategy_nonce_external",
+        basisKey: "1",
+        strategyNonce: 1n,
+        asOfSlot: slot0,
+        validFrom: Number(slot0Ms),
+        validTo: Number(slot0Ms + 100_000n),
+        grossAssets: 100n,
+        totalLiabilities: 200n,
+        netEquity: -100n,
+        provenance: "pull_oracle",
+        envelopeCbor: "aabbccdd",
+      });
+      const freshClosing = await client.readVault(vaultNonOracleFree, {
+        asOfPosixMs: asOfMs,
+        include: ["nav", "maxLimits"],
+      });
+      assert.equal(freshClosing.nav?.staleness.isStale, false);
+      assert.equal(freshClosing.maxLimits?.maxWipeoutRedeem, "5000000");
+
+      // 2. Oracle-free empty Closing(_, false) ManagedVault still returns positive limit even with stale NAV
+      const emptyClosing = await client.readVault(vaultEmptyManaged, {
+        asOfPosixMs: asOfMs,
+        include: ["nav", "maxLimits"],
+      });
+      assert.equal(emptyClosing.nav?.staleness.isStale, true);
+      assert.equal(emptyClosing.maxLimits?.maxWipeoutRedeem, "5000000");
+
+      // 3. Oracle-free Insolvent ManagedVault still returns positive limit even with stale NAV
+      const insolventRead = await client.readVault(vaultInsolvent, {
+        asOfPosixMs: asOfMs,
+        include: ["nav", "maxLimits"],
+      });
+      assert.equal(insolventRead.nav?.staleness.isStale, true);
+      assert.equal(insolventRead.maxLimits?.maxWipeoutRedeem, "5000000");
+
+      // 4. Oracle-free Closing(_, true) ManagedVault still returns positive limit even with stale NAV
+      const closingInsolventRead = await client.readVault(vaultClosingInsolvent, {
+        asOfPosixMs: asOfMs,
+        include: ["nav", "maxLimits"],
+      });
+      assert.equal(closingInsolventRead.nav?.staleness.isStale, true);
+      assert.equal(closingInsolventRead.maxLimits?.maxWipeoutRedeem, "5000000");
+    } finally {
+      await db.close();
+    }
+  });
 });

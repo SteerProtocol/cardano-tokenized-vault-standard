@@ -35,7 +35,7 @@ import {
 
 export { verifyBatchOutputsInCbor, type EpochSimulatedCandidate };
 
-const MIN_BRANCH_B_FUNDED_CLAIM_ADA = 3_400_000n;
+const MIN_CIP113_ESCROWED_FUNDED_CLAIM_ADA = 3_400_000n;
 const MIN_REMAINDER_ESCROW_ADA = 1_800_000n;
 const DEFAULT_MIN_OUTPUT_ADA = 1_000_000n;
 const DEFAULT_SETTLER_REWARD_MIN_ADA = 1_000_000n;
@@ -264,7 +264,7 @@ export async function settleEpochReadyBatch(params: {
       if (aNet <= 0n || sharesOut < minimumOutput) continue;
       const pAda = carryLovelace + escAda;
       if (deliveryMode === "FundedClaim" && entPlBase !== null) {
-        if (pAda < MIN_BRANCH_B_FUNDED_CLAIM_ADA) continue;
+        if (pAda < MIN_CIP113_ESCROWED_FUNDED_CLAIM_ADA) continue;
       } else if (pAda + (entAsset.kind === "Ada" ? sharesOut : 0n) < minOutputAda) continue;
       sim = {
         idleDelta: offered, eDelta: aNet, fee: fIn, sOut: sharesOut, sIn: 0n, aNetOut: 0n,
@@ -290,7 +290,7 @@ export async function settleEpochReadyBatch(params: {
       if (split.isFullFill) {
         pAda = carryLovelace + escAda;
         if (deliveryMode === "FundedClaim" && entPlBase !== null) {
-          if (pAda < MIN_BRANCH_B_FUNDED_CLAIM_ADA) continue;
+          if (pAda < MIN_CIP113_ESCROWED_FUNDED_CLAIM_ADA) continue;
         } else if (pAda + (entAsset.kind === "Ada" ? aNet : 0n) < minOutputAda) continue;
       } else {
         const reqCarryRem = split.settlerFeeRem >= minOutputAda ? 0n : minOutputAda - split.settlerFeeRem;
@@ -299,7 +299,7 @@ export async function settleEpochReadyBatch(params: {
         pAda = carryLovelace + escAda - carryRem - vERem;
         const minDeliveryAda =
           deliveryMode === "FundedClaim" && entPlBase !== null
-            ? MIN_BRANCH_B_FUNDED_CLAIM_ADA
+            ? MIN_CIP113_ESCROWED_FUNDED_CLAIM_ADA
             : (entAsset.kind === "Ada" ? (aNet >= minOutputAda ? 0n : minOutputAda - aNet) : minOutputAda);
         if (pAda < 0n || pAda < minDeliveryAda) continue;
         remainderCarryLovelace = carryRem;

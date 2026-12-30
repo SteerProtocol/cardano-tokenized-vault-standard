@@ -108,7 +108,7 @@ export interface WalletVerificationContext {
   readonly maxValidityWindowSlots?: bigint;
   /** Optional caller-pinned UTxO map (`${txId}#${index}`) augmenting/overriding adapter-resolved UTxOs */
   readonly trustedUtxos?: ReadonlyMap<string, Utxo>;
-  /** Optional native script hashes referenced via reference_inputs (exempt from Spend redeemer requirement in Check 13) */
+  /** Optional native script hashes referenced via reference_inputs (exempt from Spend redeemer requirement) */
   readonly trustedReferenceNativeScriptHashes?: readonly Hash28[];
 }
 

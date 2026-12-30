@@ -161,8 +161,8 @@ import { buildEpochSettleBatchTx } from "./builders/epoch-batch.ts";
 // Shared Builder Infrastructure (`RoleAuthWitness`, `ValuationTxInput`, CIP-113, Slot Snapping)
 // ----------------------------------------------------------------------------
 
-const MIN_BRANCH_B_CLAIM_ADA = 1_600_000n;
-const MIN_BRANCH_B_ESCROW_ADA = 1_800_000n;
+const MIN_CIP113_ESCROWED_CLAIM_ADA = 1_600_000n;
+const MIN_CIP113_CLAIM_ESCROW_ADA = 1_800_000n;
 
 export function emptyPlanBase(intent: string): TxPlan {
   return {
@@ -1949,7 +1949,7 @@ export function buildSubmitRequestTx(p: SubmitRequestParams): TxPlan {
   const refInputs: (OutputReference | undefined)[] = [];
 
   if (escPlBase === null) {
-    // Branch A: single RequestDatum UTxO holds offered + carry + settlerFee
+    // Standard (non-CIP-113) request: single RequestDatum UTxO holds offered + carry + settlerFee
     outputs.push({
       address: {
         paymentCredential: { type: "Script", hash: config.modules.requestGuard },
@@ -1960,7 +1960,7 @@ export function buildSubmitRequestTx(p: SubmitRequestParams): TxPlan {
       referenceScriptHash: null,
     });
   } else {
-    // Branch B: RequestDatum (pure ADA) at output 0 + paired RequestEscrowDatum (Tag 6) at output 1
+    // CIP-113 escrowed request: RequestDatum (pure ADA) at output 0 + paired RequestEscrowDatum (Tag 6) at output 1
     outputs.push(
       {
         address: {
@@ -2646,19 +2646,19 @@ export function buildSettleBatchTx(p: SettleBatchParams): TxPlan {
           referenceScriptHash: null,
         });
       } else {
-        // Branch B: ClaimDatum (pure ADA) + paired ClaimEscrowDatum (Tag 7 / #6.1280)
+        // CIP-113 escrowed FundedClaim: ClaimDatum (pure ADA) + paired ClaimEscrowDatum (Tag 7 / #6.1280)
         // Enforce floor-aware min-UTxO split so neither output falls below Conway coinsPerUtxoByte!
-        const minTotal = MIN_BRANCH_B_CLAIM_ADA + MIN_BRANCH_B_ESCROW_ADA;
+        const minTotal = MIN_CIP113_ESCROWED_CLAIM_ADA + MIN_CIP113_CLAIM_ESCROW_ADA;
         if (pAda < minTotal) {
           const shortfall = minTotal - pAda;
           throw new Error(
-            `Branch-B FundedClaim pAda (${pAda}) is below required min-UTxO floor ${minTotal} ` +
-              `(${MIN_BRANCH_B_CLAIM_ADA} claim + ${MIN_BRANCH_B_ESCROW_ADA} escrow); ` +
+            `CIP-113 escrowed FundedClaim pAda (${pAda}) is below required min-UTxO floor ${minTotal} ` +
+              `(${MIN_CIP113_ESCROWED_CLAIM_ADA} claim + ${MIN_CIP113_CLAIM_ESCROW_ADA} escrow); ` +
               `provide topupLovelace >= ${topup + shortfall}`,
           );
         }
         const surplus = pAda - minTotal;
-        const claimAda = MIN_BRANCH_B_CLAIM_ADA + surplus / 2n;
+        const claimAda = MIN_CIP113_ESCROWED_CLAIM_ADA + surplus / 2n;
         const escOutAda = pAda - claimAda;
         outputs.push(
           {
