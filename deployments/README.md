@@ -61,7 +61,7 @@ node --conditions=@cvs/source packages/deploy/src/cli.ts register-scripts --netw
 # Phase 3 — Bootstrap curated Factory Registry (factory_mint + registry_guard)
 node --conditions=@cvs/source packages/deploy/src/cli.ts init-factory --network preview --metadata-uri ipfs://<cid>
 
-# Phase 4a — Deploy a factory-registered CIP-68 hybrid ADA vault
+# Phase 4 — Deploy a factory-registered CIP-68 hybrid ADA vault
 node --conditions=@cvs/source packages/deploy/src/cli.ts deploy-vault \
   --network preview \
   --mode cip68 \

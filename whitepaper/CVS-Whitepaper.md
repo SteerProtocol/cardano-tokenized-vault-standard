@@ -486,7 +486,7 @@ This whitepaper covers architecture, economics, security boundaries, and measure
 | Core Specification | `specs/CVS-CORE.md` | Exact accounting kernel, 128-bit bounds, fees, role auth, staking, health/closure, withdraw-zero topology |
 | Sync Profile | `specs/CVS-SYNC.md` | Synchronous ERC-4626 operations, execution mode rules, closed-form `max*` bounds |
 | Async & Epochs Profile | `specs/CVS-ASYNC.md` | Opaque-body requests & recovery, full-fill batching, $O(N)$ claims, pro-rata draining epochs |
-| Managed & Valuation Profile | `specs/CVS-MANAGED.md` | Hybrid custody, `strategy_nonce`, manager actions, circuit breaker, Valuation v1 Modes 1 to 3, VoV, adapters |
+| Managed & Valuation Profile | `specs/CVS-MANAGED.md` | Hybrid custody, `strategy_nonce`, manager actions, circuit breaker, Valuation v1 Modes 1 to 3, Vault-of-Vaults, adapters |
 | Ecosystem & Security | `specs/CVS-ECOSYSTEM.md` | Factory/Registry, CIP-68/CIP-25/CIP-113 details, 13-check Conway verifier, indexer & keeper specs |
 | Wire & Math Vectors | `specs/vectors/wire.cddl`, `specs/vectors/schema.json`, `specs/vectors/math-vectors.json` | Canonical CBOR datum/redeemer definitions (`CVS-WIRE-3`, Tags 0 to 7), JSON Schema, exact BigInt vectors |
 | OpenAPI 3.1 Contract | `specs/openapi/cvs-api-v1.yaml` | Normative 11-path, 76-schema HTTP indexing and authenticated NAV ingestion contract |

@@ -4096,7 +4096,7 @@ describe("@cvs/keeper", () => {
       let signTxCalls = 0;
       const drainAssetKey = assetKey("77".repeat(28), bytesToHex(utf8ToBytes("HOT")));
       const drainingAdapter: TxAdapter = {
-        name: `m1-zero-fee-${mode}`,
+        name: `zero-fee-${mode}`,
         getProtocolParameters: () => inner.getProtocolParameters(),
         getUtxosAt: (addr) => inner.getUtxosAt(addr),
         buildAndEvaluate: async (plan: TxPlan) => {
