@@ -1,9 +1,8 @@
-// CVS-WIRE-3 Autonomous Tier-2 Pro-Rata Epoch Lifecycle Worker (`EpochKeeperWorker`).
+// CVS-WIRE-3 Autonomous Pro-Rata Epoch Lifecycle Worker (`EpochKeeperWorker`).
 // Drives `Open -> SealEpoch -> BeginRealizing -> LockEpochReady -> CompleteEpoch` & `AbortEpoch`
-// (`CVS-ASYNC.md §7.1–§7.2`) with Risk-2 `owedFees` liquidity protection, Mode 3 `EpochAttested`
+// (`CVS-ASYNC.md §7.1–§7.2`) with `owedFees` liquidity protection, Mode 3 `EpochAttested`
 // / Mode 1 `OnChainSnapshot` valuation binding, Conway Check 13e verification, economic gate,
 // and Ed25519 witness binding.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   BPS_DENOM, MODE_ASYNC_ENTRY, MODE_ASYNC_EXIT, PAUSE_ASYNC_REQUEST, PAUSE_ENTRY, PAUSE_EXIT,
@@ -421,7 +420,7 @@ export class EpochKeeperWorker {
       return { ok: false, reason: "validity_window_exceeds_max" };
     }
 
-    // 3. Risk-2 fee-protected pro-rata lock parameters
+    // 3. Fee-protected pro-rata lock parameters
     const lockParams = computeProRataLockParams({
       idleAssets: state.idleAssets, e0, sPre: state.economicSupply,
       virtualAssets: terms.virtualAssets, virtualShares: terms.virtualShares,

@@ -2,7 +2,6 @@
 // Polls unclaimed claims across one or more vaults via `CvsClient.iterateOpenClaims`,
 // batches up to `Math.min(maxClaimsPerTx, 32)` cross-vault claims (including paired CIP-113 `claim_escrow` UTxOs),
 // builds via `buildDeliverClaimsTx`, verifies Conway CBOR + Ed25519 witness binding, and submits.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   CVS_MAGIC_HEX,
@@ -155,7 +154,7 @@ export class ClaimDeliveryWorker {
         ? { kind: "Ada" }
         : { kind: "NativeAsset", policy: dto.assetPolicy, name: dto.assetName ?? "" };
 
-    // C10: Derive authoritative expectedPlBase from vault config terms
+    // Derive authoritative expectedPlBase from vault config terms
     const { terms } = vault.config;
     const shareAsset = shareAssetOf(vault.vaultId, terms.shareProfile);
     let expectedPlBase: Hash28 | null;
@@ -298,8 +297,8 @@ export class ClaimDeliveryWorker {
       evaluated = await this.adapter.buildAndEvaluate(plan);
     } catch (err) {
       if (signal?.aborted) return;
-      // H15: Recursive binary-split bisection isolates poisoned claim UTxOs while delivering healthy ones.
-      // 1B.2: Never bisect on transient provider/rate-limit/transport/funding errors.
+      // Recursive binary-split bisection isolates poisoned claim UTxOs while delivering healthy ones.
+      // Never bisect on transient provider/rate-limit/transport/funding errors.
       if (batch.length > 1 && !isTransientProviderError(err)) {
         const mid = Math.floor(batch.length / 2);
         await this.processClaimBatch(batch.slice(0, mid), claimScriptHash, vaults, results, signal);
@@ -363,7 +362,7 @@ export class ClaimDeliveryWorker {
       };
 
       const approval = verifyWalletEffects(evaluated, verifyCtx);
-      // C7: Post-verification economic gate strictly BEFORE signTx!
+      // Post-verification economic gate strictly BEFORE signTx!
       assertKeeperWalletEconomics(approval, {
         minLovelaceDelta: -approval.feeLovelace,
         label: "DeliverClaims",
@@ -532,7 +531,7 @@ export class ClaimDeliveryWorker {
       }
     }
 
-    // M2: When errors occurred alongside healthy idle vaults, emit per-vault idle skips so
+    // When errors occurred alongside healthy idle vaults, emit per-vault idle skips so
     // KeeperRunner never treats a partial-vault failure as a global claimsCircuit outage.
     if (
       !opts.signal?.aborted &&

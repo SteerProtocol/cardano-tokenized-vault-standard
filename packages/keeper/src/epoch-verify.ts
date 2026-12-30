@@ -1,7 +1,6 @@
-// Pure Tier-2 pro-rata epoch math (`computeProRataLockParams`), Conway CBOR batch output
+// Pure pro-rata epoch math (`computeProRataLockParams`), Conway CBOR batch output
 // verification (`verifyBatchOutputsInCbor`), epoch action redeemer verification
 // (`verifyEpochActionInCbor`), and CIP-113 PLB withdrawal-script collection.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   BPS_DENOM, accrueFees, compareOutRef, feeTotal, floorDiv, hexToBytes, owedFeesOf,
@@ -174,7 +173,7 @@ export function collectSpentPlbWithdrawScripts(
 }
 
 /**
- * Compute exact pro-rata `(exitLiquidity, fillNum, fillDen)` for `LockEpochReady` with Risk-2
+ * Compute exact pro-rata `(exitLiquidity, fillNum, fillDen)` for `LockEpochReady` with
  * `owedFees` cash protection (`exitLiquidity <= max(0, idleAssets - owedFeesAfter)`) and strict
  * `validateLockEpochReadyBounds` solvency verification.
  */
@@ -342,7 +341,7 @@ export function computeProRataLockParams(params: {
 }
 
 /**
- * Independently verify Tier-2 `EpochLogic` withdrawal redeemer (`vaultId`, `stateInputRef`,
+ * Independently verify `EpochLogic` withdrawal redeemer (`vaultId`, `stateInputRef`,
  * exact action variant, and exact payload) directly from decoded Conway CBOR before signing.
  */
 export function verifyEpochActionInCbor(
@@ -413,7 +412,7 @@ export function verifyEpochActionInCbor(
 }
 
 /**
- * Independently verify Tier-2 `Epoch.SettleBatch` delivery outputs and partial-fill remainder
+ * Independently verify `Epoch.SettleBatch` delivery outputs and partial-fill remainder
  * UTxOs (2-output standard & 4-output CIP-113 splits) directly from decoded Conway CBOR.
  */
 export function verifyBatchOutputsInCbor(
@@ -537,7 +536,7 @@ export function verifyBatchOutputsInCbor(
         }
       } else {
         if (nonZeroAssets(delOut.value.assets).length !== 0) {
-          throw new Error(`Epoch.SettleBatch CBOR verification failed: entry[${i}] Branch-B FundedClaim must hold pure ADA`);
+          throw new Error(`Epoch.SettleBatch CBOR verification failed: entry[${i}] native-ADA FundedClaim must hold pure ADA`);
         }
         claimOutputIndex(entry.outputIndex + 1, `entry[${i}].claimEscrowOutput`);
         const escOut = decoded.body.outputs[entry.outputIndex + 1];

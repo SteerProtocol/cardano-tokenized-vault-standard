@@ -240,10 +240,27 @@ function parseIntEnv(raw: string | undefined, defaultValue: number, name: string
   return n;
 }
 
+function parseOptionalBigIntEnv(
+  raw: string | undefined,
+  minValue: bigint,
+  name: string,
+): bigint | undefined {
+  if (raw === undefined) return undefined;
+  if (!UINT_RE.test(raw)) {
+    throw new Error(`Invalid integer for ${name}: "${raw}" (expected non-negative base-10 integer)`);
+  }
+  const value = BigInt(raw);
+  if (value < minValue) {
+    throw new Error(`Invalid integer for ${name}: "${raw}" (must be >= ${minValue.toString()})`);
+  }
+  return value;
+}
+
 export interface KeeperCliArgs {
   readonly envFile?: string;
   readonly once: boolean;
   readonly help: boolean;
+  readonly version: boolean;
 }
 
 export function parseKeeperCliArgs(argv: readonly string[]): KeeperCliArgs {
@@ -255,6 +272,7 @@ export function parseKeeperCliArgs(argv: readonly string[]): KeeperCliArgs {
       "env-file": { type: "string" },
       once: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
+      version: { type: "boolean", short: "v", default: false },
     },
   });
   return {
@@ -263,6 +281,7 @@ export function parseKeeperCliArgs(argv: readonly string[]): KeeperCliArgs {
       : {}),
     once: Boolean(parsed.values.once),
     help: Boolean(parsed.values.help),
+    version: Boolean(parsed.values.version),
   };
 }
 
@@ -282,10 +301,23 @@ export function networkIdForKeeperNetwork(network: KeeperNetwork): CardanoNetwor
   return network === "mainnet" ? 1 : 0;
 }
 
-export function slotConfigForKeeperNetwork(network: KeeperNetwork): SlotConfig {
+/**
+ * Resolve Shelley-era `SlotConfig` for `CVS_NETWORK`.
+ * For `"custom"` networks, defaults to `CARDANO_SLOT_CONFIGS.preview` and applies any
+ * explicit `customOverrides` (`CVS_CUSTOM_SLOT_ZERO_MS`, `CVS_CUSTOM_SLOT_LENGTH_MS`, `CVS_CUSTOM_ZERO_SLOT`).
+ */
+export function slotConfigForKeeperNetwork(
+  network: KeeperNetwork,
+  customOverrides?: Partial<SlotConfig>,
+): SlotConfig {
   if (network === "mainnet") return CARDANO_SLOT_CONFIGS.mainnet;
+  if (network === "preprod") return CARDANO_SLOT_CONFIGS.preprod;
   if (network === "preview") return CARDANO_SLOT_CONFIGS.preview;
-  return CARDANO_SLOT_CONFIGS.preprod;
+  return {
+    zeroTimeMs: customOverrides?.zeroTimeMs ?? CARDANO_SLOT_CONFIGS.preview.zeroTimeMs,
+    zeroSlot: customOverrides?.zeroSlot ?? CARDANO_SLOT_CONFIGS.preview.zeroSlot,
+    slotLengthMs: customOverrides?.slotLengthMs ?? CARDANO_SLOT_CONFIGS.preview.slotLengthMs,
+  };
 }
 
 export const KeeperCliConfigSchema = z
@@ -477,8 +509,27 @@ export function parseKeeperCliConfig(
     }
   }
 
+  const customZeroTimeMs = parseOptionalBigIntEnv(
+    parseOptionalEnv(env, "CVS_CUSTOM_SLOT_ZERO_MS"),
+    0n,
+    "CVS_CUSTOM_SLOT_ZERO_MS",
+  );
+  const customSlotLengthMs = parseOptionalBigIntEnv(
+    parseOptionalEnv(env, "CVS_CUSTOM_SLOT_LENGTH_MS"),
+    1n,
+    "CVS_CUSTOM_SLOT_LENGTH_MS",
+  );
+  const customZeroSlot = parseOptionalBigIntEnv(
+    parseOptionalEnv(env, "CVS_CUSTOM_ZERO_SLOT"),
+    0n,
+    "CVS_CUSTOM_ZERO_SLOT",
+  );
   const networkId = networkIdForKeeperNetwork(parsed.network);
-  const slotConfig = slotConfigForKeeperNetwork(parsed.network);
+  const slotConfig = slotConfigForKeeperNetwork(parsed.network, {
+    ...(customZeroTimeMs !== undefined ? { zeroTimeMs: customZeroTimeMs } : {}),
+    ...(customSlotLengthMs !== undefined ? { slotLengthMs: customSlotLengthMs } : {}),
+    ...(customZeroSlot !== undefined ? { zeroSlot: customZeroSlot } : {}),
+  });
   return { args, config: { ...parsed, networkId, slotConfig } };
 }
 

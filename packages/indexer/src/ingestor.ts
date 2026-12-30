@@ -187,8 +187,8 @@ export interface IngestNavSnapshotResult {
 export interface CvsBlockIngestorOptions {
   readonly db: IndexerStore;
   readonly networkId?: CardanoNetworkId;
-  /** Optional explicit Cardano network name (`preview` | `preprod` | `mainnet`) used to derive `networkId`, `networkMagic`, and `slotConfig` cleanly. */
-  readonly network?: "preview" | "preprod" | "mainnet";
+  /** Optional explicit Cardano network name (`preview` | `preprod` | `mainnet` | `custom`) used to derive `networkId`, `networkMagic`, and `slotConfig` cleanly. */
+  readonly network?: "preview" | "preprod" | "mainnet" | "custom";
   readonly networkMagic?: number;
   readonly slotConfig?: SlotConfig;
   readonly trackedFactories?: readonly Hash28[];
@@ -207,7 +207,7 @@ export interface CvsBlockIngestorOptions {
   readonly vaultReferenceScripts?: Readonly<
     Record<Hash28, Readonly<Record<string, string | null>>>
   >;
-  /** Optional extra CIP-113 programmable_logic_base hashes for Tier-1 receipt token custody per vault. */
+  /** Optional extra CIP-113 programmable_logic_base hashes for strategy receipt token custody per vault. */
   readonly extraReceiptPlBasesByVault?: Readonly<Record<Hash28, readonly Hash28[]>>;
 }
 
@@ -503,8 +503,18 @@ export class CvsBlockIngestor {
       this.networkId = expectedNetId;
       this.networkMagic =
         opts.networkMagic ??
-        (opts.network === "mainnet" ? 764824073 : opts.network === "preview" ? 2 : 1);
-      this.slotConfig = opts.slotConfig ?? CARDANO_SLOT_CONFIGS[opts.network];
+        (opts.network === "mainnet"
+          ? 764824073
+          : opts.network === "preview"
+            ? 2
+            : opts.network === "preprod"
+              ? 1
+              : 42);
+      this.slotConfig =
+        opts.slotConfig ??
+        (opts.network === "custom"
+          ? CARDANO_SLOT_CONFIGS.preview
+          : CARDANO_SLOT_CONFIGS[opts.network]);
     } else {
       this.networkId = opts.networkId ?? 0;
       this.networkMagic = opts.networkMagic ?? (this.networkId === 1 ? 764824073 : 1);
@@ -524,7 +534,7 @@ export class CvsBlockIngestor {
     this.extraReceiptPlBasesByVault = normalizedExtraPlbs;
     this.trackAllFactories = opts.trackAllFactories ?? false;
     this.trackAllVaults = opts.trackAllVaults ?? false;
-    this.maxReadyLagSlots = opts.maxReadyLagSlots ?? 60;
+    this.maxReadyLagSlots = opts.maxReadyLagSlots ?? 300;
     this.maxReadyTipAgeMs = opts.maxReadyTipAgeMs;
     this.upstreamConnectedProvider = opts.upstreamConnectedProvider;
     this.rollbackWindowDepth = opts.rollbackWindowDepth ?? 2160;
@@ -2487,9 +2497,9 @@ export class CvsBlockIngestor {
             provenance = "epoch_attested";
           }
 
-          // Avoid duplicating/shadowing an existing O2 or on-chain snapshot (live OR invalidated)
+          // Avoid duplicating/shadowing an existing external or on-chain snapshot (live OR invalidated)
           // while preserving distinct claims (different basis_kind/basis_key) inside one multi-claim envelope.
-          // Canonicalize PlutusData CBOR so definite-length re-encodings match canonical O2 envelopes.
+          // Canonicalize PlutusData CBOR so definite-length re-encodings match canonical envelopes.
           let normalizedEnvCbor = vr.rawHex.toLowerCase();
           try {
             normalizedEnvCbor = bytesToHex(
@@ -3103,13 +3113,13 @@ export class CvsBlockIngestor {
       if (!hexEq(pairedEscrow.row.programmable_logic_base, expectedPlBase)) return false;
       if (!hexEq(pairedEscrow.row.stake_script_hash, reqGuardHash)) return false;
 
-      // Exact single non-ADA asset on escrow UTxO == offered (batch_logic.ak:542)
+      // Exact single non-ADA asset on escrow UTxO must equal offered quantity
       const expectedKey = assetKey(expectedPolicy, expectedName);
       if (pairedEscrow.assets.size !== 1 || pairedEscrow.assets.get(expectedKey) !== offered) {
         return false;
       }
 
-      // Exact RequestEscrowDatum.recovery == RequestDatum.recovery (batch_logic.ak:531)
+      // Exact RequestEscrowDatum.recovery must match RequestDatum.recovery
       const escRec = pairedEscrow.recovery;
       if (!hexEq(escRec.vaultId, reqRecovery.vaultId)) return false;
       if (escRec.deadlinePosixMs !== reqRecovery.deadlinePosixMs) return false;
@@ -3129,7 +3139,7 @@ export class CvsBlockIngestor {
       return true;
     }
 
-    // Branch A (non-CIP-113 offered): exact lovelace + exact offered asset + zero foreign tokens (batch_logic.ak:508-513)
+    // Non-CIP-113 offered asset: exact lovelace + exact offered asset + zero foreign tokens
     if (kind === "deposit") {
       if (vault.underlying_policy === null) {
         return out.lovelace === offered + minAda && out.assets.size === 0;

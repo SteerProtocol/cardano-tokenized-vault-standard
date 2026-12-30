@@ -3,7 +3,6 @@
 // staleness / external-UTxO invalidation / basis change / TTL threshold, fails closed if calculator
 // returns null or throws, attests via pure WebCrypto Ed25519 M-of-N committee, and publishes via
 // `CvsClient.publishNavSnapshot`.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   CVS_MAGIC_HEX, CVS_WIRE_VERSION, MAX_VALUATION_CLAIMS, decodePlutusData, encodePlutusDataHex,

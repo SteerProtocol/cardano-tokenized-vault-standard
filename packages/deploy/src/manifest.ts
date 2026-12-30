@@ -185,7 +185,7 @@ export const RegisteredWithdrawScriptSchema = z
   .object({
     scriptName: z.string().min(1),
     scriptHash: hash28Schema,
-    txHash: hash32Schema,
+    txHash: hash32Schema.nullable(),
   })
   .strict();
 export type RegisteredWithdrawScriptRecord = z.infer<typeof RegisteredWithdrawScriptSchema>;

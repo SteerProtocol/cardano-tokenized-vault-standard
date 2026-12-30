@@ -244,7 +244,7 @@ export function createIndexerApp(
         {
           error: "METHOD_NOT_ALLOWED",
           message: `Method not allowed; expected ${allowed.join(", ")}`,
-          allowed,
+          details: { allowed },
         },
         undefined,
         { allow: allowed.join(", ") },

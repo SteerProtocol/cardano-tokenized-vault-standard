@@ -3,7 +3,6 @@
 // (`nowMs >= deadlinePosixMs`), explicitly INCLUDING `bodyValid === false` and `valueValid === false`
 // malformed requests, plus sweeps orphaned standalone CIP-113 `RequestEscrowDatum` UTxOs via
 // `buildRecoverRequestEscrowTx`.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   CVS_MAGIC_HEX,
@@ -336,8 +335,8 @@ export class ExpiryRecoveryWorker {
       evaluated = await this.adapter.buildAndEvaluate(plan);
     } catch (err) {
       if (signal?.aborted) return;
-      // H15: Recursive binary-split bisection isolates poisoned escrows while recovering healthy ones.
-      // 1B.2: Never bisect on transient provider/rate-limit/transport/funding errors.
+      // Recursive binary-split bisection isolates poisoned escrows while recovering healthy ones.
+      // Never bisect on transient provider/rate-limit/transport/funding errors.
       const transient = isTransientProviderError(err);
       if (chunk.length > 1 && !transient) {
         const mid = Math.floor(chunk.length / 2);
@@ -385,7 +384,7 @@ export class ExpiryRecoveryWorker {
     try {
       const verifyCtx = this.buildVerifyCtx(chunk.flatMap((c) => c.withdrawZero));
       const approval = verifyWalletEffects(evaluated, verifyCtx);
-      // C7: Post-verification economic gate strictly BEFORE signTx!
+      // Post-verification economic gate strictly BEFORE signTx!
       assertKeeperWalletEconomics(approval, {
         minLovelaceDelta: -approval.feeLovelace,
         label: "RecoverRequestEscrow",
@@ -514,7 +513,7 @@ export class ExpiryRecoveryWorker {
       if (currentSlotMs < escDatum.recovery.deadlinePosixMs) continue;
 
       const plBase = utxo.address.paymentCredential.hash;
-      // H15: Skip orphaned CIP-113 escrows carrying CIP-113 tokens whose refundAddress is not Script(plBase) + Inline
+      // Skip orphaned CIP-113 escrows carrying CIP-113 tokens whose refundAddress is not Script(plBase) + Inline
       const hasTokens = Object.values(utxo.value.assets).some((q) => q > 0n);
       if (hasTokens && !validPlbAddress(escDatum.recovery.refundAddress, plBase)) {
         continue;
@@ -674,7 +673,7 @@ export class ExpiryRecoveryWorker {
         ) {
           continue;
         }
-        // H2: Skip paired expired CIP-113 escrows carrying tokens whose refundAddress is not Script(plBase) + Inline
+        // Skip paired expired CIP-113 escrows carrying tokens whose refundAddress is not Script(plBase) + Inline
         const hasEscrowTokens = Object.values(pairedEscrowUtxo.value.assets).some((q) => q > 0n);
         if (hasEscrowTokens && !validPlbAddress(refundAddress, esc.programmableLogicBase)) {
           continue;
@@ -747,7 +746,7 @@ export class ExpiryRecoveryWorker {
 
         const verifyCtx = this.buildVerifyCtx(withdrawZero);
         const approval = verifyWalletEffects(evaluated, verifyCtx);
-        // C7: Post-verification economic gate strictly BEFORE signTx!
+        // Post-verification economic gate strictly BEFORE signTx!
         assertKeeperWalletEconomics(approval, {
           minLovelaceDelta: -approval.feeLovelace,
           label: "RecoverRequest",

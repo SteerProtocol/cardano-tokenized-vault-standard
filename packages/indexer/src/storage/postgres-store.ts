@@ -361,7 +361,7 @@ export function createPostgresJsDriver(url: string, poolOpts: PgPoolOptions = {}
   try {
     sql = postgres(url, {
       max: poolOpts.max ?? 10,
-      idle_timeout: poolOpts.idleTimeoutSec ?? 20,
+      idle_timeout: poolOpts.idleTimeoutSec ?? 30,
       connect_timeout: poolOpts.connectTimeoutSec ?? 10,
       ...(poolOpts.ssl !== undefined ? { ssl: poolOpts.ssl } : {}),
       onnotice: () => undefined,

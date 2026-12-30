@@ -1,4 +1,4 @@
-// Production reconnectable Ogmios v6 ChainSync supervisor backed by `@cardano-ogmios/client` (O3).
+// Production reconnectable Ogmios v6 ChainSync supervisor backed by `@cardano-ogmios/client`.
 // Reuses `translateOgmiosBlock`, exponential intersection locators, atomic `applyBlock`/`rollbackToSlot`,
 // exponential backoff with jitter, stale-connection watchdog, and in-flight DB transaction drain on stop.
 

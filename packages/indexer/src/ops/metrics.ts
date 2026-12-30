@@ -1,4 +1,4 @@
-// Isolated Prometheus metrics registry & route-cardinality normalizer for `@cvs/indexer` (O3).
+// Isolated Prometheus metrics registry & route-cardinality normalizer for `@cvs/indexer`.
 // Each `createIndexerMetrics()` instance owns a dedicated `prom-client` `Registry`.
 
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from "prom-client";

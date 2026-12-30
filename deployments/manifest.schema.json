@@ -94,7 +94,11 @@
         "properties": {
           "scriptName": { "type": "string", "minLength": 1 },
           "scriptHash": { "$ref": "#/$defs/hash28" },
-          "txHash": { "$ref": "#/$defs/hash32" }
+          "txHash": {
+            "type": ["string", "null"],
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Registration transaction hash, or null when the credential was already registered on-chain prior to manifest backfill."
+          }
         }
       }
     },

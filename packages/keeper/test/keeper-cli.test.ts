@@ -33,6 +33,7 @@ import {
   createKeeperMetrics,
   createKeeperOpsServer,
   createLiveKeeperAdapter,
+  formatKeeperUsage,
   parseKeeperCliArgs,
   parseKeeperCliConfig,
   redactKeeperConfig,
@@ -1125,6 +1126,67 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
       });
       assert.equal(customOk.config.network, "custom");
       assert.equal(customOk.config.blockfrostUrl, "http://127.0.0.1:3000");
+      assert.deepEqual(customOk.config.slotConfig, CARDANO_SLOT_CONFIGS.preview);
+
+      const customSlotOk = parseKeeperCliConfig([], {
+        INDEXER_URL: "http://127.0.0.1:8787",
+        CVS_NETWORK: "custom",
+        CVS_CUSTOM_SLOT_ZERO_MS: "1700000000000",
+        CVS_CUSTOM_SLOT_LENGTH_MS: "500",
+        CVS_CUSTOM_ZERO_SLOT: "10",
+        BLOCKFROST_PROJECT_ID: "custom_proj_1",
+        BLOCKFROST_URL: "http://127.0.0.1:3000",
+        KEEPER_PRIVATE_KEY_HEX: "12".repeat(32),
+      });
+      assert.deepEqual(customSlotOk.config.slotConfig, {
+        zeroTimeMs: 1_700_000_000_000n,
+        slotLengthMs: 500n,
+        zeroSlot: 10n,
+      });
+
+      // --version / -v and complete --help env var coverage
+      const versionOut: string[] = [];
+      assert.equal(await runKeeperCli(["--version"], {}, { stdout: (l) => versionOut.push(l) }), 0);
+      assert.match(versionOut.join("\n").trim(), /^\d+\.\d+\.\d+/);
+
+      const shortVersionOut: string[] = [];
+      assert.equal(await runKeeperCli(["-v"], {}, { stdout: (l) => shortVersionOut.push(l) }), 0);
+      assert.equal(shortVersionOut.join("\n").trim(), versionOut.join("\n").trim());
+
+      const usage = formatKeeperUsage();
+      for (const envVar of [
+        "INDEXER_URL",
+        "CVS_NETWORK",
+        "CVS_CUSTOM_SLOT_ZERO_MS",
+        "KUPO_URL",
+        "OGMIOS_URL",
+        "BLOCKFROST_PROJECT_ID",
+        "BLOCKFROST_URL",
+        "KEEPER_SEED_PHRASE",
+        "KEEPER_PRIVATE_KEY_HEX",
+        "KEEPER_ADDRESS_INDEX",
+        "MANIFEST_PATH",
+        "KEEPER_VAULTS_CONFIG",
+        "KEEPER_VAULTS_JSON",
+        "POLL_INTERVAL_MS",
+        "MAX_BACKOFF_MS",
+        "MAX_CONSECUTIVE_FAILURES",
+        "COOLDOWN_MS",
+        "PENDING_STATE_TTL_MS",
+        "CLAIMS_ONLY",
+        "ENABLE_SETTLER",
+        "ENABLE_CLAIMS",
+        "ENABLE_RECOVERY",
+        "ENABLE_FEE_COLLECTOR",
+        "ENABLE_EPOCH_KEEPER",
+        "ENABLE_NAV_PUBLISHER",
+        "HOST",
+        "METRICS_PORT",
+        "SHUTDOWN_TIMEOUT_MS",
+        "LOG_LEVEL",
+      ]) {
+        assert.ok(usage.includes(envVar), `formatKeeperUsage() missing ${envVar}`);
+      }
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

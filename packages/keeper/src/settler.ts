@@ -2,7 +2,6 @@
 // Reads open requests & coherent vault snapshot/nav/context via `CvsClient`,
 // simulates candidates locally using `@cvs/core`, builds canonical `SettleBatch` tx via `@cvs/tx`,
 // enforces 13-point Conway pre-signing verification + Ed25519 witness binding, and submits.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   CVS_MAGIC_HEX,
@@ -639,13 +638,13 @@ export class SettleBatchWorker {
           if (deadlinePosixMs <= txUpper) continue;
           if (deadlinePosixMs > txLower + terms.maxRequestTtlMs) continue;
 
-          // Matching configVersion or wildcard 0 (`batch_logic.ak:491`)
+          // Matching configVersion or wildcard 0
           if (bodyCfgVer !== 0n && bodyCfgVer !== state.configVersion) continue;
           if (dtoCfgVer !== null && dtoCfgVer !== 0n && dtoCfgVer !== state.configVersion) {
             continue;
           }
 
-          // Tier-1 lean full-fill only
+          // Lean full-fill settlement only (non-epoch requests)
           if (dto.body.allowPartialFill || dto.body.epochId !== null) continue;
           if (!validUQtyPos(offered) || !validUQtyPos(minimumOutput)) continue;
 
@@ -671,12 +670,12 @@ export class SettleBatchWorker {
             deadlinePosixMs,
           };
 
-          // Verify exact physical value parity with `batch_logic.ak:508-544` (H15)
+          // Verify exact physical value parity with on-chain batch_logic rules
           const reqAssets = Object.entries(reqValue.assets).filter(([, q]) => q > 0n);
           let pairedEscrowUtxo;
           let escAda = 0n;
           if (escPlBase !== null) {
-            // Branch B: RequestDatum UTxO holds pure carryLovelace + settlerFee ADA, zero non-ADA tokens
+            // CIP-113 escrowed asset: RequestDatum UTxO holds pure carryLovelace + settlerFee ADA, zero non-ADA tokens
             if (reqValue.lovelace !== carryLovelace + settlerFee || reqAssets.length !== 0) {
               continue;
             }
@@ -784,7 +783,7 @@ export class SettleBatchWorker {
             entQty = q.net;
           }
 
-          // Enforce conservative min-UTxO ADA floor on non-Branch-B FundedClaim and DirectDelivery (H15)
+          // Enforce conservative min-UTxO ADA floor on non-CIP-113 FundedClaim and DirectDelivery
           if (!(deliveryMode === "FundedClaim" && entPlBase !== null)) {
             const outputAda = carryLovelace + escAda + (entAsset.kind === "Ada" ? entQty : 0n);
             if (outputAda < minOutputAda) {
@@ -859,7 +858,7 @@ export class SettleBatchWorker {
 
         // Select batch preserving liquidity, solvency, maxBacking, supply, and UQty bounds.
         // Pass 1 processes candidates in canonical order; redeems blocked by transient pre-netting
-        // liquidity and deposits blocked by transient pre-netting maxBacking (M8) are retried in Pass 2.
+        // liquidity and deposits blocked by transient pre-netting maxBacking are retried in Pass 2.
         const selected: SimulatedCandidate[] = [];
         const deferredRedeems: SimulatedCandidate[] = [];
         const deferredDeposits: SimulatedCandidate[] = [];
@@ -945,7 +944,7 @@ export class SettleBatchWorker {
         // Re-sort selected items into strict canonical OutRef order
         selected.sort((a, b) => compareOutRef(a.item.requestUtxo.ref, b.item.requestUtxo.ref));
 
-        // M1: Only enforce optional profitability pre-gate when minSettlerProfitLovelace is explicitly configured
+        // Only enforce optional profitability pre-gate when minSettlerProfitLovelace is explicitly configured
         if (
           vault.minSettlerProfitLovelace !== undefined &&
           aggSettlerFee < vault.minSettlerProfitLovelace
@@ -985,7 +984,7 @@ export class SettleBatchWorker {
               );
             }
           }
-          // M3: Enrich ManagedVault companion custody UTxOs with live non-underlying Tier-1 receipts (`custody.ak:226`)
+          // Enrich ManagedVault companion custody UTxOs with live non-underlying strategy receipt tokens
           companionCustodyInputs = await enrichManagedCompanionCustody(
             this.adapter,
             config,
@@ -1148,7 +1147,7 @@ export class SettleBatchWorker {
 
         const approval = verifyWalletEffects(evaluated, verifyCtx);
 
-        // M3: Assert exact snapped slot bounds on decoded CBOR validity range
+        // Assert exact snapped slot bounds on decoded CBOR validity range
         if (
           approval.validityRange.validFrom !== snapped.validFromSlot ||
           approval.validityRange.validTo !== snapped.validToSlot
@@ -1158,7 +1157,7 @@ export class SettleBatchWorker {
           );
         }
 
-        // C7 + H1 + M1 Step A: Wallet-integrity check strictly BEFORE signTx (always hard Error on breach!)
+        // Wallet-integrity check strictly BEFORE signTx (always hard Error on breach!)
         const rewardIsKeeperOwned = isKeeperOwnedAddress(
           this.wallet.settlerRewardAddress,
           this.wallet,
@@ -1170,7 +1169,7 @@ export class SettleBatchWorker {
             label: "SettleBatch",
           });
         } else {
-          // H1: Independently verify external-treasury settlerRewardAddress net lovelace payout in decoded Conway CBOR
+          // Independently verify external-treasury settlerRewardAddress net lovelace payout in decoded Conway CBOR
           if (aggSettlerFee > 0n) {
             const decoded = decodeConwayTransaction(hexToBytes(evaluated.txHex), {
               strictCanonical: true,
@@ -1224,7 +1223,7 @@ export class SettleBatchWorker {
           });
         }
 
-        // M1 Step B: Optional profitability gate (returns skip without calling signTx or tripping circuit breaker)
+        // Optional profitability gate (returns skip without calling signTx or tripping circuit breaker)
         if (vault.minSettlerProfitLovelace !== undefined) {
           const actualNetProfit = rewardIsKeeperOwned
             ? (approval.userNetDeltas["lovelace"] ?? 0n)

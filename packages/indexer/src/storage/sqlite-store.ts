@@ -40,7 +40,7 @@ export class SqliteIndexerStore extends BaseIndexerStore {
       this.sqlite.exec("PRAGMA synchronous = NORMAL;");
     }
     this.sqlite.exec("PRAGMA busy_timeout = 5000;");
-    // Pre-DDL idempotent upgrade for pre-O2 SQLite databases lacking `nav_snapshots.invalidated_slot`
+    // Pre-DDL idempotent upgrade for existing SQLite databases lacking `nav_snapshots.invalidated_slot`
     // so SCHEMA_DDL can safely create `idx_nav_snapshots_vault_inv_slot` on existing tables.
     const existingNavTable = this.sqlite
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nav_snapshots'")

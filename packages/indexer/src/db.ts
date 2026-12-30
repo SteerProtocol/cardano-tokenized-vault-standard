@@ -4,7 +4,6 @@
 //   and `sqlite://` / file path / `:memory:` to `SqliteIndexerStore` via `createIndexerStore()`.
 
 import {
-  PostgresIndexerStore,
   createPgQueryableStore,
   createPostgresJsDriver,
   maskPostgresUrl,
@@ -72,7 +71,7 @@ export interface CreateIndexerStoreOptions extends IndexerStoreOptions {
   readonly dbPath?: string;
   /** PostgreSQL pool max connections (default `10`). */
   readonly poolMax?: number;
-  /** PostgreSQL idle connection timeout in seconds (default `20`). */
+  /** PostgreSQL idle connection timeout in seconds (default `30`). */
   readonly idleTimeoutSec?: number;
   /** PostgreSQL connect timeout in seconds (default `10`). */
   readonly connectTimeoutSec?: number;

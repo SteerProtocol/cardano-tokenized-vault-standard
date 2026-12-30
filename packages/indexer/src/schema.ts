@@ -1,4 +1,4 @@
-// CVS-WIRE-3 Normalized Relational Schema (16 normative tables, CVS-ECOSYSTEM §6.2 + O2 nav_snapshot_deps & spent_nav_dep_utxos)
+// CVS-WIRE-3 Normalized Relational Schema (16 normative tables, CVS-ECOSYSTEM §6.2 + nav_snapshot_deps & spent_nav_dep_utxos)
 // and canonical address / credential / RoleAuth helpers.
 
 import {
@@ -78,7 +78,7 @@ export const ALL_SCHEMA_TABLE_NAMES = [
 ] as const;
 
 // ----------------------------------------------------------------------------
-// Normative 16-Table SQLite DDL (CVS-ECOSYSTEM §6.2 + O2 nav_snapshot_deps & spent_nav_dep_utxos)
+// Normative 16-Table SQLite DDL (CVS-ECOSYSTEM §6.2 + nav_snapshot_deps & spent_nav_dep_utxos)
 // All 128-bit quantities are stored strictly as canonical base-10 TEXT strings.
 // ----------------------------------------------------------------------------
 

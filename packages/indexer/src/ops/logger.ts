@@ -1,4 +1,4 @@
-// Structured Pino JSON logger & secret redaction helpers for `@cvs/indexer` (O3).
+// Structured Pino JSON logger & secret redaction helpers for `@cvs/indexer`.
 // Guarantees DB credentials, Bearer tokens, HMAC secrets, and auth headers never leak to logs.
 
 import pino, { type DestinationStream, type Logger, type LoggerOptions } from "pino";

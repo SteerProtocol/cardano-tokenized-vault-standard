@@ -91,6 +91,16 @@ interface E2eCliOptions extends CommonCliOptions {
 }
 
 const DEFAULT_BLUEPRINT_URL = new URL("../../../contracts/plutus.json", import.meta.url);
+const DEPLOY_CLI_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      readonly version?: string;
+    };
+    return typeof pkg.version === "string" && pkg.version.length > 0 ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
 const PLACEHOLDER_ADDRESS: Address = {
   paymentCredential: { type: "VerificationKey", hash: "00".repeat(28) },
   stakeCredential: null,
@@ -124,7 +134,7 @@ function buildScopedEnv(explicitPath?: string): NodeJS.ProcessEnv {
 function readBlueprintWithMeta(blueprintPath?: string) {
   if (!blueprintPath && !existsSync(DEFAULT_BLUEPRINT_URL)) {
     throw new Error(
-      "Default monorepo plutus.json not found; pass --blueprint <path-to-plutus.json>",
+      "Blueprint file not found; pass --blueprint <path-to-plutus.json>",
     );
   }
   const rawJson = blueprintPath
@@ -166,11 +176,6 @@ function parseVaultKindArg(raw: string): "sync" | "async" | "hybrid" {
 
 function parseE2eModeArg(raw: string): "live" {
   const lower = raw.toLowerCase();
-  if (lower === "uplc") {
-    throw new InvalidArgumentError(
-      "UPLC E2E simulation is a workspace test harness and is not bundled in @cvs/deploy. Run it from the monorepo via: node --conditions=@cvs/source --test packages/deploy/test/deploy-uplc-e2e.test.ts",
-    );
-  }
   if (lower !== "live") {
     throw new InvalidArgumentError(`Invalid --mode "${raw}": expected "live"`);
   }
@@ -253,7 +258,7 @@ function resolveRuntimeContext(opts: HolderCliOptions): ResolvedRuntimeContext {
   const envCfg = loadLiveDeployEnv(scopedEnv);
   const network: DeploymentNetwork = opts.network ?? envCfg.network;
   const networkId = networkIdForDeploymentNetwork(network);
-  const slotConfig = slotConfigForNetwork(network, networkId);
+  const slotConfig = envCfg.slotConfig;
   const effectiveEnv: LiveDeployEnvConfig = {
     ...envCfg,
     network,
@@ -282,11 +287,8 @@ function resolveRuntimeContext(opts: HolderCliOptions): ResolvedRuntimeContext {
 
 function addCommonOptions(cmd: Command): Command {
   return cmd
-    .option("--env-file <path>", "Load environment variables from .env file")
-    .option(
-      "--blueprint <path>",
-      "Path to compiled plutus.json (default: contracts/plutus.json)",
-    )
+    .option("--env-file <path>", "Load environment variables from .env file (overrides ambient env)")
+    .option("--blueprint <path>", "Path to compiled plutus.json blueprint")
     .option("--manifest <path>", "Path to deployment manifest JSON")
     .option("--network <name>", "preview | preprod | mainnet | custom", parseNetworkArg)
     .option("--json", "Emit structured JSON output");
@@ -352,6 +354,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   const program = new Command("cvs-deploy");
   program
     .description("CVS-WIRE-3 Deployment CLI (cvs-deploy)")
+    .version(DEPLOY_CLI_VERSION, "-v, --version", "Output the CLI version")
     .exitOverride()
     .showHelpAfterError(false)
     .configureOutput({
@@ -465,7 +468,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     program
       .command("publish-refs")
       .description(
-        `Phase 1: publish all ${GLOBAL_REF_SCRIPT_SPECS.length} global unparameterized Plutus V3 reference scripts`,
+        `Publish all ${GLOBAL_REF_SCRIPT_SPECS.length} global unparameterized Plutus V3 reference scripts`,
       )
       .option("--holder <address>", "Reference script holder address (bech32 or hex)")
       .allowExcessArguments(false)
@@ -492,7 +495,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     program
       .command("register-scripts")
       .description(
-        `Phase 2: register all ${GLOBAL_WITHDRAW_ZERO_KEYS.length} global withdraw-zero stake script credentials`,
+        `Register all ${GLOBAL_WITHDRAW_ZERO_KEYS.length} global withdraw-zero stake script credentials`,
       )
       .option("--holder <address>", "Reference script holder address (bech32 or hex)")
       .allowExcessArguments(false)
@@ -518,11 +521,11 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   addCommonOptions(
     program
       .command("init-factory")
-      .description("Phase 3: bootstrap curated Factory Registry (factory_mint + registry_guard)")
+      .description("Bootstrap curated Factory Registry (factory_mint + registry_guard)")
       .option("--holder <address>", "Reference script holder address (bech32 or hex)")
       .option("--metadata-uri <uri>", "Optional factory registry metadata URI")
-      .option("--enable-epoch", "Enable Tier-2 pro-rata Epoch settlement module in factory template", false)
-      .option("--enable-managed", "Enable Level-2 ManagedVault module in factory template", false)
+      .option("--enable-epoch", "Enable pro-rata epoch settlement module in factory template", false)
+      .option("--enable-managed", "Enable ManagedVault module in factory template", false)
       .option(
         "--publish-factory-mint-ref",
         "Publish parameterized factory_mint(seed, registryGuard) as a reference script and record factoryMintRef in manifest",
@@ -556,7 +559,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   addCommonOptions(
     program
       .command("deploy-vault")
-      .description("Phase 4: deploy a CIP-68 or CIP-113 vault (standalone or factory-registered)")
+      .description("Deploy a CIP-68 or CIP-113 vault (standalone or factory-registered)")
       .option("--holder <address>", "Reference script holder address (bech32 or hex)")
       .option("--mode <mode>", "Vault share mode: cip68 | cip113", parseVaultModeArg, "cip68")
       .option("--factory", "Register vault in curated Factory Registry", false)
@@ -568,7 +571,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         parseVaultKindArg,
         "hybrid",
       )
-      .option("--enable-epoch", "Enable Tier-2 pro-rata Epoch settlement mode on vault", false)
+      .option("--enable-epoch", "Enable pro-rata epoch settlement mode on vault", false)
       .option(
         "--publish-vault-mint-ref",
         "Publish parameterized vault_mint(seed) as a reference script and record vaultMintRef in manifest",
@@ -732,14 +735,18 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           stdout(
             `CVS-WIRE-3 E2E (${report.mode}/${report.network}): ${report.passed ? "PASS" : "FAIL"} (${report.durationMs}ms)`,
           );
-          stdout(
-            `  Txs=${report.totals.txCount} mem=${report.totals.totalMem} steps=${report.totals.totalSteps}`,
-          );
+          const exUnitsSuffix =
+            report.totals.totalMem !== undefined && report.totals.totalSteps !== undefined
+              ? ` mem=${report.totals.totalMem} steps=${report.totals.totalSteps}`
+              : "";
+          stdout(`  Txs=${report.totals.txCount}${exUnitsSuffix}`);
           stdout(
             `  Manifest refs=${report.manifest.globalRefScriptCount}/${GLOBAL_REF_SCRIPT_SPECS.length} withdraw=${report.manifest.registeredWithdrawScriptCount}/${GLOBAL_WITHDRAW_ZERO_KEYS.length} vaults=${report.manifest.vaultIds.length}`,
           );
+          const reorgSuffix =
+            report.reorgVerified !== undefined ? ` Reorg=${report.reorgVerified}` : "";
           stdout(
-            `  Resume=${report.idempotentResumeVerified} Blueprint=${report.manifestBlueprintVerified} OnChain=${report.manifestOnChainVerified} Reorg=${report.reorgVerified}`,
+            `  Resume=${report.idempotentResumeVerified} Blueprint=${report.manifestBlueprintVerified} OnChain=${report.manifestOnChainVerified}${reorgSuffix}`,
           );
         }
         exitCode = report.passed ? 0 : 1;

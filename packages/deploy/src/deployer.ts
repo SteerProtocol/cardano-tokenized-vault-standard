@@ -1,9 +1,7 @@
-// Idempotent 4-Phase CVS-WIRE-3 Deployment Orchestrator (`CvsDeployer`).
-// Phase 0: Dry-run deployment planner (exact script sizes, Conway min-UTxO ADA, cert deposits)
-// Phase 1: Publish all 14 global unparameterized Plutus V3 reference scripts (with per-tx checkpoint)
-// Phase 2: Register all 11 global withdraw-zero stake script credentials
-// Phase 3: Bootstrap curated Factory Registry (`factory_mint` + `registry_guard`)
-// Phase 4: Deploy CIP-68 or CIP-113 vaults (standalone or factory-registered)
+// Idempotent CVS-WIRE-3 Deployment Orchestrator (`CvsDeployer`).
+// Supports dry-run deployment planning, publishing global unparameterized Plutus V3 reference
+// scripts (with per-tx checkpoints), registering withdraw-zero stake script credentials,
+// bootstrapping the curated Factory Registry, and deploying CIP-68 or CIP-113 vaults.
 //
 // EVERY transaction unconditionally executes the 13-point Conway pre-signing verifier
 // (`verifyWalletEffects`) AND cryptographic post-signing witness binding (`verifySignedWitnessBinding`).
@@ -55,6 +53,7 @@ import {
   buildPublishReferenceScriptTx,
   buildRegisterWithdrawScriptsTx,
   companionCustodyAddress,
+  computeNetworkDomain,
   computeOutputMinLovelace,
   computeReferenceScriptMinLovelace,
   cvsPresets,
@@ -118,6 +117,10 @@ export interface CvsDeployerOptions {
   readonly compilerVersion?: string;
   readonly network: DeploymentNetwork;
   readonly networkId: CardanoNetworkId;
+  /** Optional custom network magic used to derive normative `networkDomain` when `network === "custom"`. */
+  readonly networkMagic?: number | bigint;
+  /** Optional explicit 32-byte network domain override (required with or instead of `networkMagic` when `network === "custom"`). */
+  readonly networkDomain?: Hash32;
   readonly slotConfig?: SlotConfig;
   readonly payerAddress: Address;
   readonly payerKeyHash: Hash28;
@@ -260,6 +263,8 @@ export interface DeployVaultOptions {
   readonly underlyingCip113?: Cip113ProtocolRef | null;
   readonly shareLabel?: string;
   readonly networkDomain?: Hash32;
+  /** Optional custom network magic used to derive normative `networkDomain` when `network === "custom"`. */
+  readonly networkMagic?: number | bigint;
   readonly admin?: RoleAuth | null;
   readonly feeRecipient?: Address;
   readonly entryBps?: bigint;
@@ -529,15 +534,21 @@ function selectCollateralFallback(
 
 function defaultSlotConfig(network: DeploymentNetwork, networkId: CardanoNetworkId): SlotConfig {
   if (network === "mainnet" || networkId === 1) return CARDANO_SLOT_CONFIGS.mainnet;
-  if (network === "preview") return CARDANO_SLOT_CONFIGS.preview;
-  return CARDANO_SLOT_CONFIGS.preprod;
+  if (network === "preprod") return CARDANO_SLOT_CONFIGS.preprod;
+  return CARDANO_SLOT_CONFIGS.preview;
 }
 
-function defaultNetworkDomain(network: DeploymentNetwork): Hash32 {
-  if (network === "mainnet") return "01".repeat(32);
-  if (network === "preview") return "02".repeat(32);
-  if (network === "preprod") return "03".repeat(32);
-  return "04".repeat(32);
+function defaultNetworkDomain(
+  network: DeploymentNetwork,
+  networkMagic?: number | bigint,
+): Hash32 {
+  if (network === "mainnet") return computeNetworkDomain(764824073);
+  if (network === "preview") return computeNetworkDomain(2);
+  if (network === "preprod") return computeNetworkDomain(1);
+  if (networkMagic !== undefined) return computeNetworkDomain(networkMagic);
+  throw new Error(
+    'Deployment network "custom" requires an explicit networkDomain or networkMagic (pass opts.networkDomain, opts.networkMagic, or CvsDeployerOptions.networkMagic / networkDomain)',
+  );
 }
 
 // ----------------------------------------------------------------------------
@@ -551,6 +562,8 @@ export class CvsDeployer {
   private readonly compilerVersion: string;
   private readonly network: DeploymentNetwork;
   private readonly networkId: CardanoNetworkId;
+  private readonly networkMagic?: number | bigint;
+  private readonly networkDomain?: Hash32;
   private readonly slotConfig: SlotConfig;
   private readonly payerAddress: Address;
   private readonly payerKeyHash: Hash28;
@@ -572,6 +585,8 @@ export class CvsDeployer {
     this.compilerVersion = opts.compilerVersion ?? "Aiken PlutusV3";
     this.network = opts.network;
     this.networkId = opts.networkId;
+    this.networkMagic = opts.networkMagic;
+    this.networkDomain = opts.networkDomain;
     this.slotConfig = opts.slotConfig ?? defaultSlotConfig(opts.network, opts.networkId);
     this.payerAddress = opts.payerAddress;
     this.payerKeyHash = opts.payerKeyHash.toLowerCase();
@@ -963,7 +978,7 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
-  // Phase 1: Publish All 14 Global Unparameterized Reference Scripts
+  // Publish All 14 Global Unparameterized Reference Scripts
   // --------------------------------------------------------------------------
 
   async publishGlobalRefScripts(): Promise<PublishRefScriptsResult> {
@@ -1129,7 +1144,7 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
-  // Phase 2: Register All 11 Global Withdraw-Zero Stake Credentials
+  // Register All 11 Global Withdraw-Zero Stake Credentials
   // --------------------------------------------------------------------------
 
   async registerGlobalWithdrawScripts(): Promise<RegisterWithdrawScriptsResult> {
@@ -1161,7 +1176,7 @@ export class CvsDeployer {
             backfilled.push({
               scriptName: key,
               scriptHash: hashLower,
-              txHash: "0".repeat(64),
+              txHash: null,
             });
           }
           skipped.push(key);
@@ -1272,7 +1287,7 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
-  // Phase 3: Bootstrap Factory Registry (`factory_mint` + `registry_guard`)
+  // Bootstrap Factory Registry (`factory_mint` + `registry_guard`)
   // --------------------------------------------------------------------------
 
   async bootstrapFactory(opts: BootstrapFactoryOptions = {}): Promise<BootstrapFactoryResult> {
@@ -1389,7 +1404,7 @@ export class CvsDeployer {
     const admin: RoleAuth = opts.admin ?? { kind: "Key", vkh: this.payerKeyHash };
     const deployer: RoleAuth | null =
       opts.deployer !== undefined ? opts.deployer : { kind: "Key", vkh: this.payerKeyHash };
-    const metadataUri = opts.metadataUri ?? "ipfs://cvs-factory-v1";
+    const metadataUri = opts.metadataUri ?? "";
     const approvedTemplates: readonly ApprovedTemplate[] = opts.approvedTemplates ?? [
       { templateVersion, modules: defaultModules, active: true },
     ];
@@ -1814,7 +1829,7 @@ export class CvsDeployer {
   }
 
   // --------------------------------------------------------------------------
-  // Phase 4: Deploy CIP-68 or CIP-113 Vault (Standalone or Factory-Registered)
+  // Deploy CIP-68 or CIP-113 Vault (Standalone or Factory-Registered)
   // --------------------------------------------------------------------------
 
   async deployVault(opts: DeployVaultOptions): Promise<DeployVaultResult> {
@@ -1858,7 +1873,11 @@ export class CvsDeployer {
         : baseModules;
     const underlying: Asset = opts.underlying ?? opts.underlyingAsset ?? { kind: "Ada" };
     const shareLabel = opts.shareLabel ?? (underlying.kind === "Ada" ? "svADA" : "svTOKEN");
-    const networkDomain = opts.networkDomain ?? defaultNetworkDomain(this.network);
+    const networkDomain =
+      opts.networkDomain ??
+      (opts.networkMagic !== undefined ? computeNetworkDomain(opts.networkMagic) : undefined) ??
+      this.networkDomain ??
+      defaultNetworkDomain(this.network, this.networkMagic);
 
     const factoryRegistered = opts.factoryRegistered ?? false;
     if (factoryRegistered && !this.manifest.factory) {
@@ -2026,7 +2045,7 @@ export class CvsDeployer {
               description: opts.metadata?.description ?? `CVS-WIRE-3 ${shareLabel} Vault`,
               ticker: opts.metadata?.ticker ?? shareLabel,
               decimals: opts.metadata?.decimals ?? 6,
-              logo: opts.metadata?.logo ?? `ipfs://cvs-${shareLabel.toLowerCase()}`,
+              logo: opts.metadata?.logo ?? "",
               vaultId: targetVaultId,
               underlying,
               factoryPolicy,

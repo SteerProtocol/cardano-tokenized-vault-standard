@@ -1,4 +1,4 @@
-// Strictly validated environment & CLI argument loader for `cvs-indexer` (O3).
+// Strictly validated environment & CLI argument loader for `cvs-indexer`.
 // Uses Node 24 `node:util` `parseArgs` + `parseEnv` without ever mutating global `process.env`.
 
 import { readFileSync } from "node:fs";
@@ -19,9 +19,38 @@ const OUTREF_RE = /^[0-9a-fA-F]{64}#(0|[1-9][0-9]*)$/;
 const PUBKEY32_RE = /^[0-9a-fA-F]{64}$/;
 const INITIAL_POINT_RE = /^(0|[1-9][0-9]*):([0-9a-fA-F]{64})$/;
 const INT_RE = /^-?[0-9]+$/;
+const UINT_BIGINT_RE = /^(?:0|[1-9][0-9]*)$/;
 const CRLF_RE = /[\r\n]/;
 const HOST_INVALID_CHARS_RE = /[\s\x00-\x1f\x7f]/;
 const INVALID_JSON_SENTINEL = Symbol("INVALID_JSON");
+
+export const INDEXER_CLI_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      readonly version?: string;
+    };
+    return typeof pkg.version === "string" && pkg.version.length > 0 ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
+
+function optionalBigIntEnvSchema(minValue: bigint) {
+  return z.preprocess(
+    (v) => emptyToUndefined(v),
+    z
+      .union([
+        z.bigint(),
+        z.number().int().nonnegative(),
+        z.string().regex(UINT_BIGINT_RE, `Expected non-negative base-10 integer >= ${minValue.toString()}`),
+      ])
+      .transform((v) => BigInt(v))
+      .refine((n) => n >= minValue, {
+        message: `Expected integer >= ${minValue.toString()}`,
+      })
+      .optional(),
+  );
+}
 
 function emptyToUndefined(raw: unknown): unknown {
   if (typeof raw !== "string") return raw;
@@ -265,6 +294,9 @@ export const IndexerCliConfigSchema = z
       (v) => emptyToUndefined(v) ?? "preview",
       z.enum(["preview", "preprod", "mainnet", "custom"]),
     ),
+    CVS_CUSTOM_SLOT_ZERO_MS: optionalBigIntEnvSchema(0n),
+    CVS_CUSTOM_SLOT_LENGTH_MS: optionalBigIntEnvSchema(1n),
+    CVS_CUSTOM_ZERO_SLOT: optionalBigIntEnvSchema(0n),
     HOST: z.preprocess(
       (v) => emptyToUndefined(v) ?? "0.0.0.0",
       z
@@ -336,6 +368,23 @@ export const IndexerCliConfigSchema = z
             ? 180_000
             : undefined,
     network: raw.CVS_NETWORK as CvsNetworkName,
+    ...(raw.CVS_CUSTOM_SLOT_ZERO_MS !== undefined ||
+    raw.CVS_CUSTOM_SLOT_LENGTH_MS !== undefined ||
+    raw.CVS_CUSTOM_ZERO_SLOT !== undefined
+      ? {
+          customSlotConfig: {
+            ...(raw.CVS_CUSTOM_SLOT_ZERO_MS !== undefined
+              ? { zeroTimeMs: raw.CVS_CUSTOM_SLOT_ZERO_MS }
+              : {}),
+            ...(raw.CVS_CUSTOM_SLOT_LENGTH_MS !== undefined
+              ? { slotLengthMs: raw.CVS_CUSTOM_SLOT_LENGTH_MS }
+              : {}),
+            ...(raw.CVS_CUSTOM_ZERO_SLOT !== undefined
+              ? { zeroSlot: raw.CVS_CUSTOM_ZERO_SLOT }
+              : {}),
+          } satisfies Partial<SlotConfig>,
+        }
+      : {}),
     host: raw.HOST,
     port: raw.PORT,
     metricsPort: raw.METRICS_PORT,
@@ -370,13 +419,19 @@ export interface ParseIndexerCliInput {
 }
 
 export type ParseIndexerCliResult =
-  | { readonly help: true; readonly helpText: string }
-  | { readonly help: false; readonly config: IndexerCliConfig; readonly envFile?: string };
+  | { readonly help: true; readonly version: false; readonly helpText: string }
+  | { readonly help: false; readonly version: true; readonly versionText: string }
+  | {
+      readonly help: false;
+      readonly version: false;
+      readonly config: IndexerCliConfig;
+      readonly envFile?: string;
+    };
 
 export const INDEXER_CLI_HELP_TEXT = `cvs-indexer — Cardano Vault Standard (CVS-WIRE-3) Indexer & OpenAPI v1 Server
 
 Usage:
-  cvs-indexer [--env-file <path>] [--manifest <path>] [--help | -h]
+  cvs-indexer [--env-file <path>] [--manifest <path>] [--version | -v] [--help | -h]
 
 Environment variables:
   DATABASE_URL                    postgres://..., sqlite://..., file path, or :memory: (default: ./cvs-indexer.sqlite)
@@ -390,6 +445,9 @@ Environment variables:
   OGMIOS_CONNECT_TIMEOUT_MS       ChainSync connect + resume timeout in ms (default: 15000)
   OGMIOS_STALE_TIMEOUT_MS         ChainSync stale-connection watchdog timeout in ms, 1000..3600000 or 0 to disable (default: 180000 when OGMIOS_URL is set)
   CVS_NETWORK                     preview | preprod | mainnet | custom (default: preview)
+  CVS_CUSTOM_SLOT_ZERO_MS         Optional POSIX ms at zeroSlot when CVS_NETWORK=custom (default: preview zeroTimeMs)
+  CVS_CUSTOM_SLOT_LENGTH_MS       Optional slot length in ms when CVS_NETWORK=custom (default: 1000)
+  CVS_CUSTOM_ZERO_SLOT            Optional Shelley zeroSlot when CVS_NETWORK=custom (default: 0)
   HOST                            HTTP listen host (default: 0.0.0.0)
   PORT                            HTTP listen port 0..65535 (default: 8080)
   METRICS_PORT                    Optional dedicated port for /metrics & /health/live
@@ -425,8 +483,15 @@ export function loadEnvFile(envFilePath: string): Record<string, string> {
   return out;
 }
 
-/** Resolve Cardano `networkId`, `networkMagic`, and `slotConfig` from `CVS_NETWORK`. */
-export function resolveNetworkParams(network: CvsNetworkName): {
+/**
+ * Resolve Cardano `networkId`, `networkMagic`, and `slotConfig` from `CVS_NETWORK`.
+ * For `"custom"` networks, `slotConfig` defaults to `CARDANO_SLOT_CONFIGS.preview` with
+ * optional `customSlotConfig` overrides (`CVS_CUSTOM_SLOT_ZERO_MS`, `CVS_CUSTOM_SLOT_LENGTH_MS`, `CVS_CUSTOM_ZERO_SLOT`).
+ */
+export function resolveNetworkParams(
+  network: CvsNetworkName,
+  customSlotConfig?: Partial<SlotConfig>,
+): {
   readonly networkId: CardanoNetworkId;
   readonly networkMagic: number;
   readonly slotConfig: SlotConfig;
@@ -454,7 +519,12 @@ export function resolveNetworkParams(network: CvsNetworkName): {
       return {
         networkId: 0,
         networkMagic: 42,
-        slotConfig: CARDANO_SLOT_CONFIGS.preview,
+        slotConfig: {
+          zeroTimeMs: customSlotConfig?.zeroTimeMs ?? CARDANO_SLOT_CONFIGS.preview.zeroTimeMs,
+          zeroSlot: customSlotConfig?.zeroSlot ?? CARDANO_SLOT_CONFIGS.preview.zeroSlot,
+          slotLengthMs:
+            customSlotConfig?.slotLengthMs ?? CARDANO_SLOT_CONFIGS.preview.slotLengthMs,
+        },
       };
   }
 }
@@ -580,8 +650,9 @@ export function loadReferenceScriptsFromManifest(manifestPath: string): Manifest
 }
 
 /**
- * Parse CLI arguments (`--env-file`, `--manifest`, `--help`, `-h`) and validate environment variables
- * via Zod into an immutable `IndexerCliConfig`. Never mutates `process.env`.
+ * Parse CLI arguments (`--env-file`, `--manifest`, `--version`, `-v`, `--help`, `-h`) and validate
+ * environment variables via Zod into an immutable `IndexerCliConfig`. Never mutates `process.env`.
+ * When `--env-file` is explicitly supplied, its entries override ambient `env` values.
  */
 export function parseIndexerCliConfig(input: ParseIndexerCliInput = {}): ParseIndexerCliResult {
   const argv = input.argv ?? [];
@@ -592,6 +663,7 @@ export function parseIndexerCliConfig(input: ParseIndexerCliInput = {}): ParseIn
     options: {
       "env-file": { type: "string" },
       manifest: { type: "string" },
+      version: { type: "boolean", short: "v", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -599,16 +671,24 @@ export function parseIndexerCliConfig(input: ParseIndexerCliInput = {}): ParseIn
   });
 
   if (parsedArgs.values.help === true) {
-    return { help: true, helpText: INDEXER_CLI_HELP_TEXT };
+    return { help: true, version: false, helpText: INDEXER_CLI_HELP_TEXT };
+  }
+
+  if (parsedArgs.values.version === true) {
+    return { help: false, version: true, versionText: INDEXER_CLI_VERSION };
   }
 
   const envFile = parsedArgs.values["env-file"];
   const fileEnv = envFile !== undefined ? loadEnvFile(envFile) : {};
-  const mergedEnv: Record<string, string | undefined> = { ...fileEnv };
+  const mergedEnv: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(providedEnv)) {
     if (v !== undefined) {
       mergedEnv[k] = v;
     }
+  }
+  // Explicit --env-file overrides ambient process.env without mutating process.env
+  for (const [k, v] of Object.entries(fileEnv)) {
+    mergedEnv[k] = v;
   }
   if (parsedArgs.values.manifest !== undefined) {
     mergedEnv["MANIFEST_PATH"] = parsedArgs.values.manifest;
@@ -627,6 +707,7 @@ export function parseIndexerCliConfig(input: ParseIndexerCliInput = {}): ParseIn
 
   return {
     help: false,
+    version: false,
     config: parsed.data,
     ...(envFile !== undefined ? { envFile } : {}),
   };

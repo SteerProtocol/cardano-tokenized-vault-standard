@@ -3,7 +3,7 @@
 // Orchestrates `KeeperRunner` with live `@blaze-cardano/sdk` + Ogmios adapter, structured `pino`
 // logging with secret redaction, isolated `prom-client` metrics, `hono` ops server, and graceful drain.
 
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CvsClient } from "@cvs/client";
@@ -80,6 +80,17 @@ export interface KeeperCliIo {
   readonly stderr?: (line: string) => void;
 }
 
+export const KEEPER_CLI_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      readonly version?: string;
+    };
+    return typeof pkg.version === "string" && pkg.version.length > 0 ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
+
 export function formatKeeperUsage(): string {
   return [
     "CVS-WIRE-3 Keeper Daemon CLI (cvs-keeper)",
@@ -88,21 +99,43 @@ export function formatKeeperUsage(): string {
     "  cvs-keeper [options]",
     "",
     "Options:",
-    "  --env-file <path>   Load environment variables from a .env file",
+    "  --env-file <path>   Load environment variables from a .env file (overrides ambient env)",
     "  --once              Execute a single deterministic keeper tick and exit",
+    "  --version, -v       Show the CLI version",
     "  --help, -h          Show this help message",
     "",
-    "Key environment variables:",
-    "  INDEXER_URL                Indexer base URL (http:// or https://, required)",
-    "  CVS_NETWORK                preview | preprod | mainnet | custom (default: preview)",
-    "  KUPO_URL + OGMIOS_URL      Kupmios provider endpoints (or BLOCKFROST_PROJECT_ID)",
-    "  KEEPER_SEED_PHRASE         BIP-39 mnemonic (mutually exclusive with KEEPER_PRIVATE_KEY_HEX)",
-    "  KEEPER_PRIVATE_KEY_HEX     64-hex Ed25519 private key",
-    "  KEEPER_VAULTS_CONFIG       Path to vault config JSON (or inline KEEPER_VAULTS_JSON)",
-    "  HOST / METRICS_PORT        Ops HTTP server bind host and port (/health/live, /health/ready, /metrics)",
-    "  POLL_INTERVAL_MS           Polling cadence in ms (default: 5000)",
-    "  SHUTDOWN_TIMEOUT_MS        Graceful drain timeout in ms (default: 10000)",
-    "  LOG_LEVEL                  fatal | error | warn | info | debug | trace | silent (default: info)",
+    "Environment variables:",
+    "  INDEXER_URL                  Indexer base URL (http:// or https://, required)",
+    "  CVS_NETWORK                  preview | preprod | mainnet | custom (default: preview)",
+    "  CVS_CUSTOM_SLOT_ZERO_MS      Optional POSIX ms at zeroSlot when CVS_NETWORK=custom (default: preview zeroTimeMs)",
+    "  CVS_CUSTOM_SLOT_LENGTH_MS    Optional slot length in ms when CVS_NETWORK=custom (default: 1000)",
+    "  CVS_CUSTOM_ZERO_SLOT         Optional Shelley zeroSlot when CVS_NETWORK=custom (default: 0)",
+    "  KUPO_URL                     Kupo HTTP endpoint (must be paired with OGMIOS_URL)",
+    "  OGMIOS_URL                   Ogmios v6 endpoint (ws/wss/http/https, paired with KUPO_URL)",
+    "  BLOCKFROST_PROJECT_ID        Blockfrost API key (alternative to Kupmios)",
+    "  BLOCKFROST_URL               Custom Blockfrost base URL (required with BLOCKFROST_PROJECT_ID on custom)",
+    "  KEEPER_SEED_PHRASE           BIP-39 mnemonic (mutually exclusive with KEEPER_PRIVATE_KEY_HEX)",
+    "  KEEPER_PRIVATE_KEY_HEX       64-hex Ed25519 private key (mutually exclusive with KEEPER_SEED_PHRASE)",
+    "  KEEPER_ADDRESS_INDEX         HD derivation address index (default: 0)",
+    "  MANIFEST_PATH                Default deployment manifest JSON path for vault ref scripts",
+    "  KEEPER_VAULTS_CONFIG         Path to vault config JSON (mutually exclusive with KEEPER_VAULTS_JSON)",
+    "  KEEPER_VAULTS_JSON           Inline JSON array or { vaults: [...] } vault config",
+    "  POLL_INTERVAL_MS             Polling cadence in ms (default: 5000)",
+    "  MAX_BACKOFF_MS               Max exponential backoff in ms, >= POLL_INTERVAL_MS (default: 60000)",
+    "  MAX_CONSECUTIVE_FAILURES     Circuit-breaker failure threshold per worker (default: 5)",
+    "  COOLDOWN_MS                  Circuit-breaker cooldown duration in ms (default: 30000)",
+    "  PENDING_STATE_TTL_MS         Pending STATE UTxO confirmation guard TTL in ms (default: 45000)",
+    "  CLAIMS_ONLY                  Run only ClaimDeliveryWorker (default: false)",
+    "  ENABLE_SETTLER               Enable async batch settler worker (default: true)",
+    "  ENABLE_CLAIMS                Enable claim delivery worker (default: true)",
+    "  ENABLE_RECOVERY              Enable expired request & escrow recovery worker (default: true)",
+    "  ENABLE_FEE_COLLECTOR         Enable fee collector & safety checkpoint worker (default: false)",
+    "  ENABLE_EPOCH_KEEPER          Enable pro-rata epoch lifecycle worker (default: false)",
+    "  ENABLE_NAV_PUBLISHER         Enable pull-oracle NAV publisher worker (default: false)",
+    "  HOST                         Ops HTTP server bind host (default: 127.0.0.1)",
+    "  METRICS_PORT                 Optional ops HTTP server port (/health/live, /health/ready, /metrics)",
+    "  SHUTDOWN_TIMEOUT_MS          Graceful drain timeout in ms (default: 10000)",
+    "  LOG_LEVEL                    fatal | error | warn | info | debug | trace | silent (default: info)",
   ].join("\n");
 }
 
@@ -432,6 +465,11 @@ export async function main(
 
   if (cliArgs.help) {
     stdout(formatKeeperUsage());
+    return 0;
+  }
+
+  if (cliArgs.version) {
+    stdout(KEEPER_CLI_VERSION);
     return 0;
   }
 

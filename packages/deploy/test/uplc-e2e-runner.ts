@@ -6,9 +6,7 @@ import {
   bytesToHex,
   utf8ToBytes,
   type Address,
-  type Hash28,
   type Hash32,
-  type OutputReference,
   type StateDatum,
 } from "@cvs/core";
 import {
@@ -60,9 +58,41 @@ import {
   verifyManifestOnChain,
   type CvsE2eEvidenceReport,
   type DeploymentNetwork,
-  type E2eTxEvidence,
   type LiveDeployEnvConfig,
 } from "@cvs/deploy";
+
+export interface UplcE2eTxEvidence {
+  readonly phase: string;
+  readonly label: string;
+  readonly txHash: Hash32;
+  readonly txBytes: number;
+  readonly totalMem: string;
+  readonly totalSteps: string;
+}
+
+export interface UplcE2eEvidenceReport
+  extends Omit<CvsE2eEvidenceReport, "mode" | "transactions" | "totals" | "indexer" | "keeper" | "reorgVerified"> {
+  readonly mode: "uplc";
+  readonly transactions: readonly UplcE2eTxEvidence[];
+  readonly totals: {
+    readonly txCount: number;
+    readonly totalMem: string;
+    readonly totalSteps: string;
+  };
+  readonly indexer: {
+    readonly latestSlot: number;
+    readonly latestHeight: number;
+    readonly indexedVaultCount: number;
+    readonly healthLiveOk: boolean;
+    readonly healthReadyOk: boolean;
+  };
+  readonly keeper: {
+    readonly settledCount: number;
+    readonly claimsDeliveredCount: number;
+    readonly expiredRecoveredCount: number;
+  };
+  readonly reorgVerified: boolean;
+}
 
 export interface RunUplcE2eScenarioOptions {
   readonly blueprintPath?: string | URL;
@@ -198,7 +228,7 @@ async function execUplcVerifiedTx(
 // UPLC Full-Stack E2E Runner
 // ----------------------------------------------------------------------------
 
-export async function runUplcE2eScenario(opts: RunUplcE2eScenarioOptions = {}): Promise<CvsE2eEvidenceReport> {
+export async function runUplcE2eScenario(opts: RunUplcE2eScenarioOptions = {}): Promise<UplcE2eEvidenceReport> {
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
   const network: DeploymentNetwork = opts.network ?? "preprod";
@@ -330,7 +360,7 @@ export async function runUplcE2eScenario(opts: RunUplcE2eScenarioOptions = {}): 
       (err) => activeWaiter.failAll(err),
     );
 
-    const txEvidence: E2eTxEvidence[] = [];
+    const txEvidence: UplcE2eTxEvidence[] = [];
     let submittedCursor = 0;
     let evalCursor = 0;
     let currentSlot = baseSlot;

@@ -37,13 +37,13 @@ export interface E2eTxEvidence {
   readonly phase: string;
   readonly label: string;
   readonly txHash: Hash32;
-  readonly txBytes: number;
-  readonly totalMem: string;
-  readonly totalSteps: string;
+  readonly txBytes?: number;
+  readonly totalMem?: string;
+  readonly totalSteps?: string;
 }
 
 export interface CvsE2eEvidenceReport {
-  readonly mode: "uplc" | "live";
+  readonly mode: "live";
   readonly network: DeploymentNetwork;
   readonly passed: boolean;
   readonly startedAt: string;
@@ -63,22 +63,22 @@ export interface CvsE2eEvidenceReport {
   readonly transactions: readonly E2eTxEvidence[];
   readonly totals: {
     readonly txCount: number;
-    readonly totalMem: string;
-    readonly totalSteps: string;
+    readonly totalMem?: string;
+    readonly totalSteps?: string;
   };
-  readonly indexer: {
+  readonly indexer?: {
     readonly latestSlot: number;
     readonly latestHeight: number;
     readonly indexedVaultCount: number;
     readonly healthLiveOk: boolean;
     readonly healthReadyOk: boolean;
   };
-  readonly keeper: {
+  readonly keeper?: {
     readonly settledCount: number;
     readonly claimsDeliveredCount: number;
     readonly expiredRecoveredCount: number;
   };
-  readonly reorgVerified: boolean;
+  readonly reorgVerified?: boolean;
   readonly finalManifest: DeploymentManifestV1;
 }
 
@@ -86,7 +86,7 @@ export interface CvsE2eEvidenceReport {
 // Blueprint Helper
 // ----------------------------------------------------------------------------
 
-const DEFAULT_PLUTUS_JSON_URL = new URL("../../../contracts/plutus.json", import.meta.url);
+const DEFAULT_BLUEPRINT_URL = new URL("../../../contracts/plutus.json", import.meta.url);
 
 function loadBlueprintFile(pathOrUrl?: string | URL): {
   readonly rawJson: string;
@@ -94,12 +94,12 @@ function loadBlueprintFile(pathOrUrl?: string | URL): {
   readonly blueprintHash: Hash32;
   readonly compilerVersion: string;
 } {
-  if (pathOrUrl === undefined && !existsSync(DEFAULT_PLUTUS_JSON_URL)) {
+  if (pathOrUrl === undefined && !existsSync(DEFAULT_BLUEPRINT_URL)) {
     throw new Error(
-      "Default monorepo plutus.json not found; pass --blueprint <path-to-plutus.json> (or blueprintPath option)",
+      "Blueprint file not found; pass --blueprint <path-to-plutus.json> (or blueprintPath option)",
     );
   }
-  const target = pathOrUrl ?? DEFAULT_PLUTUS_JSON_URL;
+  const target = pathOrUrl ?? DEFAULT_BLUEPRINT_URL;
   const rawJson = readFileSync(target, "utf8");
   const blueprint = loadCvsBlueprint(rawJson);
   const blueprintHash = computeBlueprintHash(rawJson);
@@ -167,8 +167,6 @@ export async function runLiveE2eScenario(
         label: `PublishRefScript.${p.key}`,
         txHash: p.txHash,
         txBytes: p.record.sizeBytes,
-        totalMem: "0",
-        totalSteps: "0",
       });
     }
 
@@ -178,9 +176,6 @@ export async function runLiveE2eScenario(
         phase: "deploy.register_scripts",
         label: "RegisterWithdrawScripts",
         txHash: reg.txHash,
-        txBytes: 0,
-        totalMem: "0",
-        totalSteps: "0",
       });
     }
 
@@ -190,9 +185,6 @@ export async function runLiveE2eScenario(
         phase: "deploy.bootstrap_factory",
         label: "Factory.InitRegistry",
         txHash: fac.txHash,
-        txBytes: 0,
-        totalMem: "0",
-        totalSteps: "0",
       });
     }
 
@@ -230,22 +222,7 @@ export async function runLiveE2eScenario(
       transactions: txEvidence,
       totals: {
         txCount: txEvidence.length,
-        totalMem: "0",
-        totalSteps: "0",
       },
-      indexer: {
-        latestSlot: 0,
-        latestHeight: 0,
-        indexedVaultCount: finalManifest.vaults.length,
-        healthLiveOk: false,
-        healthReadyOk: false,
-      },
-      keeper: {
-        settledCount: 0,
-        claimsDeliveredCount: 0,
-        expiredRecoveredCount: 0,
-      },
-      reorgVerified: false,
       finalManifest,
     };
   } finally {
@@ -254,16 +231,13 @@ export async function runLiveE2eScenario(
 }
 
 /**
- * Execute the live CVS-WIRE-3 End-to-End deployment and on-chain verification scenario.
- * (Offline Plutus V3 UPLC simulation lives in the monorepo test suite.)
+ * Execute the live CVS-WIRE-3 end-to-end deployment and on-chain verification scenario.
  */
 export async function runCvsE2eScenario(
   opts: RunCvsE2eScenarioOptions = {},
 ): Promise<CvsE2eEvidenceReport> {
   if (opts.mode !== undefined && opts.mode !== "live") {
-    throw new Error(
-      `Unsupported e2e mode "${String(opts.mode)}": published @cvs/deploy supports mode "live" only. Run UPLC simulation from the monorepo test suite.`,
-    );
+    throw new Error(`Unsupported e2e mode "${String(opts.mode)}": expected "live"`);
   }
   return runLiveE2eScenario(opts);
 }

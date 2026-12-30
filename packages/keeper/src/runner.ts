@@ -4,7 +4,6 @@
 // `runOnce()` ticks, `start()`/`stop()` polling loop, exponential backoff, per-(vaultId, worker)
 // circuit breakers, pending STATE UTxO confirmation guards, live ConfigDatum reload on
 // `config_version_mismatch`, and structured `KeeperTelemetryEvent` telemetry hook.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   TOKEN_CONFIG_HEX,
@@ -109,7 +108,7 @@ export interface KeeperRunnerOptions {
   readonly claimsOnly?: boolean;
   /** Enable `PullOracleNavPublisher` for vaults with `vault.navPublisher` configured (default: `true` unless `claimsOnly`). */
   readonly enableNavPublisher?: boolean;
-  /** Enable `EpochKeeperWorker` for Tier-2 vaults with `vault.epochKeeper.enabled === true` (default: `false`; disabled when `claimsOnly`). */
+  /** Enable `EpochKeeperWorker` for epoch-enabled vaults with `vault.epochKeeper.enabled === true` (default: `false`; disabled when `claimsOnly`). */
   readonly enableEpochKeeper?: boolean;
   readonly enableSettler?: boolean;
   readonly enableClaims?: boolean;
@@ -846,7 +845,7 @@ export class KeeperRunner {
       }
     }
 
-    // Cross-tick pending STATE UTxO confirmation check (1B.1):
+    // Cross-tick pending STATE UTxO confirmation check:
     // If a previous tick spent a vault's STATE UTxO and TTL hasn't elapsed, probe `basis.stateRef`
     // once to skip STATE-spending workers cleanly until the confirmation block lands.
     const stateUtxoPendingConfirmation = new Set<string>();
@@ -1144,7 +1143,7 @@ export class KeeperRunner {
             workerFailed.add(`${vk}:claims`);
           }
         }
-        // M2: Only attribute a global claimsCircuit failure when EVERY active claim-eligible vault
+        // Only attribute a global claimsCircuit failure when EVERY active claim-eligible vault
         // failed (and no healthy/idle vault succeeded cleanly).
         if (
           resList.length > 0 &&
@@ -1310,7 +1309,7 @@ export class KeeperRunner {
       }
     }
 
-    // M6: Compute circuit breaker cooldown deadlines from tick-end `endNow` (not tick-start `now`).
+    // Compute circuit breaker cooldown deadlines from tick-end `endNow` (not tick-start `now`).
     // Do not penalize circuit state if this tick was intentionally aborted via stop()/signal.
     const endNow = this.currentNowMs();
     if (opts.signal?.aborted) {

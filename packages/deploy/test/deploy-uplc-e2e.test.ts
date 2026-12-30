@@ -28,6 +28,7 @@ import {
   assetKey,
   bech32Encode,
   buildPublishReferenceScriptTx,
+  computeNetworkDomain,
   computeReferenceScriptMinLovelace,
   createMockEd25519Keypair,
   decodeConwayTransaction,
@@ -911,7 +912,7 @@ describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
     const capUplc = makeCliCapture();
     const codeUplc = await runCli(["e2e", "--mode", "uplc"], capUplc.io);
     assert.equal(codeUplc, 2);
-    assert.ok(capUplc.stderrLines.some((l) => l.includes("workspace test harness")));
+    assert.ok(capUplc.stderrLines.some((l) => l.includes('expected "live"')));
   });
 
   it("rejects wrong-subcommand flags and unknown commands with exit code 2 and handles --help with exit code 0", async () => {
@@ -1545,7 +1546,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
       stakeCredential: null,
     };
 
-    // [LOW-1] Stale manifest record with different scriptHash & old txHash must backfill txHash = "0".repeat(64)
+    // [LOW-1] Stale manifest record with different scriptHash & old txHash must backfill txHash = null
     const staleManifest = createEmptyManifest({
       network: "preprod",
       networkId: 0,
@@ -1590,8 +1591,8 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.notEqual(updatedRec.scriptHash, "ff".repeat(28));
     assert.equal(
       updatedRec.txHash,
-      "0".repeat(64),
-      "Backfilled record with changed scriptHash MUST record zero txHash (never copy stale txHash)",
+      null,
+      "Backfilled record with changed scriptHash MUST record null txHash (never copy stale txHash)",
     );
 
     // [LOW-2a] KUPO_URL trailing slash stripped
@@ -2863,5 +2864,120 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
         }),
       /Insufficient pure-ADA payer UTxOs/,
     );
+  });
+
+  it("supports --version/-v, normative networkDomain, and unified custom SlotConfig", async () => {
+    // 1. CLI --version and -v
+    const capLong = makeCliCapture();
+    assert.equal(await runCli(["--version"], capLong.io), 0);
+    assert.match(capLong.stdoutLines.join("\n").trim(), /^\d+\.\d+\.\d+/);
+
+    const capShort = makeCliCapture();
+    assert.equal(await runCli(["-v"], capShort.io), 0);
+    assert.equal(capShort.stdoutLines.join("\n").trim(), capLong.stdoutLines.join("\n").trim());
+
+    // 2. Unified custom network SlotConfig (preview default + explicit env overrides)
+    const customDefault = loadLiveDeployEnv({ CVS_NETWORK: "custom" });
+    assert.deepEqual(customDefault.slotConfig, CARDANO_SLOT_CONFIGS.preview);
+
+    const customOverride = loadLiveDeployEnv({
+      CVS_NETWORK: "custom",
+      CVS_CUSTOM_SLOT_ZERO_MS: "1700000000000",
+      CVS_CUSTOM_SLOT_LENGTH_MS: "500",
+      CVS_CUSTOM_ZERO_SLOT: "10",
+    });
+    assert.deepEqual(customOverride.slotConfig, {
+      zeroTimeMs: 1_700_000_000_000n,
+      slotLengthMs: 500n,
+      zeroSlot: 10n,
+    });
+
+    // 3. Normative computeNetworkDomain on preview/preprod/mainnet & fail-closed on custom
+    const kp = await createMockEd25519Keypair();
+    const addr: Address = {
+      paymentCredential: { type: "VerificationKey", hash: kp.vkh },
+      stakeCredential: null,
+    };
+    const makeAdapter = (networkId: 0 | 1) =>
+      new InMemoryMockTxAdapter({
+        utxos: [
+          {
+            ref: { transactionId: "a1".repeat(32), outputIndex: 0 },
+            address: addr,
+            value: mkValue(50_000_000n),
+            datum: null,
+            referenceScriptHash: null,
+          },
+          {
+            ref: { transactionId: "a2".repeat(32), outputIndex: 0 },
+            address: addr,
+            value: mkValue(10_000_000n),
+            datum: null,
+            referenceScriptHash: null,
+          },
+        ],
+        networkId,
+        slotConfig: networkId === 1 ? CARDANO_SLOT_CONFIGS.mainnet : CARDANO_SLOT_CONFIGS.preview,
+        keypairs: [kp],
+      });
+
+    const previewDeployer = new CvsDeployer({
+      adapter: makeAdapter(0),
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      network: "preview",
+      networkId: 0,
+      payerAddress: addr,
+      payerKeyHash: kp.vkh,
+      holderAddress: addr,
+    });
+    const previewRes = await previewDeployer.deployVault({
+      shareMode: "Cip68Default",
+      vaultKind: "sync",
+      underlying: { kind: "Ada" },
+      shareLabel: "pADA",
+    });
+    assert.equal(previewRes.config.terms.networkDomain, computeNetworkDomain(2));
+
+    const customNoDomain = new CvsDeployer({
+      adapter: makeAdapter(0),
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      network: "custom",
+      networkId: 0,
+      payerAddress: addr,
+      payerKeyHash: kp.vkh,
+      holderAddress: addr,
+    });
+    await assert.rejects(
+      () =>
+        customNoDomain.deployVault({
+          shareMode: "Cip68Default",
+          vaultKind: "sync",
+          underlying: { kind: "Ada" },
+        }),
+      /requires an explicit networkDomain or networkMagic/,
+    );
+
+    const customWithMagic = new CvsDeployer({
+      adapter: makeAdapter(0),
+      blueprint: BLUEPRINT,
+      blueprintHash: BLUEPRINT_HASH,
+      compilerVersion: COMPILER_VERSION,
+      network: "custom",
+      networkId: 0,
+      networkMagic: 42,
+      payerAddress: addr,
+      payerKeyHash: kp.vkh,
+      holderAddress: addr,
+    });
+    const customRes = await customWithMagic.deployVault({
+      shareMode: "Cip68Default",
+      vaultKind: "sync",
+      underlying: { kind: "Ada" },
+    });
+    assert.equal(customRes.config.terms.networkDomain, computeNetworkDomain(42));
   });
 });

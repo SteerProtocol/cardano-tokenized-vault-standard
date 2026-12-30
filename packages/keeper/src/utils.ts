@@ -1,5 +1,4 @@
 // Pure-TypeScript shared parsing, DTO-to-UTxO conversion, and verifier context helpers for `@cvs/keeper`.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   CVS_MAGIC_HEX,
@@ -253,7 +252,7 @@ export function parseEpochStateDto(dto: EpochStateDto, vaultId: Hash28): EpochSt
   }
   if (dto.epochId === undefined) {
     throw new Error(
-      `Vault ${vaultId} Tier-2 epoch state reconstruction requires authoritative stateCbor or complete EpochStateDto (missing epochId)`,
+      `Vault ${vaultId} epoch state reconstruction requires authoritative stateCbor or complete EpochStateDto (missing epochId)`,
     );
   }
   const isOpen = dto.phase === "EpochOpen";
@@ -261,7 +260,7 @@ export function parseEpochStateDto(dto: EpochStateDto, vaultId: Hash28): EpochSt
     if (val !== undefined) return parseUQty(val);
     if (isOpen) return openDefault;
     throw new Error(
-      `Vault ${vaultId} Tier-2 ${dto.phase} reconstruction requires authoritative stateCbor or EpochStateDto.${name}`,
+      `Vault ${vaultId} ${dto.phase} reconstruction requires authoritative stateCbor or EpochStateDto.${name}`,
     );
   };
   const epochId = parseUQty(dto.epochId);
@@ -279,12 +278,12 @@ export function parseEpochStateDto(dto: EpochStateDto, vaultId: Hash28): EpochSt
       : null;
   if (!isOpen && (sealedAt === null || sealedSequence === null)) {
     throw new Error(
-      `Vault ${vaultId} Tier-2 ${dto.phase} reconstruction requires authoritative stateCbor or non-null sealedAt/sealedSequence`,
+      `Vault ${vaultId} ${dto.phase} reconstruction requires authoritative stateCbor or non-null sealedAt/sealedSequence`,
     );
   }
   if (dto.phase === "EpochReady" && readyAt === null) {
     throw new Error(
-      `Vault ${vaultId} Tier-2 EpochReady reconstruction requires authoritative stateCbor or non-null readyAt`,
+      `Vault ${vaultId} EpochReady reconstruction requires authoritative stateCbor or non-null readyAt`,
     );
   }
   const lockedEpochX = reqField(dto.lockedEpochX, "lockedEpochX", 0n);
@@ -1135,7 +1134,7 @@ export interface KeeperEconomicPolicy {
 }
 
 /**
- * Post-verification keeper wallet economic gate (C7).
+ * Post-verification keeper wallet economic gate.
  * MUST be invoked strictly AFTER `verifyWalletEffects` and BEFORE `signTx` in every keeper worker.
  * - Rejects ANY non-ADA native asset outflow (`delta < 0n`) from keeper-controlled addresses.
  * - Enforces minimum net lovelace delta (`approval.userNetDeltas.lovelace >= policy.minLovelaceDelta`).
@@ -1230,7 +1229,7 @@ export function extractMatchingPortfolioNav(
 }
 
 /**
- * Enrich a `ManagedVault` state UTxO with live non-beacon, non-underlying Tier-1 receipt tokens
+ * Enrich a `ManagedVault` state UTxO with live non-beacon, non-underlying strategy receipt tokens
  * from `adapter.getUtxosAt(stateUtxo.address)`. Falls back gracefully to `stateUtxo` if unavailable.
  */
 export async function enrichManagedStateUtxo(
@@ -1271,8 +1270,8 @@ export async function enrichManagedStateUtxo(
 }
 
 /**
- * Enrich `ManagedVault` CIP-113 companion custody UTxOs with live non-underlying Tier-1 receipt tokens
- * (`custody.ak:226`). Falls back gracefully to the input list if live lookup is unavailable.
+ * Enrich `ManagedVault` CIP-113 companion custody UTxOs with live non-underlying strategy receipt tokens.
+ * Falls back gracefully to the input list if live lookup is unavailable.
  */
 export async function enrichManagedCompanionCustody(
   adapter: TxAdapter,

@@ -3,7 +3,6 @@
 // zero-oracle `ClaimUnderlying`, and manager/admin `buildCheckpointNavTx`) with mandatory Conway CBOR
 // fee-recipient + anti-double-satisfaction datum tag verification, wallet-effects verification,
 // economic gate, and Ed25519 witness binding.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   accrueFees, calcClaimFeeShares, compareOutRef, hexToBytes, navWithinCircuitBreaker,

@@ -84,13 +84,41 @@ function readOptionalEnv(env: NodeJS.ProcessEnv, key: string): string | undefine
   return raw && raw.length > 0 ? raw : undefined;
 }
 
+function parseOptionalCustomSlotBigInt(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  minValue: bigint,
+): bigint | undefined {
+  const raw = readOptionalEnv(env, key);
+  if (raw === undefined) return undefined;
+  if (!/^(?:0|[1-9][0-9]*)$/.test(raw)) {
+    throw new Error(`Invalid ${key}="${raw}": expected non-negative base-10 integer`);
+  }
+  const value = BigInt(raw);
+  if (value < minValue) {
+    throw new Error(`Invalid ${key}="${raw}": must be >= ${minValue.toString()}`);
+  }
+  return value;
+}
+
+/**
+ * Resolve Shelley-era `SlotConfig` for a deployment network.
+ * For `"custom"` networks, defaults to `CARDANO_SLOT_CONFIGS.preview` and applies any
+ * explicit `customOverrides` (`CVS_CUSTOM_SLOT_ZERO_MS`, `CVS_CUSTOM_SLOT_LENGTH_MS`, `CVS_CUSTOM_ZERO_SLOT`).
+ */
 export function slotConfigForNetwork(
   network: DeploymentNetwork,
   networkId: CardanoNetworkId,
+  customOverrides?: Partial<SlotConfig>,
 ): SlotConfig {
   if (network === "mainnet" || networkId === 1) return CARDANO_SLOT_CONFIGS.mainnet;
+  if (network === "preprod") return CARDANO_SLOT_CONFIGS.preprod;
   if (network === "preview") return CARDANO_SLOT_CONFIGS.preview;
-  return CARDANO_SLOT_CONFIGS.preprod;
+  return {
+    zeroTimeMs: customOverrides?.zeroTimeMs ?? CARDANO_SLOT_CONFIGS.preview.zeroTimeMs,
+    zeroSlot: customOverrides?.zeroSlot ?? CARDANO_SLOT_CONFIGS.preview.zeroSlot,
+    slotLengthMs: customOverrides?.slotLengthMs ?? CARDANO_SLOT_CONFIGS.preview.slotLengthMs,
+  };
 }
 
 export function normalizeBlockfrostUrl(url: string): string {
@@ -121,7 +149,14 @@ export function loadLiveDeployEnv(env: NodeJS.ProcessEnv = process.env): LiveDep
   const rawNet = (readOptionalEnv(env, "CVS_NETWORK") ?? "preview").toLowerCase();
   const network = DeploymentNetworkSchema.parse(rawNet);
   const networkId = networkIdForDeploymentNetwork(network);
-  const slotConfig = slotConfigForNetwork(network, networkId);
+  const customZeroTimeMs = parseOptionalCustomSlotBigInt(env, "CVS_CUSTOM_SLOT_ZERO_MS", 0n);
+  const customSlotLengthMs = parseOptionalCustomSlotBigInt(env, "CVS_CUSTOM_SLOT_LENGTH_MS", 1n);
+  const customZeroSlot = parseOptionalCustomSlotBigInt(env, "CVS_CUSTOM_ZERO_SLOT", 0n);
+  const slotConfig = slotConfigForNetwork(network, networkId, {
+    ...(customZeroTimeMs !== undefined ? { zeroTimeMs: customZeroTimeMs } : {}),
+    ...(customSlotLengthMs !== undefined ? { slotLengthMs: customSlotLengthMs } : {}),
+    ...(customZeroSlot !== undefined ? { zeroSlot: customZeroSlot } : {}),
+  });
 
   const blockfrostProjectId = readOptionalEnv(env, "BLOCKFROST_PROJECT_ID");
   const rawBlockfrostUrl = readOptionalEnv(env, "BLOCKFROST_URL");
@@ -891,7 +926,7 @@ async function createConfiguredProvider(
       ogmiosBridge as unknown as ConstructorParameters<typeof Kupmios>[1],
     );
     // Explicitly align Kupmios provider network metadata with config so HotWallet / HotSingleWallet
-    // work on mainnet with self-hosted or non-Demeter Ogmios URLs.
+    // work on mainnet with self-hosted or hosted Ogmios URLs.
     (provider as { network: number; networkName: NetworkName }).network = config.networkId;
     (provider as { network: number; networkName: NetworkName }).networkName = blockfrostNetworkName(
       config.network,

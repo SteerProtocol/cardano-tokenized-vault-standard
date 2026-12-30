@@ -1,10 +1,9 @@
-// CVS-WIRE-3 Tier-2 Pro-Rata Epoch Draining Batch Settler (`epoch-settler.ts`).
+// CVS-WIRE-3 Pro-Rata Epoch Draining Batch Settler (`epoch-settler.ts`).
 // Invoked by `SettleBatchWorker` when `state.epoch !== null && state.epoch.phase === "EpochReady"`.
 // Enforces off-chain blind-sealing (`createdSlot <= sealedAtSlot`), `epochId <= ep.epochId`,
 // Sybil-proof partial-fill remainder splits (`calcPartialFillSplit`), Conway min-UTxO conservation,
 // and full pre-signing Conway CBOR verification (`verifyWalletEffects`, `verifyBatchOutputsInCbor`,
 // `assertKeeperWalletEconomics`, `verifySignedWitnessBinding`).
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import {
   CVS_MAGIC_HEX, CVS_WIRE_VERSION, MAX_BATCH_HARD_CAP, MODE_ASYNC_ENTRY, MODE_ASYNC_EXIT,

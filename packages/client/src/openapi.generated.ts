@@ -632,6 +632,7 @@ export interface components {
         };
         /** @description Exact rational share price numerator and denominator (incorporating virtual offsets). */
         NavSharePrice: {
+            /** @description Share price numerator (`max(ePre, 0) + virtualAssets`; clamped to non-negative when insolvent, while `NavTotals.netEquity` carries the signed equity value). */
             num: components["schemas"]["DecimalString"];
             den: components["schemas"]["DecimalString"];
         };
@@ -719,6 +720,8 @@ export interface components {
             maxMint: components["schemas"]["DecimalString"];
             maxWithdraw: components["schemas"]["DecomposedExitLimit"];
             maxRedeem: components["schemas"]["DecomposedExitLimit"];
+            /** @description Maximum shares eligible for `InsolventWipeoutRedeem` under insolvent or post-deadline zero-value closing conditions. */
+            maxWipeoutRedeem?: components["schemas"]["DecimalString"];
         };
         /** @description Holder share balance, implied net asset value, and open async state (`CVS-ECOSYSTEM.md` §6.3.1). */
         VaultOwnership: {
@@ -922,6 +925,7 @@ export interface components {
             vaultId: components["schemas"]["Hash28"];
             basisKind: components["schemas"]["NavBasisKind"];
             basisKey: string;
+            /** @description Optional strategy nonce; derived from the `ValuationEnvelope` claim when omitted and verified for exact match when provided. */
             strategyNonce?: components["schemas"]["DecimalString"];
             asOfSlot: number;
             /** @description Canonical base-10 non-negative POSIX timestamp in milliseconds (`0 .. 9007199254740991`, strictly less than `validTo`). */

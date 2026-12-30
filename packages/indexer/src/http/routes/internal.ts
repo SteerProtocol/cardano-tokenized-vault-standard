@@ -290,7 +290,7 @@ export function registerInternalRoutes(
       return helpers.json(c, 404, {
         error: "VAULT_NOT_FOUND",
         message: `Unknown vault ${vaultId}`,
-        vaultId,
+        details: { vaultId },
       });
     }
 
@@ -575,7 +575,7 @@ export function registerInternalRoutes(
       return helpers.json(c, 404, {
         error: "VAULT_NOT_FOUND",
         message: `Unknown vault ${vaultId}`,
-        vaultId,
+        details: { vaultId },
       });
     }
     const { ingested } = txOutcome;

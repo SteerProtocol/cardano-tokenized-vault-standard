@@ -93,15 +93,21 @@ describe("cvs-indexer CLI Config, Env Loading & Pino Secret Redaction", () => {
 
     const parsed = parseIndexerCliConfig({
       argv: ["--env-file", envPath],
-      env: { PORT: "9191", LOG_LEVEL: "warn" },
+      env: { PORT: "9191", LOG_LEVEL: "warn", CORS_ORIGIN: "https://ambient.example.org" },
     });
 
     assert.equal(parsed.help, false);
+    assert.equal(parsed.version, false);
     assert.equal(process.env["CVS_O3_CANARY_KEY"], undefined, "process.env must never be mutated");
     assert.equal(parsed.config.databaseUrl, "postgres://cvs_user:super_secret_pw@db.local:5432/cvs");
     assert.equal(parsed.config.pgPoolMax, 25);
-    assert.equal(parsed.config.port, 9191, "explicit env must override --env-file");
-    assert.equal(parsed.config.logLevel, "warn");
+    assert.equal(parsed.config.port, 9090, "explicit --env-file must override ambient env");
+    assert.equal(parsed.config.logLevel, "debug", "explicit --env-file must override ambient env");
+    assert.equal(
+      parsed.config.corsOrigin,
+      "https://ambient.example.org",
+      "ambient env keys absent from --env-file are preserved",
+    );
     assert.equal(parsed.config.network, "preprod");
     assert.equal(parsed.config.exposeMetrics, true);
     assert.deepEqual(parsed.config.trackedFactories, [factoryA]);
@@ -119,6 +125,15 @@ describe("cvs-indexer CLI Config, Env Loading & Pino Secret Redaction", () => {
     const helpResult = parseIndexerCliConfig({ argv: ["--help"] });
     assert.equal(helpResult.help, true);
     assert.ok(helpResult.helpText.includes("cvs-indexer"));
+
+    const versionResult = parseIndexerCliConfig({ argv: ["--version"] });
+    assert.equal(versionResult.help, false);
+    assert.equal(versionResult.version, true);
+    assert.match(versionResult.versionText, /^\d+\.\d+\.\d+/);
+
+    const shortVersionResult = parseIndexerCliConfig({ argv: ["-v"] });
+    assert.equal(shortVersionResult.version, true);
+    assert.equal(shortVersionResult.versionText, versionResult.versionText);
   });
 
   it("rejects invalid CLI config values strictly via Zod", () => {
@@ -186,6 +201,7 @@ describe("cvs-indexer CLI Config, Env Loading & Pino Secret Redaction", () => {
       },
     });
     assert.equal(parsed.help, false);
+    assert.equal(parsed.version, false);
 
     // Verify redactIndexerConfig masks DB password and redacts auth secrets
     const redactedCfg = redactIndexerConfig(parsed.config);
@@ -425,6 +441,7 @@ describe("runIndexerDaemon E2E (Dedicated & Mounted /metrics + Graceful Shutdown
       },
     });
     assert.equal(parsed.help, false);
+    assert.equal(parsed.version, false);
 
     const daemon = await runIndexerDaemon({
       config: parsed.config,
@@ -529,6 +546,7 @@ describe("runIndexerDaemon E2E (Dedicated & Mounted /metrics + Graceful Shutdown
       },
     });
     assert.equal(parsed.help, false);
+    assert.equal(parsed.version, false);
 
     const daemon = await runIndexerDaemon({ config: parsed.config });
     try {
@@ -686,11 +704,13 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     );
     const ephemeralOk = parseIndexerCliConfig({ env: { PORT: "0", METRICS_PORT: "0" } });
     assert.equal(ephemeralOk.help, false);
+    assert.equal(ephemeralOk.version, false);
 
     // OGMIOS_CONNECT_TIMEOUT_MS default and override
     assert.equal(ephemeralOk.config.ogmiosConnectTimeoutMs, 15_000);
     const customTimeout = parseIndexerCliConfig({ env: { OGMIOS_CONNECT_TIMEOUT_MS: "2500" } });
     assert.equal(customTimeout.help, false);
+    assert.equal(customTimeout.version, false);
     assert.equal(customTimeout.config.ogmiosConnectTimeoutMs, 2500);
 
     // Duplicate committeePubKeys (case-insensitive) rejected
@@ -729,6 +749,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       },
     });
     assert.equal(upperKeyParsed.help, false);
+    assert.equal(upperKeyParsed.version, false);
     assert.deepEqual(upperKeyParsed.config.navCommittees?.[vid], {
       threshold: 1,
       committeePubKeys: [pk],
@@ -1071,6 +1092,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       },
     });
     assert.equal(parsed.help, false);
+    assert.equal(parsed.version, false);
 
     const daemon = await runIndexerDaemon({ config: parsed.config });
     const rawSockets: import("node:net").Socket[] = [];
@@ -1241,7 +1263,8 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       },
     });
     assert.equal(parsed.help, false);
-    if (!parsed.help) {
+    assert.equal(parsed.version, false);
+    if (!parsed.help && !parsed.version) {
       assert.deepEqual(parsed.config.ogmiosInitialPoint, {
         slot: 130722248,
         id: validHash.toLowerCase(),
@@ -1253,6 +1276,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       env: { OGMIOS_INITIAL_POINT: `0:${validHash}` },
     });
     assert.equal(parsedZero.help, false);
+    assert.equal(parsedZero.version, false);
     if (!parsedZero.help) {
       assert.deepEqual(parsedZero.config.ogmiosInitialPoint, { slot: 0, id: validHash.toLowerCase() });
     }
@@ -1260,6 +1284,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       env: { OGMIOS_INITIAL_POINT: "   " },
     });
     assert.equal(parsedEmpty.help, false);
+    assert.equal(parsedEmpty.version, false);
     if (!parsedEmpty.help) {
       assert.equal(parsedEmpty.config.ogmiosInitialPoint, undefined);
     }
@@ -1309,6 +1334,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       },
     });
     assert.equal(parsedMatch.help, false);
+    assert.equal(parsedMatch.version, false);
     if (parsedMatch.help) return;
 
     const daemonMatch = await runIndexerDaemon({
@@ -1347,6 +1373,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       },
     });
     assert.equal(parsedMiss.help, false);
+    assert.equal(parsedMiss.version, false);
     if (parsedMiss.help) return;
 
     const daemonMiss = await runIndexerDaemon({
@@ -1408,7 +1435,8 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
         },
       });
       assert.equal(parsed.help, false);
-      if (parsed.help) return;
+      assert.equal(parsed.version, false);
+      if (parsed.help || parsed.version) return;
       assert.equal(parsed.config.ogmiosStaleTimeoutMs, 180_000, "OGMIOS_URL defaults stale timeout to 180s");
 
       // [A4] OGMIOS_STALE_TIMEOUT_MS=0 disables watchdog; 1000..3600000 accepted; 1..999 rejected
@@ -1416,6 +1444,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
         env: { OGMIOS_URL: wsUrl, OGMIOS_STALE_TIMEOUT_MS: "0" },
       });
       assert.equal(staleDisabled.help, false);
+      assert.equal(staleDisabled.version, false);
       if (!staleDisabled.help) {
         assert.equal(staleDisabled.config.ogmiosStaleTimeoutMs, undefined);
       }
@@ -1423,6 +1452,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
         env: { OGMIOS_URL: wsUrl, OGMIOS_STALE_TIMEOUT_MS: "1000" },
       });
       assert.equal(staleMin.help, false);
+      assert.equal(staleMin.version, false);
       if (!staleMin.help) {
         assert.equal(staleMin.config.ogmiosStaleTimeoutMs, 1000);
       }

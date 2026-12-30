@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Production `cvs-indexer` CLI entrypoint & testable daemon lifecycle orchestrator (O3).
+// Production `cvs-indexer` CLI entrypoint & testable daemon lifecycle orchestrator.
 
 import { realpathSync } from "node:fs";
 import type { Server as HttpServer } from "node:http";
@@ -144,7 +144,7 @@ function createDedicatedMetricsServer(
       JSON.stringify({
         error: "METHOD_NOT_ALLOWED",
         message: "Method not allowed; expected GET",
-        allowed: ["GET"],
+        details: { allowed: ["GET"] },
       }),
       {
         status: 405,
@@ -173,7 +173,7 @@ function createDedicatedMetricsServer(
       JSON.stringify({
         error: "METHOD_NOT_ALLOWED",
         message: "Method not allowed; expected GET",
-        allowed: ["GET"],
+        details: { allowed: ["GET"] },
       }),
       {
         status: 405,
@@ -255,7 +255,7 @@ export async function runIndexerDaemon(
       rollbackWindowDepth: config.rollbackWindowDepth,
     });
 
-    const net = resolveNetworkParams(config.network);
+    const net = resolveNetworkParams(config.network, config.customSlotConfig);
     const manifestRefs =
       config.manifestPath !== undefined
         ? loadReferenceScriptsFromManifest(config.manifestPath)
@@ -482,6 +482,10 @@ export async function main(
   const parsed = parseIndexerCliConfig({ argv, env });
   if (parsed.help) {
     process.stdout.write(parsed.helpText);
+    return null;
+  }
+  if (parsed.version) {
+    process.stdout.write(`${parsed.versionText}\n`);
     return null;
   }
   return runIndexerDaemon({

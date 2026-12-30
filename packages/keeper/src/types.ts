@@ -1,6 +1,5 @@
 // Types for `@cvs/keeper` — CVS-WIRE-3 automated keeper suite:
 // PullOracleNavPublisher, SettleBatchWorker, ClaimDeliveryWorker, ExpiryRecoveryWorker, FeeCollectorWorker, and KeeperRunner.
-// STRICT: Zero Node globals, zero WASM, zero direct DB access.
 
 import type { Address, ConfigDatum, Credential, Hash28, Hash32, HexString, OutputReference } from "@cvs/core";
 import type {

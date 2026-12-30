@@ -1,5 +1,5 @@
 // Live Cardano `@blaze-cardano/sdk` + `@cardano-ogmios/client` TxAdapter & KeeperWalletConfig builder.
-// Decoupled from `@cvs/testing`: uses only production `@blaze-cardano/*`, `@cardano-ogmios/client`, and `@cvs/tx`.
+// Uses production `@blaze-cardano/*`, `@cardano-ogmios/client`, and `@cvs/tx`.
 
 import {
   Blaze,

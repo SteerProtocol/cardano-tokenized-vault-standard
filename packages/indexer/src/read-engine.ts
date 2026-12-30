@@ -1,9 +1,8 @@
 // OpenAPI v1 Atomic Read Engine & Live Mode 2/3 NAV Composition (CVS-ECOSYSTEM §6.3)
 // Matches `@cvs/client` DTO types and `CvsClient.verifiedSyncQuote` 1-to-1.
 
+import { readFileSync } from "node:fs";
 import {
-  CVS_MAGIC_HEX,
-  CVS_WIRE_VERSION,
   MODE_ASYNC_ENTRY,
   MODE_ASYNC_EXIT,
   MODE_SYNC_ENTRY,
@@ -14,10 +13,13 @@ import {
   accrueFees,
   convertToAssetsDown,
   convertToSharesDown,
+  decodePlutusData,
   evalPause,
+  hexToBytes,
   maxDeposit as coreMaxDeposit,
   maxMint as coreMaxMint,
   maxRedeem as coreMaxRedeem,
+  maxWipeoutRedeem as coreMaxWipeoutRedeem,
   maxWithdraw as coreMaxWithdraw,
   owedFeesOf,
   quoteDeposit,
@@ -41,7 +43,6 @@ import {
   decodeConfigDatum,
   decodeStateDatum,
 } from "@cvs/schemas";
-import { hexToBytes, decodePlutusData } from "@cvs/core";
 import {
   hexEq,
   refNftNameOf,
@@ -800,6 +801,17 @@ function compareExpectedBasis(
 // CvsReadEngine
 // ----------------------------------------------------------------------------
 
+const DEFAULT_SERVER_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      readonly version?: string;
+    };
+    return typeof pkg.version === "string" && pkg.version.length > 0 ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
+
 export class CvsReadEngine {
   readonly ingestor: CvsBlockIngestor;
   readonly serverVersion: string;
@@ -809,7 +821,7 @@ export class CvsReadEngine {
 
   constructor(ingestor: CvsBlockIngestor, opts: ReadEngineOptions = {}) {
     this.ingestor = ingestor;
-    this.serverVersion = opts.serverVersion ?? "0.1.0";
+    this.serverVersion = opts.serverVersion ?? DEFAULT_SERVER_VERSION;
     this.upstreamConnectedProvider = opts.upstreamConnectedProvider;
     this.maxReadyTipAgeMs = opts.maxReadyTipAgeMs;
     this.nowMs = opts.nowMs ?? (() => Date.now());
@@ -1050,7 +1062,7 @@ export class CvsReadEngine {
       };
     }
 
-    // ManagedVault: isolate Mode 3 `epoch_attested` snapshots from sync reads (`C6`)
+    // ManagedVault: isolate Mode 3 `epoch_attested` snapshots from sync reads
     const liveNonce = basis.strategyNonce;
     const epochDto: EpochStateDto | null = stateRow.epoch_json
       ? (JSON.parse(stateRow.epoch_json) as EpochStateDto)
@@ -1165,7 +1177,7 @@ export class CvsReadEngine {
       }
 
       if (snap.basis_kind === "onchain_snapshot") {
-        // Mode 1 onchain_valuation (`C5`, `M3`): subtract snapshot-time idle to preserve post-snapshot liveIdle deltas
+        // Mode 1 onchain_valuation: subtract snapshot-time idle to preserve post-snapshot liveIdle deltas
         const snapIdle = BigInt(snap.idle_assets);
         const rawDeployed = BigInt(snap.gross_assets) - snapIdle;
         deployedValue = rawDeployed;
@@ -1209,7 +1221,7 @@ export class CvsReadEngine {
         envelopeCbor = null;
       }
     } else {
-      // Unattested fallback to on-chain StateDatum.managed values (`C5`): ALWAYS stale & null envelope
+      // Unattested fallback to on-chain StateDatum.managed values: ALWAYS stale & null envelope
       const managed = stateRow.managed_json
         ? (JSON.parse(stateRow.managed_json) as ManagedStateDto)
         : null;
@@ -1700,14 +1712,22 @@ export class CvsReadEngine {
 
   async getVault(
     vaultIdRaw: string,
-  ): Promise<HttpEngineResult<VaultDetailResponse | { error: string; message: string; vaultId: string }>> {
+  ): Promise<
+    HttpEngineResult<
+      VaultDetailResponse | { error: string; message: string; details: { vaultId: string } }
+    >
+  > {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
     return this.ingestor.db.readSnapshot(async () => {
       const bundle = await this.loadVaultBundle(vaultId);
       if (!bundle) {
         return {
           status: 404,
-          body: { error: "VAULT_NOT_FOUND", message: `Unknown vault ${vaultId}`, vaultId },
+          body: {
+            error: "VAULT_NOT_FOUND",
+            message: `Unknown vault ${vaultId}`,
+            details: { vaultId },
+          },
         };
       }
       const asOfMs = this.resolveDefaultAsOfPosixMs(bundle.tip.slot, bundle.stateRow);
@@ -1741,7 +1761,9 @@ export class CvsReadEngine {
     req: VaultReadRequest = {},
   ): Promise<
     HttpEngineResult<
-      VaultReadResponse | BasisMismatchErrorBody | { error: string; message: string; vaultId?: string }
+      | VaultReadResponse
+      | BasisMismatchErrorBody
+      | { error: string; message: string; details?: { vaultId?: string } }
     >
   > {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
@@ -1835,7 +1857,11 @@ export class CvsReadEngine {
       if (!bundle) {
         return {
           status: 404,
-          body: { error: "VAULT_NOT_FOUND", message: `Unknown vault ${vaultId}`, vaultId },
+          body: {
+            error: "VAULT_NOT_FOUND",
+            message: `Unknown vault ${vaultId}`,
+            details: { vaultId },
+          },
         };
       }
 
@@ -1864,7 +1890,7 @@ export class CvsReadEngine {
       const stateDatum = decodeStateDatum(decodePlutusData(hexToBytes(bundle.stateRow.state_cbor)));
       const terms: VaultTerms = configDatum.terms;
 
-      // H10: validate explicit asOfPosixMs >= lastFeeTimestamp, or clamp default tip time
+      // Validate explicit asOfPosixMs >= lastFeeTimestamp, or clamp default tip time
       let asOfPosixMs: number;
       if (req.asOfPosixMs !== undefined) {
         if (
@@ -1898,7 +1924,7 @@ export class CvsReadEngine {
         );
       }
 
-      // Resolve optional receiver credential for ownership request/claim matching (M10)
+      // Resolve optional receiver credential for ownership request/claim matching
       let resolvedReceiverBech32: string | null = null;
       let resolvedReceiverCred: string | null = null;
       if (parsedReceiver !== null) {
@@ -1933,7 +1959,7 @@ export class CvsReadEngine {
         }
       }
 
-      // 3. Live NAV & dynamic Mode 1/2/3 composition + consistent accrued fees (M13)
+      // 3. Live NAV & dynamic Mode 1/2/3 composition + consistent accrued fees
       const { nav, e0, ePre, envelopeCbor } = await this.buildNavReport(
         bundle.vault,
         bundle.configRow,
@@ -2306,6 +2332,7 @@ export class CvsReadEngine {
           byIdleLiquidity: "0",
           asyncAvailable: false,
         },
+        maxWipeoutRedeem: "0",
       };
     }
 
@@ -2314,6 +2341,7 @@ export class CvsReadEngine {
 
     const effWithdraw = syncNavValid ? coreMaxWithdraw(terms, state, e0, asOfBigInt, ownerShares) : 0n;
     const effRedeem = syncNavValid ? coreMaxRedeem(terms, state, e0, asOfBigInt, ownerShares) : 0n;
+    const wipeoutRedeem = coreMaxWipeoutRedeem(terms, state, e0, asOfBigInt, ownerShares);
 
     // Decomposed NAV entitlement (without idle liquidity cap) vs idle liquidity bound
     const fullIdle = e0 > state.idleAssets ? e0 : state.idleAssets;
@@ -2356,6 +2384,7 @@ export class CvsReadEngine {
         byIdleLiquidity: redeemByIdle.toString(),
         asyncAvailable,
       },
+      maxWipeoutRedeem: wipeoutRedeem.toString(),
     };
   }
 
@@ -2424,7 +2453,9 @@ export class CvsReadEngine {
     vaultIdRaw: string,
     params: ListRequestsParams = {},
   ): Promise<
-    HttpEngineResult<PaginatedResponse<RequestDto> | { error: string; message: string; vaultId: string }>
+    HttpEngineResult<
+      PaginatedResponse<RequestDto> | { error: string; message: string; details: { vaultId: string } }
+    >
   > {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
     const limit = parseLimit(params.limit);
@@ -2479,7 +2510,11 @@ export class CvsReadEngine {
       if (!exists) {
         return {
           status: 404,
-          body: { error: "VAULT_NOT_FOUND", message: `Unknown vault ${vaultId}`, vaultId },
+          body: {
+            error: "VAULT_NOT_FOUND",
+            message: `Unknown vault ${vaultId}`,
+            details: { vaultId },
+          },
         };
       }
 
@@ -2559,7 +2594,9 @@ export class CvsReadEngine {
     vaultIdRaw: string,
     params: ListClaimsParams = {},
   ): Promise<
-    HttpEngineResult<PaginatedResponse<ClaimDto> | { error: string; message: string; vaultId: string }>
+    HttpEngineResult<
+      PaginatedResponse<ClaimDto> | { error: string; message: string; details: { vaultId: string } }
+    >
   > {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
     const limit = parseLimit(params.limit);
@@ -2605,7 +2642,11 @@ export class CvsReadEngine {
       if (!exists) {
         return {
           status: 404,
-          body: { error: "VAULT_NOT_FOUND", message: `Unknown vault ${vaultId}`, vaultId },
+          body: {
+            error: "VAULT_NOT_FOUND",
+            message: `Unknown vault ${vaultId}`,
+            details: { vaultId },
+          },
         };
       }
 
@@ -2671,14 +2712,22 @@ export class CvsReadEngine {
 
   async getNav(
     vaultIdRaw: string,
-  ): Promise<HttpEngineResult<VaultNavReportDto | { error: string; message: string; vaultId: string }>> {
+  ): Promise<
+    HttpEngineResult<
+      VaultNavReportDto | { error: string; message: string; details: { vaultId: string } }
+    >
+  > {
     const vaultId = parseVaultIdOrThrow(vaultIdRaw);
     return this.ingestor.db.readSnapshot(async () => {
       const bundle = await this.loadVaultBundle(vaultId);
       if (!bundle) {
         return {
           status: 404,
-          body: { error: "VAULT_NOT_FOUND", message: `Unknown vault ${vaultId}`, vaultId },
+          body: {
+            error: "VAULT_NOT_FOUND",
+            message: `Unknown vault ${vaultId}`,
+            details: { vaultId },
+          },
         };
       }
       const asOfMs = this.resolveDefaultAsOfPosixMs(bundle.tip.slot, bundle.stateRow);
@@ -2699,7 +2748,11 @@ export class CvsReadEngine {
 
   async discoverByShare(
     shareParam: string | null | undefined,
-  ): Promise<HttpEngineResult<DiscoverVaultDto | { error: string; message: string; vaultId?: string }>> {
+  ): Promise<
+    HttpEngineResult<
+      DiscoverVaultDto | { error: string; message: string; details?: { vaultId?: string } }
+    >
+  > {
     if (!shareParam || typeof shareParam !== "string") {
       throw new ReadEngineHttpError(400, "MISSING_SHARE", "Missing required query parameter: share");
     }
@@ -2747,7 +2800,7 @@ export class CvsReadEngine {
           body: {
             error: "VAULT_NOT_FOUND",
             message: `Vault state unavailable for ${vault.vault_id}`,
-            vaultId: vault.vault_id,
+            details: { vaultId: vault.vault_id },
           },
         };
       }
@@ -2774,7 +2827,4 @@ export class CvsReadEngine {
   }
 }
 
-// Keep unused-import lint clean for types only needed conceptually
-void CVS_MAGIC_HEX;
-void CVS_WIRE_VERSION;
 export type { FeeSchedule, ManagedState, PauseState };
