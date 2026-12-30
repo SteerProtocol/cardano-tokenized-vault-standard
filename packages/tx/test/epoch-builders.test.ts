@@ -1677,7 +1677,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
     assert.throws(() => verifyWalletEffects(dupRemEval, ctx), /duplicate batch_logic_redeemer\.entries\[1\]\.remainderOutput \(3\)/);
   });
 
-  it("Round-1 Remediation [H-1]/[M-2]: Check 13e deep stateOutput, beacon, phase, sequence, window, fillNum>=1, and Mode-2 ban", async () => {
+  it("rejects invalid stateOutput, beacon, phase, sequence, window, fillNum, and Mode-2 valuation in Check 13e", async () => {
     const user = await createMockEd25519Keypair();
     const attacker = await createMockEd25519Keypair();
     const oracle0 = await createMockEd25519Keypair();
@@ -2146,7 +2146,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
     );
   });
 
-  it("Round-1 Remediation [H-2]: Check 13b rejects non-zero batch withdrawal, missing stateInputRef, colliding outputs, and tampered remainder RequestDatum", async () => {
+  it("rejects non-zero batch withdrawal, missing stateInputRef, colliding outputs, and tampered remainder RequestDatum in Check 13b", async () => {
     const user = await createMockEd25519Keypair();
     const attacker = await createMockEd25519Keypair();
     const adapter = new InMemoryMockTxAdapter({ keypairs: [user] });
@@ -2344,7 +2344,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
     );
   });
 
-  it("Round-1 Remediation [H-3]/[M-3]/[L-1]/[L-2] & Track A parity across SubmitRequest, Epoch builders, and Epoch SettleBatch", async () => {
+  it("enforces input, operator auth, fee-plus-gross idle bounds, and batch validation across SubmitRequest, Epoch builders, and Epoch SettleBatch", async () => {
     const manager = await createMockEd25519Keypair();
     const admin = await createMockEd25519Keypair();
     const settler = await createMockEd25519Keypair();
@@ -2367,7 +2367,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
       referenceScriptHash: null,
     };
 
-    // [H-3] buildSubmitRequestTx checks
+    // buildSubmitRequestTx validation checks
     const baseSub = {
       config: fx.config,
       controller: { kind: "Key" as const, vkh: user.vkh },
@@ -2431,7 +2431,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
       /escrowLovelace must be positive UQty/,
     );
 
-    // [L-1] assertStateConfigAndSequence rejects mismatched state.vaultId !== config.vaultId
+    // assertStateConfigAndSequence rejects mismatched state.vaultId !== config.vaultId
     assert.throws(
       () =>
         buildSealEpochTx({
@@ -2448,7 +2448,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
       /StateDatum\.vaultId .* does not match ConfigDatum\.vaultId/,
     );
 
-    // Track A [L-1] parity: SealEpoch enforces MODE_ASYNC_ENTRY / MODE_ASYNC_EXIT and operator auth
+    // SealEpoch enforces MODE_ASYNC_ENTRY / MODE_ASYNC_EXIT and operator auth
     assert.throws(
       () =>
         buildSealEpochTx({
@@ -2579,18 +2579,8 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
       /txLower out of posix_ms bounds/,
     );
 
-    // Track A [H-1] parity: buildLockEpochReadyTx passes owedFeesPost into validateLockEpochReadyBounds!
-    // idleAssets = 100M, owedFees = 65M => ePre = 35M, sPre = 100M.
-    // Wait: set idleAssets = 50M, owedFees = 15M (ePre = 35M), sPre = 35M, va=1M, vs=1M, totalSealedRedemptions = 35M, fillNum = 1, fillDen = 1, exitBps = 50n:
-    // Actually test owedFeesPost + maxGrossOut > idleAssets:
-    // idleAssets = 45M, owedFees = 5_100_000n => ePre = 39_900_000n, sPre = 39_900_000n, totalSealedRedemptions = 39_900_000n, exitBps = 50n:
-    // Even simpler: idleAssets = 45_000_000n, owedFees = 5_100_000n => ePre = 39_900_000n, sPre = 39_900_000n,
-    // seal 39_900_000n, fill 1/1 -> maxGrossOut = 39_900_000n -> owedFeesPost + maxGrossOut = 45_000_000n (exact).
-    // With owedFees = 5_100_001n, ePre = 39_899_999n; let's use idleAssets = 100M, owedFees = 50M, ePre = 50M, sPre = 50M,
-    // seal 49M, fill 1/1 -> maxGrossOut = 49M; owedFeesPost + maxGrossOut = 99M <= 100M (ok).
-    // Now set idleAssets = 100M, owedFees = 51M, ePre = 49M? Wait: in DirectCustody e0 = idleAssets, so ePre = idleAssets - owedFeesPost => owedFeesPost + ePre === idleAssets,
-    // meaning owedFeesPost + exitLiquidity <= idleAssets triggers whenever exitLiquidity > ePre (already caught), EXCEPT on ManagedVault where ePre > idleAssets - owedFeesPost!
-    // Let's test ManagedVault where deployedValue = 100M, idleAssets = 45M, owedFees = 5_100_000n, exitLiquidity = 39_603_960n (fill 1/2 of 80M = 40M gross)!
+    // ManagedVault buildLockEpochReadyTx passes owedFeesPost into validateLockEpochReadyBounds,
+    // rejecting when owedFeesPost + maxGrossOut exceeds idleAssets even if exitLiquidity fits.
     const mgrFx = mkTier2Fixture({
       managerVkh: manager.vkh,
       adminVkh: admin.vkh,
@@ -2682,7 +2672,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
       /do not satisfy epoch operator role/,
     );
 
-    // [M-3] & [L-2] buildSettleBatchTx & buildEpochSettleBatchTx checks
+    // buildSettleBatchTx & buildEpochSettleBatchTx validation checks
     const redReq: RequestDatum = {
       magic: CVS_MAGIC_HEX,
       wireVersion: CVS_WIRE_VERSION,

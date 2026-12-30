@@ -158,7 +158,7 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     }
   });
 
-  it("matches every unifiedFeeAccrualAndClaim vector (including Option B ClaimFeeShares & HWM ratchet)", () => {
+  it("matches every unifiedFeeAccrualAndClaim vector, including share-based ClaimFeeShares and HWM ratchet", () => {
     for (const v of vectors.unifiedFeeAccrualAndClaim) {
       const inp = v.input;
       if (
@@ -566,7 +566,7 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     assert.equal(maxWipeoutRedeem(terms, stMaxSeq, 0n, 10_000n, 10_000n), 0n);
   });
 
-  it("satisfies zero-dilution, zero-arbitrage, zero-retry, and zero-dt0-perf across 200 ClaimFeeShares cases", () => {
+  it("satisfies zero-dilution, zero-arbitrage, zero-retry, and zero same-timestamp performance fee across 200 ClaimFeeShares cases", () => {
     let seed = 0x51a7_9911n;
     const nextRand = (max: bigint) => {
       seed = (seed * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n);
@@ -885,7 +885,7 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     assert.throws(() => navWithinCircuitBreaker(100n, 100n, 1n, 1n, 1n, 1n, -1n));
   });
 
-  it("calcPartialFillSplit matches CVS-ASYNC §7.4 across full fill, partial fill, dust-floor cap, and unfillable cases", () => {
+  it("handles full fill, partial fill, dust-floor cap, and unfillable cases in calcPartialFillSplit", () => {
     // Case 1: Full fill (fillNum == fillDen)
     const full = calcPartialFillSplit({
       offered: 1_000n,
@@ -1001,7 +1001,7 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     );
   });
 
-  it("calcPartialFillSplit randomized property/fuzz parity (500 trials): conservation, Sybil resistance & monotonicity", () => {
+  it("preserves conservation, Sybil resistance, and monotonicity across 500 randomized calcPartialFillSplit trials", () => {
     let seed = 0x51e7a203n;
     const nextRand = (max: bigint): bigint => {
       seed = (seed * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n);
@@ -1070,7 +1070,7 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     }
   });
 
-  it("validateLockEpochReadyBounds enforces CVS-ASYNC §7.2 liquidity, UQty, and 4-condition full-drain rules", () => {
+  it("enforces epoch lock liquidity, UQty bounds, and four-condition full-drain rules in validateLockEpochReadyBounds", () => {
     // 1. Deposit-only epoch
     const depOk = validateLockEpochReadyBounds({
       idleAssets: 100_000_000n,
@@ -1262,8 +1262,8 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     assert.match(overflowY.reason!, /overflowed UQty/);
   });
 
-  it("Round-1 Remediation [L-2] & Track A Parity ([H-1]/[M-2]/[L-3]): UQty bounds, sFillMax >= 1, owedFeesPost + g <= idleAssets, and g < ePre", () => {
-    // [L-2]: calcPartialFill & calcPartialFillSplit reject UQTY_MAX + 1n
+  it("enforces UQty bounds, positive maximum fill shares, fee-plus-exit idle asset caps, and strict gross-outflow ceiling in epoch math", () => {
+    // calcPartialFill & calcPartialFillSplit reject values above UQTY_MAX
     assert.throws(() => calcPartialFill(UQTY_MAX + 1n, 1n, 1n, 2n, 0n));
     assert.throws(() => calcPartialFill(100n, UQTY_MAX + 1n, 1n, 2n, 0n));
     assert.throws(() => calcPartialFill(100n, 10n, 1n, 2n, UQTY_MAX + 1n));
@@ -1292,7 +1292,7 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
       }),
     );
 
-    // [L-3]: redemption epoch with sFillMax === 0n rejected
+    // Redemption epoch with zero maximum fill shares is rejected
     const zeroFill = validateLockEpochReadyBounds({
       idleAssets: 100_000_000n,
       ePre: 100_000_000n,
@@ -1342,7 +1342,7 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
       false,
     );
 
-    // [H-1]: owedFeesPost + exitLiquidity > idleAssets rejected
+    // Reject when owedFeesPost + exitLiquidity exceeds idleAssets
     const owedPlusExitOver = validateLockEpochReadyBounds({
       idleAssets: 45_000_000n,
       ePre: 100_000_000n,
@@ -1359,7 +1359,7 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     assert.equal(owedPlusExitOver.ok, false);
     assert.match(owedPlusExitOver.reason!, /owedFeesPost \+ exitLiquidity exceeds idleAssets/);
 
-    // [H-1]: owedFeesPost + exitLiquidity <= idleAssets (due to exit fee), YET owedFeesPost + maxGrossOut > idleAssets -> rejected!
+    // Reject when owedFeesPost + maxGrossOut exceeds idleAssets even if exit fee keeps owedFeesPost + exitLiquidity <= idleAssets
     // maxFillShares = 40M, xLock = 101M, yLock = 101M => maxGrossOut = 40_000_000n
     // effectiveExitBps = 100n => feeTotal(40M, 100) = ceil(40M*100/10100) = 396_040n => net = 39_603_960n
     // Set idleAssets = 45_000_000n, owedFeesPost = 5_100_000n, exitLiquidity = 39_603_960n:
@@ -1397,7 +1397,7 @@ describe("@cvs/core math parity with specs/vectors/math-vectors.json", () => {
     });
     assert.equal(owedExactOk.ok, true);
 
-    // [M-2]: g === ePre with effectiveExitBps > 0n -> exitLiquidity < ePre, YET maxGrossOut === ePre without fullDrainOk -> rejected!
+    // Reject when maxGrossOut equals ePre without fullDrainOk even if exit fee keeps exitLiquidity < ePre
     const grossStall = validateLockEpochReadyBounds({
       idleAssets: 100_000_000n,
       ePre: 100_000_000n,

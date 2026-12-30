@@ -73,7 +73,7 @@ import {
   type GlobalRefScriptRecord,
   type RegisteredWithdrawScriptRecord,
 } from "@cvs/deploy";
-import { runUplcE2eScenario } from "./uplc-e2e-runner.ts";
+import { runUplcE2eScenario } from "./helpers/uplc-e2e-runner.ts";
 
 const BLUEPRINT_URL = new URL("../../../contracts/plutus.json", import.meta.url);
 const RAW_BLUEPRINT_JSON = readFileSync(BLUEPRINT_URL, "utf8");
@@ -155,10 +155,10 @@ function makeCliCapture(): {
 }
 
 // ============================================================================
-// Suite 1 — Real `@blaze-cardano/sdk` `Core` Bridge & Reference-Script Wiring
+// Real `@blaze-cardano/sdk` `Core` Bridge & Reference-Script Wiring
 // ============================================================================
 
-describe("Suite 1 — Real @blaze-cardano/sdk Core Bridge & Reference-Script Wiring", () => {
+describe("Real @blaze-cardano/sdk Core Bridge & Reference-Script Wiring", () => {
   const bridge = createSdkBlazeCoreBridge();
   const stateGuard = BLUEPRINT.validators.get("state_guard.state_guard");
   assert.ok(stateGuard, "Expected state_guard.state_guard in plutus.json");
@@ -465,10 +465,10 @@ describe("Suite 1 — Real @blaze-cardano/sdk Core Bridge & Reference-Script Wir
 });
 
 // ============================================================================
-// Suite 2 — `zod` Manifest Schema, Atomic Persistence & Verification
+// `zod` Manifest Schema, Atomic Persistence & Verification
 // ============================================================================
 
-describe("Suite 2 — zod Manifest Schema, Atomic Persistence & Verification", () => {
+describe("zod Manifest Schema, Atomic Persistence & Verification", () => {
   const holderAddr: Address = {
     paymentCredential: { type: "VerificationKey", hash: "77".repeat(28) },
     stakeCredential: null,
@@ -673,10 +673,10 @@ describe("Suite 2 — zod Manifest Schema, Atomic Persistence & Verification", (
 });
 
 // ============================================================================
-// Suite 3 — Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Live `ws` Ogmios v6 E2E + Reorg
+// Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Live `ws` Ogmios v6 E2E + Reorg
 // ============================================================================
 
-describe("Suite 3 — Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Live ws Ogmios v6 E2E + Reorg", () => {
+describe("Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Live ws Ogmios v6 E2E + Reorg", () => {
   it("runs full 4-phase UPLC deployment, CIP-68 + CIP-113 lifecycle, keeper ticks, Ogmios ws reorg, and persists verified manifest", async () => {
     const report = await runUplcE2eScenario({
       manifestPath: SHARED_E2E_MANIFEST_PATH,
@@ -752,10 +752,10 @@ describe("Suite 3 — Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Liv
 });
 
 // ============================================================================
-// Suite 4 — `cvs-deploy` CLI (`runCli`) & `.env` Loading
+// `cvs-deploy` CLI (`runCli`) & `.env` Loading
 // ============================================================================
 
-describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
+describe("cvs-deploy CLI (runCli) & .env Loading", () => {
   it("runs `plan --network preview --json` with exact counts, min-UTxO lovelace > 0, and 26 pending actions", async () => {
     const cap = makeCliCapture();
     const emptyManifestPath = join(SHARED_TMP_DIR, "nonexistent-plan.manifest.json");
@@ -787,7 +787,7 @@ describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
   });
 
   it("runs `verify --manifest <path> --json` cleanly on the persisted E2E manifest", async () => {
-    // Use the exact manifest written by Suite 3 when present; otherwise write a valid manifest
+    // Use the exact manifest written by the UPLC E2E suite when present; otherwise write a valid manifest
     // so this test also passes if executed individually with --test-name-pattern.
     let targetManifestPath = SHARED_E2E_MANIFEST_PATH;
     if (!existsSync(targetManifestPath)) {
@@ -950,10 +950,10 @@ describe("Suite 4 — cvs-deploy CLI (runCli) & .env Loading", () => {
 });
 
 // ============================================================================
-// Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses
+// Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses
 // ============================================================================
 
-describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
+describe("Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
   it("constructs createOgmiosLiveHelper with IPv4, IPv6, and query params without createConnectionObject error and closes cleanly", async () => {
     const h1 = createOgmiosLiveHelper("ws://127.0.0.1:1337");
     assert.equal(h1.connection.address.http, "http://127.0.0.1:1337");
@@ -1127,7 +1127,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
       assert.equal(getSignCalls(), 0, "Phase 1 MUST NOT call signTx when attacker drains ADA");
     }
 
-    // Phase 2: registerGlobalWithdrawScripts must reject drain before signing
+    // Withdraw registration step: registerGlobalWithdrawScripts must reject drain before signing
     {
       const { adapter, getSignCalls } = createCompromisedAdapter(fundingUtxos);
       const deployer = new CvsDeployer({
@@ -1141,7 +1141,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
         holderAddress: holderAddr,
       });
       await assert.rejects(() => deployer.registerGlobalWithdrawScripts(), /expected exact payer net/i);
-      assert.equal(getSignCalls(), 0, "Phase 2 MUST NOT call signTx when attacker drains ADA");
+      assert.equal(getSignCalls(), 0, "registerGlobalWithdrawScripts must not call signTx when attacker drains ADA");
     }
 
     // Phase 3: bootstrapFactory must reject drain before signing
@@ -1195,7 +1195,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     await assert.rejects(() => nftDeployer.publishGlobalRefScripts(), /pure-ADA/i);
     await assert.rejects(() => nftDeployer.bootstrapFactory(), /pure-ADA/i);
 
-    // Phase 2 backfill when checkStakeRegistered confirms all 11 scripts already registered on-chain
+    // Withdraw-script backfill when checkStakeRegistered confirms all 11 scripts already registered on-chain
     const backfillDeployer = new CvsDeployer({
       adapter: nftOnlyAdapter,
       blueprint: BLUEPRINT,
@@ -1213,7 +1213,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.equal(regRes.manifest.registeredWithdrawScripts.length, 11);
   });
 
-  it("[HIGH-1] auto-computes Conway min-UTxO for CIP-68 & CIP-113 vaults >= Blaze calculateMinAda and rejects underfunded overrides", async () => {
+  it("auto-computes Conway min-UTxO for CIP-68 and CIP-113 vaults at or above Blaze calculateMinAda and rejects underfunded overrides", async () => {
     const kp = await createMockEd25519Keypair();
     const payerVkh: Hash28 = kp.vkh;
     const payerAddr: Address = {
@@ -1356,7 +1356,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     }
   });
 
-  it("[HIGH-3] Base payer (P, S) + Enterprise holder (P, null) rejects refOutput-sized diversion to attacker BEFORE signTx", async () => {
+  it("rejects reference-output-sized diversion to an attacker before signTx when using a Base payer and Enterprise holder", async () => {
     const payerVkh: Hash28 = "33".repeat(28);
     const payerStakeVkh: Hash28 = "66".repeat(28);
     const attackerVkh: Hash28 = "ee".repeat(28);
@@ -1439,7 +1439,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.equal(signCalls, 0, "MUST reject Base-payer/Enterprise-holder diversion BEFORE signTx");
   });
 
-  it("[MEDIUM-2] passes pure-ADA collateralInputs >= 5 ADA on blaze-cardano in Phases 3 & 4 (never multi-asset)", async () => {
+  it("passes pure-ADA collateral inputs of at least 5 ADA on blaze-cardano in Phases 3 and 4", async () => {
     const kp = await createMockEd25519Keypair();
     const payerVkh: Hash28 = kp.vkh;
     const payerAddr: Address = {
@@ -1539,14 +1539,14 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     }
   });
 
-  it("[LOW-1 & LOW-2] resets stale Phase 2 backfill txHash on changed scriptHash, strips KUPO_URL trailing slash, and lets CLI --holder override .env HOLDER_ADDRESS_BECH32", async () => {
+  it("resets stale withdraw-script backfill txHash on changed scriptHash, strips KUPO_URL trailing slash, and lets CLI --holder override .env HOLDER_ADDRESS_BECH32", async () => {
     const payerVkh: Hash28 = "91".repeat(28);
     const payerAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: payerVkh },
       stakeCredential: null,
     };
 
-    // [LOW-1] Stale manifest record with different scriptHash & old txHash must backfill txHash = null
+    // Stale manifest record with different scriptHash & old txHash must backfill txHash = null
     const staleManifest = createEmptyManifest({
       network: "preprod",
       networkId: 0,
@@ -1595,14 +1595,14 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
       "Backfilled record with changed scriptHash MUST record null txHash (never copy stale txHash)",
     );
 
-    // [LOW-2a] KUPO_URL trailing slash stripped
+    // KUPO_URL trailing slash stripped
     const envWithKupo = loadLiveDeployEnv({
       KUPO_URL: "https://kupo.example.com/v1///",
     });
     assert.equal(envWithKupo.kupoUrl, "https://kupo.example.com/v1");
     assert.equal(normalizeKupoUrl("http://127.0.0.1:1442/"), "http://127.0.0.1:1442");
 
-    // [LOW-2b] CLI --network mainnet --holder <mainnetAddr> succeeds even when --env-file has preview HOLDER_ADDRESS_BECH32
+    // CLI --network mainnet --holder <mainnetAddr> succeeds even when --env-file has preview HOLDER_ADDRESS_BECH32
     const previewHolderHex = encodeCardanoAddressHex(0, {
       paymentCredential: { type: "VerificationKey", hash: "11".repeat(28) },
       stakeCredential: null,
@@ -1759,7 +1759,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
       `Expected moduleSet.batchLogic mismatch, got: ${badTier2Report.issues.join("; ")}`,
     );
 
-    // [L-2] Tier-2 factory with epochLogic != null and claimScript === null OR batchLogic === null MUST fail
+    // Tier-2 factory with epochLogic != null and claimScript === null OR batchLogic === null must fail
     const noClaimTier2Manifest: DeploymentManifestV1 = {
       ...tier2Manifest,
       factory: {
@@ -1826,7 +1826,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.equal(vaultRes.config.terms.epochDrainTimeoutMs, 7_200_000n);
   });
 
-  it("Preview E2E Remediation: verifyManifestOnChain falls back to live STATE/CONFIG/REGISTRY beacons, validates vaultAddressHex, and surfaces RPC errors", async () => {
+  it("falls back to live STATE, CONFIG, and REGISTRY beacons in verifyManifestOnChain, validates vaultAddressHex, and surfaces RPC errors", async () => {
     const kp = await createMockEd25519Keypair();
     const payerAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: kp.vkh },
@@ -1942,7 +1942,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.ok(rpcReport.issues.some((i) => i.includes("Kupo 503 Service Unavailable")));
     assert.ok(vaultRes.vaultId.length === 56);
 
-    // 4. Round-2 [HIGH-1]: Malformed vaultAddressHex returns ok=false cleanly (never uncaught throw!)
+    // 4. Malformed vaultAddressHex returns ok=false cleanly (never uncaught throw)
     const malformedAddrManifest: DeploymentManifestV1 = {
       ...manifest,
       vaults: [{ ...vaultRec, vaultAddressHex: "deadbeef" }],
@@ -1951,7 +1951,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.equal(malformedReport.ok, false);
     assert.ok(malformedReport.issues.some((i) => i.includes("invalid vaultAddressHex")));
 
-    // 5. Round-2 [HIGH-1]: Direct getUtxosByOutRef hit STILL rejects tampered vaultAddressHex (no validation bypass!)
+    // 5. Direct getUtxosByOutRef hit still rejects tampered vaultAddressHex (no validation bypass)
     const directHitAdapter = Object.assign(
       {
         name: "direct-outref-spy",
@@ -1974,7 +1974,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.equal(directTamperedReport.ok, false);
     assert.ok(directTamperedReport.issues.some((i) => i.includes("does not match stateGuard")));
 
-    // 6. Round-2 [MEDIUM-1]: getUtxosByOutRef RPC throw + getLiveUtxosAt catch path both surface cleanly in issues
+    // 6. getUtxosByOutRef RPC throw and getLiveUtxosAt catch path both surface cleanly in issues
     const outRefFailAdapter = Object.assign(
       {
         name: "outref-fail-spy",
@@ -1997,7 +1997,7 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
     assert.ok(outRefFailReport.issues.some((i) => i.includes("Ogmios 503")));
     assert.ok(outRefFailReport.issues.some((i) => i.includes("Kupo fallback 502")));
 
-    // 7. Round-2 [MEDIUM-1]: Duplicate live STATE beacons are rejected instead of silently passing .some()
+    // 7. Duplicate live STATE beacons are rejected instead of silently passing .some()
     const dupAdapter = new InMemoryMockTxAdapter({
       utxos: [
         ...liveUtxos,
@@ -2012,10 +2012,10 @@ describe("Suite 5 — Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defens
 });
 
 // ============================================================================
-// Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publishAndRegisterScript
+// configCbor, vaultMintRef, ManagedVault & publishAndRegisterScript
 // ============================================================================
 
-describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publishAndRegisterScript", () => {
+describe("configCbor, vaultMintRef, ManagedVault & publishAndRegisterScript", () => {
   it("deployVault({ publishVaultMintRef: true }) persists configCbor + vaultMintRef in manifest.json and verifies backwards compatibility with preview.manifest.json", async () => {
     const kp = await createMockEd25519Keypair();
     const payerAddr: Address = {
@@ -2023,7 +2023,7 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
       stakeCredential: null,
     };
     const fullManifest = buildCompleteValidManifest(payerAddr);
-    const manifestPath = join(SHARED_TMP_DIR, "stage1c-vault-mint-ref.manifest.json");
+    const manifestPath = join(SHARED_TMP_DIR, "vault-mint-ref.manifest.json");
 
     const adapter = new InMemoryMockTxAdapter({
       utxos: [
@@ -2257,7 +2257,7 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
     });
     assert.equal(pubAlreadyReg.registerTxHash, undefined);
 
-    // 5. [Round 1-of-2] bootstrapFactory({ publishFactoryMintRef: true }) backfills factoryMintRef on idempotent re-run
+    // 5. bootstrapFactory({ publishFactoryMintRef: true }) backfills factoryMintRef on idempotent re-run
     const liveOutputs: Utxo[] = [
       {
         ref: { transactionId: "43".repeat(32), outputIndex: 0 },
@@ -2335,7 +2335,7 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
     assert.equal(secondSkipRes.skipped, true);
     assert.deepEqual(secondSkipRes.factoryMintRef, backfillRes.factoryMintRef);
 
-    // 6. [Round 1-of-2] verifyManifestAgainstBlueprint + verifyManifestOnChain verify factoryMintRef, vaultMintRef, and valuationValidatorRef
+    // 6. verifyManifestAgainstBlueprint + verifyManifestOnChain verify factoryMintRef, vaultMintRef, and valuationValidatorRef
     const blueprintRaw = readFileSync(BLUEPRINT_URL, "utf8");
     const curManifest = backfillDeployer.getManifest();
     const bpOk = verifyManifestAgainstBlueprint(curManifest, BLUEPRINT, blueprintRaw);
@@ -2384,7 +2384,7 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
     assert.equal(missingValRefChain.ok, false);
     assert.ok(missingValRefChain.issues.some((i) => i.includes("valuationValidatorRef")));
 
-    // [Round 2-of-2] verifyManifestAgainstBlueprint fails closed if factory.factory_mint is absent
+    // verifyManifestAgainstBlueprint fails closed if factory.factory_mint is absent
     const trimmedValidators = new Map(BLUEPRINT.validators);
     trimmedValidators.delete("factory.factory_mint");
     const trimmedBp = { ...BLUEPRINT, validators: trimmedValidators };
@@ -2392,7 +2392,7 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
     assert.equal(trimmedBpRes.ok, false);
     assert.ok(trimmedBpRes.issues.some((i) => i.includes("factory.factory_mint")));
 
-    // [Round 2-of-2] If existing factoryMintRef UTxO is spent on-chain, bootstrapFactory({ publishFactoryMintRef: true }) re-publishes it
+    // If existing factoryMintRef UTxO is spent on-chain, bootstrapFactory({ publishFactoryMintRef: true }) re-publishes it
     spentKeys.add(`${backfillRes.factoryMintRef.txHash.toLowerCase()}#${backfillRes.factoryMintRef.outputIndex}`);
     liveOutputs.push({
       ref: { transactionId: "45".repeat(32), outputIndex: 0 },
@@ -2709,7 +2709,7 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
       assert.equal(microPlans[0]!.collateralInputs.length, 2, "2.5 ADA fragments must combine 2 inputs for >= 3 ADA collateral");
     }
 
-    // 3c. High collateralPercentage (200%) + elevated coinsPerUtxoByte (8620) respects Check 6 maxCollateralLovelace
+    // 3c. High collateralPercentage (200%) + elevated coinsPerUtxoByte (8620) respects maxCollateralLovelace
     {
       const highParamUtxos: Utxo[] = [
         {
@@ -2819,7 +2819,7 @@ describe("Suite 8 — Stage 1C: configCbor, vaultMintRef, ManagedVault & publish
       "Dedicated collateral UTxO should remain disjoint from spending inputs when enough fragments exist",
     );
 
-    // 2. Insufficient total pure-ADA still fails cleanly with actionable message
+    // 6. Insufficient total pure-ADA still fails cleanly with actionable message
     const brokeAdapter: TxAdapter = {
       ...fragAdapter,
       async getUtxosAt() {

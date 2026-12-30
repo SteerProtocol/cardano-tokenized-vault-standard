@@ -275,7 +275,7 @@ describe("@cvs/schemas blueprint & pull_oracle_valuation applier", () => {
       null,
     );
     assert.equal(moduleSetFromBlueprint(idx, { managedLogic: H_MANAGED }).managedLogic, H_MANAGED);
-    // [L-3] Reject contradictory enableManaged vs managedLogic options
+    // Reject contradictory enableManaged vs managedLogic options
     assert.throws(
       () => moduleSetFromBlueprint(idx, { enableManaged: true, managedLogic: null }),
       /contradicts/,
@@ -295,7 +295,7 @@ describe("@cvs/schemas blueprint & pull_oracle_valuation applier", () => {
     assert.throws(() => applyPullOracleValuation(idx, 0n, keys), /threshold must be >= 1/);
     assert.throws(() => applyPullOracleValuation(idx, 4n, keys), /committeePubKeys length/);
     assert.throws(() => applyPullOracleValuation(idx, 1n, ["deadbeef"]), /32 bytes/);
-    // [M-1] Reject duplicate 32-byte committeePubKeys (including mixed case)
+    // Reject duplicate 32-byte committeePubKeys (including mixed case)
     assert.throws(
       () => applyPullOracleValuation(idx, 2n, ["aa".repeat(32), "AA".repeat(32)]),
       /duplicate committeePubKeys/i,
@@ -443,7 +443,7 @@ describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () =>
       /invalid Ed25519 signature/,
     );
 
-    // [M-1] Reject duplicate committeePubKeys in verifySignedValuationEnvelope (including mixed case)
+    // Reject duplicate committeePubKeys in verifySignedValuationEnvelope (including mixed case)
     await assert.rejects(
       verifySignedValuationEnvelope({
         envelope: env,
@@ -454,7 +454,7 @@ describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () =>
       /Duplicate committeePubKeys/i,
     );
 
-    // Mode 1 AssetPrice + VoV envelopes ([M-5] strict validation)
+    // Mode 1 AssetPrice + VoV envelopes (strict validation)
     const validApClaim = {
       kind: "AssetPrice" as const,
       marketId: { kind: "NativeAsset" as const, policy: H_VAULT, name: TOKEN_STATE_HEX },
@@ -465,7 +465,7 @@ describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () =>
     };
     const apEnv = buildMode1AssetPriceEnvelope([validApClaim]);
     assert.equal(apEnv.evidence.kind, "list");
-    // [M-5] AssetPrice validation: duplicate (kind, input), bad posix_ms, validFrom >= validTo
+    // AssetPrice validation: duplicate (kind, input), bad posix_ms, validFrom >= validTo
     assert.throws(
       () =>
         buildMode1AssetPriceEnvelope([
@@ -504,7 +504,7 @@ describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () =>
     });
     assert.equal(vovEnv.evidence.kind, "list");
 
-    // [M-5] Mode 1 VoV validation failures
+    // Mode 1 VoV validation failures
     assert.throws(
       () => buildMode1VovValuationEnvelope({ claims: [claimM2], childVaultIdsPerClaim: [[H_QTOKEN_POL]] }),
       /OnChainSnapshot/,
@@ -542,12 +542,12 @@ describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () =>
       /exceeds max 16/,
     );
 
-    // [M-4] GlobalReferenceScripts includes cvsVaultPricer
+    // GlobalReferenceScripts includes cvsVaultPricer
     const gRefs: GlobalReferenceScripts = { managedLogic: CONFIG_REF, cvsVaultPricer: STATE_REF };
     assert.equal(gRefs.cvsVaultPricer, STATE_REF);
   });
 
-  it("[A-H-1] rejects Ed25519 small-order torsion, non-canonical encodings, and invalid lengths across verifyEd25519Raw, envelopes, and witness binding", async () => {
+  it("rejects Ed25519 small-order torsion, non-canonical encodings, and invalid lengths across verifyEd25519Raw, envelopes, and witness binding", async () => {
     const msg = new Uint8Array(32).fill(0x42);
     const zeroKeyHex = "00".repeat(32);
     const zeroSigHex = "00".repeat(64);
@@ -716,7 +716,7 @@ describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () =>
 // ============================================================================
 
 describe("Managed vault builders (Allocate, Unwind, Harvest, Rebalance, CheckpointNAV)", () => {
-  it("Allocate, Unwind (4 transitions + permissionless post-deadline), Harvest (both modes), Rebalance (single & cross-adapter)", async () => {
+  it("builds Allocate, Unwind (all four transitions and permissionless post-deadline), Harvest (both modes), and Rebalance (single and cross-adapter)", async () => {
     const mgr = await createMockEd25519Keypair();
     const adm = await createMockEd25519Keypair();
     const feeRec = await createMockEd25519Keypair();
@@ -856,7 +856,7 @@ describe("Managed vault builders (Allocate, Unwind, Harvest, Rebalance, Checkpoi
     await evalSignAndVerify(rebalPlan, [mgr], [mgr.vkh], [H_MANAGED, H_ADAPTER_A, H_ADAPTER_B]);
   });
 
-  it("CheckpointNAV: routine, ClaimUnderlying, ClaimFeeShares, CB Impaired, CB_EXEMPT, Insolvent, Mode 3 EpochAttested", async () => {
+  it("builds CheckpointNAV across routine, ClaimUnderlying, ClaimFeeShares, circuit-breaker Impaired, cbExempt, Insolvent, and Mode 3 EpochAttested paths", async () => {
     const mgr = await createMockEd25519Keypair();
     const adm = await createMockEd25519Keypair();
     const feeRec = await createMockEd25519Keypair();
@@ -916,7 +916,7 @@ describe("Managed vault builders (Allocate, Unwind, Harvest, Rebalance, Checkpoi
       { [assetKey(shareAsset.policy, shareAsset.name)]: mintedShares },
     );
 
-    // C. Circuit-Breaker Trip (Healthy -> Impaired, permissionless! [F-02] preserves deployedValue & liabilities!)
+    // C. Circuit-Breaker Trip (Healthy -> Impaired, permissionless; preserves deployedValue & liabilities)
     const navCrash = await mkNav(20_000_000n, 5_000_000n, { kind: "StrategyNonceExternal", strategyNonce: 3n });
     const cpCb = buildCheckpointNavTx({
       config, configRef: CONFIG_REF, stateUtxo, state, valuation: navCrash, txLower: t1, txUpper: t2,
@@ -1208,16 +1208,9 @@ describe("Conway verifier defense-in-depth (managed_logic & ValuationEnvelope)",
       }
     });
     assert.throws(() => verifyWalletEffects(badWindowTx, baseCtx), /validFrom|ValidityWindow/);
-
-    // Sanity: encodeValuationEnvelope import exercised
-    assert.ok(encodeValuationEnvelope(cpPlan.withdrawals[0] ? {
-      magic: CVS_MAGIC_HEX, wireVersion: CVS_WIRE_VERSION,
-      claims: [{ kind: "PortfolioNAV", vaultId: H_VAULT, denomAsset: { kind: "Ada" }, basis: { kind: "OnChainSnapshot", stateRef: STATE_REF }, validity: { validFrom: 1n, validTo: 2n }, grossAssets: 10n, totalLiabilities: 0n, netEquity: 10n }],
-      evidence: pdList([]),
-    } : undefined as never));
   });
 
-  it("Round-1 remediation [H-1, M-2]: Check 13c/13d fail-closed guards, zero lovelace, withdraw redeemers, slot/no-op/feeClaim/OnChainSnapshot/AssetPrice checks", async () => {
+  it("enforces fail-closed guards, zero lovelace, withdraw redeemers, and slot, no-op, feeClaim, OnChainSnapshot, and AssetPrice checks in Checks 13c and 13d", async () => {
     const mgr = await createMockEd25519Keypair();
     const adm = await createMockEd25519Keypair();
     const feeRec = await createMockEd25519Keypair();
@@ -1495,11 +1488,11 @@ describe("Conway verifier defense-in-depth (managed_logic & ValuationEnvelope)",
 });
 
 // ============================================================================
-// 5. Round-1 Adversarial Remediation Builder Regressions ([H-2, H-3, F-02, M-3, L-1, L-2])
+// 5. Managed Builder Security Guards & Edge Cases
 // ============================================================================
 
-describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1, L-2])", () => {
-  it("[H-2] buildAllocateTx enforces validPlbAddress when underlyingCip113 is set", async () => {
+describe("Managed builder security guards and edge cases", () => {
+  it("enforces validPlbAddress in buildAllocateTx when underlyingCip113 is set", async () => {
     const mgr = await createMockEd25519Keypair();
     const adm = await createMockEd25519Keypair();
     const feeRec = await createMockEd25519Keypair();
@@ -1576,7 +1569,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     assert.deepEqual(okPlan.outputs[1]!.address, validPlbAdapterAddr);
   });
 
-  it("[H-3, F-02, M-3] CheckpointNAV ClaimUnderlying health gate, CB enforcement on Impaired/Closing, Harvest Impaired anchor preservation, and role witness checks", async () => {
+  it("enforces CheckpointNAV ClaimUnderlying health gate, circuit-breaker checks under Impaired and Closing, Harvest Impaired anchor preservation, and role witness checks", async () => {
     const mgr = await createMockEd25519Keypair();
     const adm = await createMockEd25519Keypair();
     const feeRec = await createMockEd25519Keypair();
@@ -1606,7 +1599,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     const navRoutine = await mkSignedNav(50_000_000n);
     const navCrash = await mkSignedNav(20_000_000n);
 
-    // [H-3] ClaimUnderlying rejected when Insolvent or Closing(insolvent: true) (even with s0 = 0 so !isInsolvent)
+    // ClaimUnderlying rejected when Insolvent or Closing(insolvent: true) (even with s0 = 0 so !isInsolvent)
     assert.throws(
       () =>
         buildCheckpointNavTx({
@@ -1630,7 +1623,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
       /ClaimUnderlying forbidden/,
     );
 
-    // [F-02] Routine (else) branch rejects breaching NAV without cbExempt under Impaired and Closing(false)
+    // Routine (else) branch rejects breaching NAV without cbExempt under Impaired and Closing(false)
     assert.throws(
       () =>
         buildCheckpointNavTx({
@@ -1660,7 +1653,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     });
     assert.equal(decodeStateDatum(cpImpairedAdm.outputs[0]!.datum!).managed!.deployedValue, 20_000_000n);
 
-    // [F-02] buildHarvestTx(isNewYield: true) under Impaired preserves (navAnchorNum, navAnchorDen) even when deployedValue == 0 && liabilities == 0
+    // buildHarvestTx(isNewYield: true) under Impaired preserves (navAnchorNum, navAnchorDen) even when deployedValue == 0 && liabilities == 0
     const harvImpaired = buildHarvestTx({
       config, configRef: CONFIG_REF, stateUtxo,
       state: { ...state, health: { kind: "Impaired" }, managed: { ...state.managed!, deployedValue: 0n, liabilities: 0n } },
@@ -1671,7 +1664,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     assert.equal(stHarvImp.managed!.navAnchorNum, state.managed!.navAnchorNum);
     assert.equal(stHarvImp.managed!.navAnchorDen, state.managed!.navAnchorDen);
 
-    // [M-3] Non-downgrade CheckpointNAV without admin or manager auth throws (both routine & already-Insolvent)
+    // Non-downgrade CheckpointNAV without admin or manager auth throws (both routine & already-Insolvent)
     assert.throws(
       () =>
         buildCheckpointNavTx({
@@ -1691,7 +1684,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
       /requires admin or manager authorization/,
     );
 
-    // [M-3] Key role satisfied via extraSigners on WithdrawScript witness (both admin cbExempt & manager non-downgrade)
+    // Key role satisfied via extraSigners on WithdrawScript witness (both admin cbExempt & manager non-downgrade)
     const cpExtraSignerAdmin = buildCheckpointNavTx({
       config, configRef: CONFIG_REF, stateUtxo, state,
       valuation: navCrash, txLower: t1, txUpper: t2,
@@ -1706,7 +1699,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     });
     assert.equal(decodeStateDatum(cpExtraSignerMgr.outputs[0]!.datum!).health.kind, "Healthy");
 
-    // [M-3] CapabilityNft role satisfied via p.extraInputs
+    // CapabilityNft role satisfied via p.extraInputs
     const capPol = "f1".repeat(28);
     const capName = "4d4752";
     const capFix = mkManagedFixture(mgr.vkh, adm.vkh, feeRec.vkh, {
@@ -1730,7 +1723,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     assert.equal(decodeStateDatum(cpCapExtra.outputs[0]!.datum!).health.kind, "Healthy");
   });
 
-  it("[L-1, L-2] Harvest stakingRewardWithdrawal redeemer rules, stateReceiptDelta key format, and non-positive lovelace guards", async () => {
+  it("enforces Harvest stakingRewardWithdrawal redeemer rules, stateReceiptDelta key format, and non-positive lovelace guards", async () => {
     const mgr = await createMockEd25519Keypair();
     const adm = await createMockEd25519Keypair();
     const feeRec = await createMockEd25519Keypair();
@@ -1738,7 +1731,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
       fees: { owedFees: 5_000_000n, feeMgmtRem: 0n, lastFeeTimestamp: 1_700_000_000_000n, hwmNum: 101_000_000n, hwmDen: 101_000_000n },
     });
 
-    // [L-1] VerificationKey staking withdrawal with non-null redeemer rejected
+    // VerificationKey staking withdrawal with non-null redeemer rejected
     assert.throws(
       () =>
         buildHarvestTx({
@@ -1753,7 +1746,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
         }),
       /VerificationKey credential must not specify a redeemer/,
     );
-    // [L-1] VerificationKey with omitted redeemer succeeds with null redeemer
+    // VerificationKey with omitted redeemer succeeds with null redeemer
     const harvVk = buildHarvestTx({
       config, configRef: CONFIG_REF, stateUtxo, state,
       adapterHash: H_ADAPTER_A, harvestedAssets: 1_000_000n, isNewYield: true,
@@ -1763,7 +1756,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     const vkWd = harvVk.withdrawals.find((w) => w.credential.type === "VerificationKey");
     assert.equal(vkWd?.redeemer, null);
 
-    // [L-1] Script staking withdrawal with omitted or null redeemer defaults to pdConstr(0, [])
+    // Script staking withdrawal with omitted or null redeemer defaults to pdConstr(0, [])
     const harvScriptDefault = buildHarvestTx({
       config, configRef: CONFIG_REF, stateUtxo, state,
       adapterHash: H_ADAPTER_A, harvestedAssets: 1_000_000n, isNewYield: true,
@@ -1775,7 +1768,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     );
     assert.deepEqual(scriptWd?.redeemer, pdConstr(0, []));
 
-    // [L-2] stateReceiptDelta strict <56-hex>.<0..64-even-hex> format validation
+    // stateReceiptDelta strict <56-hex>.<0..64-even-hex> format validation
     for (const badKey of [
       "not-a-key",
       `${"c1".repeat(27)}.7141`, // 54 hex policy
@@ -1805,7 +1798,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     });
     assert.equal(emptyNameAlloc.outputs[0]!.value.assets[`${H_QTOKEN_POL}.`], 5n);
 
-    // [L-2] Non-positive adapterOutputLovelace rejected
+    // Non-positive adapterOutputLovelace rejected
     for (const badAda of [0n, -1_000_000n]) {
       assert.throws(
         () =>
@@ -1820,7 +1813,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
       );
     }
 
-    // [L-2] Non-positive feeOutputLovelace rejected (both ClaimUnderlying & ClaimFeeShares)
+    // Non-positive feeOutputLovelace rejected (both ClaimUnderlying & ClaimFeeShares)
     const t1 = 1_700_000_100_000n;
     const t2 = t1 + 100_000n;
     const navM1 = {
@@ -1849,7 +1842,7 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
     }
   });
 
-  it("Round-2 alignment: Harvest anchor gating (deployedValue/liabilities == 0) & stateReceiptDelta mode guards", async () => {
+  it("enforces Harvest anchor gating when deployedValue and liabilities are zero and stateReceiptDelta mode guards", async () => {
     const mgr = await createMockEd25519Keypair();
     const adm = await createMockEd25519Keypair();
     const feeRec = await createMockEd25519Keypair();
@@ -1977,10 +1970,10 @@ describe("Round-1 remediation managed builder guards ([H-2, H-3, F-02, M-3, L-1,
 });
 
 // ============================================================================
-// Milestone 7 Track 1: Plutus V2 Ref Scripts, extraMints & adapterOutputValue
+// Plutus V2 Ref Scripts, extraMints & adapterOutputValue
 // ============================================================================
 
-describe("Milestone 7 Track 1: Plutus V2 hashing/ref-scripts & managed ergonomic enablers", () => {
+describe("Plutus V2 hashing, reference scripts, and managed builder ergonomics", () => {
   it("hashPlutusV2Script & hashPlutusScript compute exact 0x01/0x02/0x03 blake2b-224 hashes", () => {
     const sampleCbor = "4401000061";
     const sampleBytes = hexToBytes(sampleCbor);
@@ -1999,7 +1992,7 @@ describe("Milestone 7 Track 1: Plutus V2 hashing/ref-scripts & managed ergonomic
     assert.throws(() => hashPlutusScript(4 as unknown as 3, sampleCbor), /Unsupported Plutus script version/);
     assert.throws(() => hashPlutusScript(0 as unknown as 3, sampleCbor), /Unsupported Plutus script version/);
 
-    // [L2] Reject empty input, empty CBOR payload, raw unwrapped FLAT bytes, trailing bytes, non-canonical CBOR
+    // Reject empty input, empty CBOR payload, raw unwrapped FLAT bytes, trailing bytes, non-canonical CBOR
     assert.throws(() => hashPlutusScript(2, ""), /Empty CBOR script/);
     assert.throws(() => hashPlutusScript(3, new Uint8Array(0)), /Empty CBOR script/);
     assert.throws(() => hashPlutusV2Script("01000061"), /Expected CBOR byte string/);
@@ -2295,7 +2288,7 @@ describe("Milestone 7 Track 1: Plutus V2 hashing/ref-scripts & managed ergonomic
       /duplicate mint policy collision/,
     );
 
-    // [L1] Validate extraMints policy/token hex, normalize & sum case-aliased names, reject net-zero
+    // Validate extraMints policy/token hex, normalize & sum case-aliased names, reject net-zero
     assert.throws(
       () =>
         buildAllocateTx({
@@ -2343,7 +2336,7 @@ describe("Milestone 7 Track 1: Plutus V2 hashing/ref-scripts & managed ergonomic
     assert.equal(mergedCasePlan.mints[0]!.policy, H_QTOKEN_POL);
     assert.deepEqual(mergedCasePlan.mints[0]!.tokens, { ab: 150n });
 
-    // [L1] BlazeTxAdapter mint token aggregation lowercases & sums case-aliased token names cleanly
+    // BlazeTxAdapter mint token aggregation lowercases & sums case-aliased token names cleanly
     const capturedMints: { policy: unknown; assets: ReadonlyMap<unknown, bigint> }[] = [];
     const dummyInput: Utxo = {
       ref: { transactionId: "99".repeat(32), outputIndex: 0 },

@@ -66,7 +66,7 @@ import {
 // Deterministic Seed Resolution & Shrinking fast-check Arbitraries
 // ----------------------------------------------------------------------------
 
-const DEFAULT_SEED = 0x4354_5653_2026_0001n; // "CTVS" + 2026
+const DEFAULT_SEED = 0x4354_5653_2026_0001n; // CVS-WIRE-3 magic bytes ("CTVS") + 2026
 const MASK64 = (1n << 64n) - 1n;
 
 function parseFuzzSeed(raw: string | undefined): bigint {
@@ -336,7 +336,7 @@ describe("@cvs/core fuzz: ERC-4626 no-arbitrage round-trips & conversions", () =
     );
   });
 
-  it(`enforces convertToSharesDown & convertToAssetsDown monotonicity, zero-in-zero-out & down<=up across ${TRIALS} runs + boundary vectors`, () => {
+  it(`enforces convertToSharesDown and convertToAssetsDown monotonicity, zero-in-zero-out, and floor-below-ceiling rounding bounds across ${TRIALS} runs and boundary vectors`, () => {
     // Explicit extreme boundary checks (0n, 1n, UQTY_MAX)
     for (const [e, s, va, vs] of [
       [0n, 0n, 1n, 1n],
@@ -399,10 +399,10 @@ describe("@cvs/core fuzz: ERC-4626 no-arbitrage round-trips & conversions", () =
 });
 
 // ----------------------------------------------------------------------------
-// 2. Unified accrueFees & Option B calcClaimFeeShares Invariants (500 runs)
+// 2. Unified accrueFees & share-based calcClaimFeeShares Invariants (500 runs)
 // ----------------------------------------------------------------------------
 
-describe("@cvs/core fuzz: accrueFees & Option B ClaimFeeShares invariants", () => {
+describe("@cvs/core fuzz: accrueFees & share-based ClaimFeeShares invariants", () => {
   const TRIALS = 500;
   const HUNDRED_YEARS_MS = 100n * MS_PER_YEAR;
 
@@ -665,7 +665,7 @@ describe("@cvs/core fuzz: accrueFees & Option B ClaimFeeShares invariants", () =
     );
   });
 
-  it(`verifies Option B calcClaimFeeShares zero-dilution & HWM ratchet across post-drawdown, at-HWM & above-HWM (${TRIALS} runs)`, () => {
+  it(`verifies share-based calcClaimFeeShares zero-dilution and HWM ratchet across post-drawdown, at-HWM, and above-HWM regimes (${TRIALS} runs)`, () => {
     let executed = 0;
     let postDrawdownExecuted = 0;
     let aboveHwmExecuted = 0;

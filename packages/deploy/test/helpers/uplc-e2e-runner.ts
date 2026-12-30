@@ -1,5 +1,5 @@
 // Workspace-only Full-Stack Plutus V3 UPLC + ws Ogmios v6 + Indexer + Keeper + Reorg E2E Runner.
-// Lives in packages/deploy/test/ so published @cvs/deploy has ZERO runtime dependency on private @cvs/testing.
+// Lives in packages/deploy/test/helpers/ so published @cvs/deploy has ZERO runtime dependency on private @cvs/testing.
 
 import { readFileSync } from "node:fs";
 import {
@@ -102,7 +102,7 @@ export interface RunUplcE2eScenarioOptions {
 }
 
 
-const DEFAULT_PLUTUS_JSON_URL = new URL("../../../contracts/plutus.json", import.meta.url);
+const DEFAULT_PLUTUS_JSON_URL = new URL("../../../../contracts/plutus.json", import.meta.url);
 
 function loadBlueprintFile(pathOrUrl?: string | URL): {
   readonly rawJson: string;
@@ -437,10 +437,10 @@ export async function runUplcE2eScenario(opts: RunUplcE2eScenarioOptions = {}): 
     }
     await collectAndPushBlock("deploy.publish_refs");
 
-    // Phase 2: Register all 11 global withdraw-zero scripts
+    // Step 1b: Register all 11 global withdraw-zero scripts
     const reg1 = await deployer.registerGlobalWithdrawScripts();
     if (reg1.registered.length !== 11 || reg1.txHash === null) {
-      throw new Error(`Phase 2 expected 11 registered, got ${reg1.registered.length}`);
+      throw new Error(`registerGlobalWithdrawScripts expected 11 registered, got ${reg1.registered.length}`);
     }
     await collectAndPushBlock("deploy.register_scripts");
 
@@ -484,7 +484,7 @@ export async function runUplcE2eScenario(opts: RunUplcE2eScenarioOptions = {}): 
     });
     await collectAndPushBlock("deploy.vault_cip68");
 
-    // Phase 4b: Deploy factory-registered CIP-113 async USDM vault
+    // Phase 4b: Deploy factory-registered CIP-113 hybrid USDM vault
     // Pre-select seed UTxO so we can register parameterized cip113_issuance script on UplcTxAdapter
     const deployerUtxosBefore113 = await adapter.getUtxosAt(deployerAddr);
     const seed113 = deployerUtxosBefore113.find(

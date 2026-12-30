@@ -168,7 +168,7 @@ const AIKEN_GOLDEN_CBOR = {
 } as const;
 
 describe("@cvs/schemas Aiken-vs-TypeScript CBOR, Blake2b & UPLC Golden Parity", () => {
-  it("matches RFC 7693 Blake2b-224/256 test vectors and ALL 39 validator hashes in plutus.json", () => {
+  it("matches RFC 7693 Blake2b-224/256 test vectors and all 54 validator handlers in plutus.json", () => {
     // RFC 7693 official test vectors for empty input & "abc"
     assert.equal(
       blake2b256Hex(new Uint8Array(0)),
@@ -186,7 +186,7 @@ describe("@cvs/schemas Aiken-vs-TypeScript CBOR, Blake2b & UPLC Golden Parity", 
     const raw: Cip57Blueprint = JSON.parse(
       readFileSync(new URL("../../../contracts/plutus.json", import.meta.url), "utf8"),
     );
-    assert.ok(raw.validators.length >= 13);
+    assert.equal(raw.validators.length, 54);
     for (const v of raw.validators) {
       assert.equal(
         hashPlutusV3Script(v.compiledCode),

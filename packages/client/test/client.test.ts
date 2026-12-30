@@ -266,7 +266,7 @@ function buildHonestReadResponse(
   };
 }
 
-describe("@cvs/client §6.3 OpenAPI v1 client", () => {
+describe("@cvs/client OpenAPI v1 HTTP client (CVS-ECOSYSTEM §6.3)", () => {
   it("parseUQty and parseSQty strictly validate canonical base-10 128-bit strings and guard oversized inputs", () => {
     assert.equal(parseUQty("0"), 0n);
     assert.equal(parseUQty("1"), 1n);
@@ -408,7 +408,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     );
   });
 
-  it("covers all 10 normative §6.3 HTTP endpoints, nested 6-key VaultDetailResponse, Cip113CustodyUtxoDto, and query validation", async () => {
+  it("covers all 10 public OpenAPI v1 HTTP endpoints, nested 6-key VaultDetailResponse, Cip113CustodyUtxoDto, and query validation", async () => {
     const calls: Array<{ method: string; url: string; body?: unknown }> = [];
     const basis = makeBasis();
     const tip = { slot: basis.slot, blockHash: basis.blockHash };
@@ -617,7 +617,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     assert.equal(listUrl2.searchParams.get("underlying"), `${H_ASSET_POLICY}.5553444d`);
     assert.equal(listUrl2.searchParams.get("modes"), "3");
 
-    // 5. /v1/vaults/{vaultId} returns §6.3 6-key nested VaultDetailResponse
+    // 5. /v1/vaults/{vaultId} returns 6-key nested VaultDetailResponse
     const detail = await client.getVault(H_VID.toUpperCase());
     assert.deepEqual(
       Object.keys(detail).sort(),
@@ -2059,7 +2059,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
     assert.equal(attempts, 3, "initial attempt + 2 retries = 3 total calls");
   });
 
-  it("Stage 1 R2 [A3, A5]: fallback signal composition cleans up live listeners on pre-aborted sibling and enforces timeoutMs when AbortSignal.timeout is absent", async () => {
+  it("cleans up live abort listeners on pre-aborted sibling signals and enforces timeoutMs via fallback when AbortSignal.any and AbortSignal.timeout are absent", async () => {
     const origAny = AbortSignal.any;
     const origTimeout = AbortSignal.timeout;
     try {
@@ -2067,7 +2067,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true, writable: true });
       Object.defineProperty(AbortSignal, "timeout", { value: undefined, configurable: true, writable: true });
 
-      // [A3] Live defaultSignal + pre-aborted callSignal must NOT leak abort listener on defaultSignal
+      // Live defaultSignal + pre-aborted callSignal must not leak an abort listener on defaultSignal
       const defaultCtrl = new AbortController();
       let addCount = 0;
       let removeCount = 0;
@@ -2085,7 +2085,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
       const preAborted = new AbortController();
       preAborted.abort(new Error("caller-already-aborted"));
 
-      const clientA3 = new CvsClient({
+      const abortListenerClient = new CvsClient({
         baseUrl: "https://indexer.steer.finance",
         signal: defaultCtrl.signal,
         timeoutMs: 0,
@@ -2095,14 +2095,14 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
         },
       });
       await assert.rejects(
-        () => clientA3.listVaults(undefined, { signal: preAborted.signal }),
+        () => abortListenerClient.listVaults(undefined, { signal: preAborted.signal }),
         /caller-already-aborted/,
       );
       assert.equal(addCount, 1);
       assert.equal(removeCount, 1, "Fallback resolveSignal must detach listener from earlier live signal");
 
-      // [A5] timeoutMs still enforces TimeoutError via setTimeout fallback when AbortSignal.timeout is absent
-      const clientA5 = new CvsClient({
+      // timeoutMs still enforces TimeoutError via setTimeout fallback when AbortSignal.timeout is absent
+      const timeoutFallbackClient = new CvsClient({
         baseUrl: "https://indexer.steer.finance",
         timeoutMs: 25,
         fetchFn: (_input, init) =>
@@ -2115,7 +2115,7 @@ describe("@cvs/client §6.3 OpenAPI v1 client", () => {
           }),
       });
       await assert.rejects(
-        () => clientA5.listVaults(),
+        () => timeoutFallbackClient.listVaults(),
         (err: unknown) => err instanceof Error && err.name === "TimeoutError",
       );
     } finally {

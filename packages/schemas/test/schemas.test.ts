@@ -245,7 +245,7 @@ describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint
     assert.equal(modsTier2Override.batchLogic, "12".repeat(28));
     assert.equal(modsTier2Override.epochLogic, "34".repeat(28));
 
-    // Optional hashes normalized to lowercase; [M-1] custom epochLogic automatically selects epoch_batch_logic!
+    // Optional hashes normalized to lowercase; custom epochLogic automatically selects epoch_batch_logic
     const modsUpper = moduleSetFromBlueprint(bp, {
       managedLogic: "AB".repeat(28),
       epochLogic: "CD".repeat(28),
@@ -254,7 +254,7 @@ describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint
     assert.equal(modsUpper.epochLogic, "cd".repeat(28));
     assert.equal(modsUpper.batchLogic, epochBatchVal.hash);
 
-    // [M-1] Regression: passing only { epochLogic: customHash } automatically selects epoch_batch_logic
+    // Passing only { epochLogic: customHash } automatically selects epoch_batch_logic
     const customEpochHash = "ef".repeat(28);
     const modsCustomEpochOnly = moduleSetFromBlueprint(bp, { epochLogic: customEpochHash });
     assert.equal(modsCustomEpochOnly.epochLogic, customEpochHash);
@@ -415,7 +415,7 @@ describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint
     );
   });
 
-  it("round-trips ALL 8 CVS-WIRE-3 Datums (Tags 0..7, incl. ClaimEscrowDatum #6.1280 & definiteArrays option)", () => {
+  it("round-trips all 8 CVS-WIRE-3 datums (tags 0 through 7, including ClaimEscrowDatum #6.1280 and definiteArrays option)", () => {
     const bp = loadCvsBlueprint(readFileSync(blueprintPath, "utf8"));
     const mods = moduleSetFromBlueprint(bp);
     const cfg = makeSampleConfig(mods);
@@ -546,7 +546,7 @@ describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint
     assert.deepEqual(decodeClaimEscrowDatum(decodePlutusData(claimEscCbor)), claimEsc);
   });
 
-  it("round-trips ALL wire.cddl §5.1–§5.10 Redeemers and ValuationEnvelope", () => {
+  it("round-trips all wire.cddl redeemers and ValuationEnvelope", () => {
     const rt = <T>(
       val: T,
       enc: (v: T) => ReturnType<typeof pdConstr>,
@@ -1077,7 +1077,7 @@ describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint
       name: "Steer ADA Vault",
       ticker: "svADA",
       decimals: 6,
-      description: "Greenfield CVS-3 Vault",
+      description: "CVS-3 Reference Vault",
       logo: "ipfs://QmLogo",
       image: "ipfs://QmLogo",
       url: "https://steer.finance",
@@ -1116,7 +1116,7 @@ describe("@cvs/schemas datums, redeemers, CIP-68, and real plutus.json blueprint
     assert.equal("extraEntries" in decMinimal, false);
     assert.equal("extraRawEntries" in decMinimal, false);
 
-    // Lossless round-trip of non-UTF-8 binary extension keys via extraRawEntries (cip68.ak:83-102)
+    // Lossless round-trip of non-UTF-8 binary extension keys via extraRawEntries
     const rawKey1 = new Uint8Array([0xff, 0xfe, 0x00, 0x80]);
     const rawKey2 = new Uint8Array([0xc0, 0xaf]); // overlong invalid UTF-8
     const metaWithRaw = {

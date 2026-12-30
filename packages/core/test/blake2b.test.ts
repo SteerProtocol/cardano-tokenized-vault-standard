@@ -11,7 +11,7 @@ import {
   utf8ToBytes,
 } from "@cvs/core";
 
-describe("@cvs/core pure-TS RFC 7693 Blake2b", () => {
+describe("@cvs/core TypeScript RFC 7693 Blake2b", () => {
   it("matches official RFC 7693 test vectors for Blake2b-224, Blake2b-256, and Blake2b-512", () => {
     const empty = new Uint8Array(0);
     const abc = utf8ToBytes("abc");
@@ -111,7 +111,7 @@ describe("@cvs/core pure-TS RFC 7693 Blake2b", () => {
     assert.deepEqual(backing, snapshot);
   });
 
-  it("rejects invalid outLenBytes values", () => {
+  it("rejects invalid output byte lengths", () => {
     const data = utf8ToBytes("test");
     for (const badLen of [0, -1, 65, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       assert.throws(() => blake2b(data, badLen), /Invalid Blake2b output length/);

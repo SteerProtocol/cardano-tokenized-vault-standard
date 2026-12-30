@@ -343,7 +343,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     assert.equal(txHash.length, 64);
   });
 
-  it("builds full CIP-113 Sync Deposit, Async Branch-B Batch Settlement, DeliverClaims, CollectFees, Wipeout & FinalizeClose with Conway verification", async () => {
+  it("builds full CIP-113 sync deposit, async funded-claim batch settlement, DeliverClaims, CollectFees, wipeout, and FinalizeClose with Conway verification", async () => {
     const adapter = new InMemoryMockTxAdapter({ keypairs: ALL_KEYPAIRS });
     const preset = cvsPresets.asyncVault({
       networkDomain: H_DOMAIN,
@@ -575,7 +575,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     });
     assert.equal(deliverPlan.outputs[0]!.value.lovelace, 4_000_000n);
 
-    // 6. CollectFees (Option B ClaimFeeShares with HWM max-ratchet!)
+    // 6. CollectFees (share-based ClaimFeeShares with HWM max-ratchet)
     const stWithFees: StateDatum = {
       ...st0,
       idleAssets: 1_200_000_000n,
@@ -836,7 +836,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     );
   });
 
-  it("builds all 9 new Milestone 1 builders end-to-end with Conway verification", async () => {
+  it("builds governance, metadata, registry, request, and lifecycle builders end-to-end with Conway verification", async () => {
     const adapter = new InMemoryMockTxAdapter({ keypairs: ALL_KEYPAIRS });
     const { cfg, st0, stateAddr } = makeAdaSyncConfig();
     const configAddr = {
@@ -895,7 +895,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
       txLower: executableAfter + 1_000n,
       txUpper: executableAfter + 60_000n,
     });
-    // PV10 mutual exclusion: configUtxo spent in inputs, NEVER in referenceInputs
+    // Reference-input mutual exclusion: configUtxo spent in inputs, never in referenceInputs
     assert.equal(execPlan.inputs.length, 2);
     assert.ok(!execPlan.referenceInputs.some((r) => r.transactionId === pendingConfigUtxo.ref.transactionId));
     const execCfg = decodeConfigDatum(execPlan.outputs[0]!.datum!);
@@ -1378,7 +1378,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     const stAfterSync = decodeStateDatum(syncPlan.outputs[0]!.datum!);
     assert.equal(stAfterSync.economicSupply - stManaged.economicSupply, 999_999_888n);
 
-    // 2. ManagedVault buildSetHealthTx(Healthy) from Impaired updates state.managed verbatim per admin_logic.ak:284-307
+    // 2. ManagedVault buildSetHealthTx(Healthy) from Impaired updates state.managed verbatim
     const impairedManaged: StateDatum = {
       ...stManaged,
       health: { kind: "Impaired" },
@@ -1657,7 +1657,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     );
   });
 
-  it("[H1] shared-plBase CIP-113 Deposit & Wipeout(0) do NOT leak cross-asset proofs, transferValidator, or refs", () => {
+  it("prevents cross-asset proofs, transferValidator, and reference leaks on shared-plBase CIP-113 Deposit and Wipeout(0)", () => {
     const H_U_XFER = "e1".repeat(28);
     const H_S_XFER = "e2".repeat(28);
     const REF_U_REG = { transactionId: "a1".repeat(32), outputIndex: 0 };
@@ -1826,7 +1826,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     assert.ok(wipeZeroPlan.referenceInputs.some((r) => r.transactionId === REF_S_TV.transactionId));
   });
 
-  it("[H2] fails closed when cip113Protocol is missing on escrow spends & forwards cip113Asset / cip113 context cleanly", () => {
+  it("fails closed when cip113Protocol is missing on escrow spends and forwards cip113Asset and cip113 context cleanly", () => {
     const H_TV = "e3".repeat(28);
     const REF_TV = { transactionId: "f1".repeat(32), outputIndex: 0 };
     const reqUtxo = mkUtxo(
@@ -1962,7 +1962,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     );
   });
 
-  it("[H3] rejects duplicate escrowUtxo, deduplicates identical CapabilityNft, rejects colliding/mismatched CapabilityNft", () => {
+  it("rejects duplicate escrowUtxo, deduplicates identical CapabilityNft, and rejects colliding or mismatched CapabilityNft", () => {
     const reqEscUtxo = mkUtxo(
       "10",
       1,
@@ -2071,7 +2071,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     assert.equal(targetPlb.outputs.length, 1);
   });
 
-  it("[H4/H5] rejects registerIssuanceLogic+atomicRegistryInsert, supports metadataLovelace & addedLovelace, validates init metadata", () => {
+  it("rejects registerIssuanceLogic with atomicRegistryInsert, supports metadataLovelace and addedLovelace, and validates init metadata", () => {
     const cip113Preset = cvsPresets.syncVault({
       networkDomain: H_DOMAIN,
       underlying: { kind: "NativeAsset", policy: H_USDM, name: USDM_NAME_HEX },
@@ -2089,7 +2089,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     });
     const seedUtxo = mkUtxo("01", 0, VK_ADMIN_ADDR, mkValue(15_000_000n));
 
-    // H4: registerIssuanceLogic + atomicRegistryInsert in the same tx MUST throw
+    // registerIssuanceLogic + atomicRegistryInsert in the same tx must throw
     assert.throws(
       () =>
         buildInitializeVaultTx({
@@ -2124,7 +2124,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     });
     assert.ok(atomicOnly.withdrawals.some((w) => w.credential.hash === H_ISSUE));
 
-    // H5 + M2: InitializeVault metadataLovelace & metadata identity checks
+    // InitializeVault metadataLovelace and metadata identity checks
     const adaPreset = cvsPresets.syncVault({
       networkDomain: H_DOMAIN,
       underlying: { kind: "Ada" },
@@ -2191,7 +2191,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
       /metadata\.factoryPolicy must match/,
     );
 
-    // H5: UpdateMetadata addedLovelace (positive adds, negative throws)
+    // UpdateMetadata addedLovelace (positive adds, negative throws)
     const { cfg } = makeAdaSyncConfig();
     const refName = refNftNameOf(cfg.terms.shareProfile);
     const metaUtxo = mkUtxo(
@@ -2223,7 +2223,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
       /addedLovelace must be >= 0/,
     );
 
-    // H5 + InitRegistry unused ref removal: UpdateRegistry addedLovelace
+    // InitRegistry excludes unused registryGuard ref; UpdateRegistry validates addedLovelace
     const facSeedUtxo = mkUtxo("0c", 0, VK_ADMIN_ADDR, mkValue(5_000_000n));
     const initReg = buildInitRegistryTx({
       factoryPolicy: H_FAC,
@@ -2261,7 +2261,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     );
   });
 
-  it("[M2/M3/L1/L4] companionCustody address check, addWithdrawalDedup conflict, admin_logic configVersion/sequence, null metadata datum, admin checks & validPlbAddress runtime guard", () => {
+  it("enforces companionCustody address, addWithdrawalDedup conflicts, admin_logic version and sequence, null metadata datum, admin checks, and validPlbAddress", () => {
     const { cfg, st0, stateAddr } = makeAdaSyncConfig();
     const configRef = { transactionId: "05".repeat(32), outputIndex: 0 };
     const stateUtxo = mkUtxo(
@@ -2704,7 +2704,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     assert.equal(explicitValidPlan.outputs[0]!.value.lovelace, configUtxo.value.lovelace + minAdded + 500_000n);
     assert.deepEqual(explicitValidPlan.requiredSigners, [VKH_ADMIN, VKH_SETTLER]);
 
-    // 3b. Direct mergeSignerLists dedup (case-insensitive) & large-lovelace CBOR width convergence
+    // 3c. Direct mergeSignerLists dedup (case-insensitive) & large-lovelace CBOR width convergence
     assert.deepEqual(
       mergeSignerLists([VKH_ADMIN.toUpperCase(), VKH_SETTLER], [VKH_ADMIN, VKH_SETTLER.toUpperCase()]),
       [VKH_ADMIN, VKH_SETTLER],

@@ -28,10 +28,24 @@ describe("@cvs/core BIP-173 / CIP-19 Bech32 (backed by @scure/base)", () => {
     assert.equal(emptyDecoded.hrp, "addr");
     assert.equal(emptyDecoded.bytes.length, 0);
 
-    // CIP-5 pool hash (28 bytes)
+    // CIP-5 pool hash (28 bytes) and CIP-19 stake reward addresses (29 bytes)
     const poolBytes = hexToBytes("ab".repeat(28));
     const poolBech32 = bech32Encode("pool", poolBytes);
     assert.equal(bytesToHex(bech32Decode(poolBech32).bytes), "ab".repeat(28));
+
+    const stakeBytes = new Uint8Array(29);
+    stakeBytes[0] = 0xe1; // mainnet reward address header
+    stakeBytes.fill(0xcd, 1);
+    const stakeBech32 = bech32Encode("stake", stakeBytes);
+    assert.ok(stakeBech32.startsWith("stake1"));
+    assert.equal(bytesToHex(bech32Decode(stakeBech32).bytes), bytesToHex(stakeBytes));
+
+    const stakeTestBytes = new Uint8Array(29);
+    stakeTestBytes[0] = 0xe0; // testnet reward address header
+    stakeTestBytes.fill(0xef, 1);
+    const stakeTestBech32 = bech32Encode("stake_test", stakeTestBytes);
+    assert.ok(stakeTestBech32.startsWith("stake_test1"));
+    assert.equal(bytesToHex(bech32Decode(stakeTestBech32).bytes), bytesToHex(stakeTestBytes));
   });
 
   it("enforces exact 1023-char length ceiling (accepts 1023, rejects 1024)", () => {

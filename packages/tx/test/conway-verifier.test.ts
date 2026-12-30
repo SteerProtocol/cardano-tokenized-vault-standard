@@ -110,7 +110,7 @@ function emptyPlan(overrides: Partial<TxPlan> = {}): TxPlan {
 // ============================================================================
 
 describe("Conway CBOR codec (conway-cbor.ts)", () => {
-  it("encodes and decodes CIP-19 Base/Enterprise addresses and Reward accounts; rejects Pointer/Byron/bad net", () => {
+  it("encodes and decodes CIP-19 Base and Enterprise addresses and Reward accounts, and rejects Pointer, Byron, and invalid network IDs", () => {
     const vk: Credential = { type: "VerificationKey", hash: "11".repeat(28) };
     const sc: Credential = { type: "Script", hash: "22".repeat(28) };
 
@@ -643,7 +643,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
     });
     assert.throws(() => verifyWalletEffects(invRangeEval, baseCtx), /invalid validity range/);
 
-    // Check 5a: Stake-credential hijacking [H-4] rejected!
+    // Check 5a: Stake-credential hijacking rejected
     const hijackEval = await adapter.buildAndEvaluate({
       ...basePlan,
       outputs: [{ address: hijackedAddr, value: mkValue(9_650_000n), datum: null, referenceScriptHash: null }],
@@ -875,7 +875,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
     const stateIn = mkUtxo("05", 0, { paymentCredential: { type: "Script", hash: H_STATE_GUARD }, stakeCredential: null }, 3_000_000n);
     const missingSpendRedEval = await adapter.buildAndEvaluate(
       emptyPlan({
-        inputs: [userEnt ? mkUtxo("02", 0, userEnt, 10_000_000n) : userIn, stateIn],
+        inputs: [mkUtxo("02", 0, userEnt, 10_000_000n), stateIn],
         outputs: [{ address: userBase, value: mkValue(12_650_000n), datum: null, referenceScriptHash: null }],
         spendRedeemers: [], // missing Spend redeemer for stateIn!
         validityRange: { validFrom: 1_000n, validTo: 1_600n },
@@ -1444,11 +1444,11 @@ describe("BlazeTxAdapter, slot snapping, createBlazeCoreBridge & BoundedTtlCache
 });
 
 // ============================================================================
-// 5. Round-2 Security & Canonicality Regression Tests (C-1, H-1..H-5, M-1..M-4)
+// 5. Conway CBOR & Verifier Security & Canonicality Regressions
 // ============================================================================
 
-describe("Round-2 Conway CBOR & Verifier security regressions", () => {
-  it("[C-1] uses exact Cardano Ledger Ord RewardAccount (Script before Key) for batch_logic redeemer index while keeping RFC 8949 wire map order", async () => {
+describe("Conway CBOR and verifier security regressions", () => {
+  it("uses exact Cardano Ledger RewardAccount ordering (Script before Key) for batch_logic redeemer index while keeping RFC 8949 wire map order", async () => {
     const userKp = await createMockEd25519Keypair();
     const userCred: Credential = { type: "VerificationKey", hash: userKp.vkh };
     const batchCred: Credential = { type: "Script", hash: H_BATCH };
@@ -1539,7 +1539,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     assert.ok(approval.verifiedChecks.includes("batch_logic_entries_ordered"));
   });
 
-  it("[H-3/H-5/M-3] rejects indefinite CBOR under strictCanonical, non-canonical PlutusData chunking/maps/semantic dup keys, duplicate set elements, int64 overflow, bad attachVkeyWitnesses, and non-minimal witness key 0", () => {
+  it("rejects indefinite CBOR under strictCanonical, non-canonical PlutusData chunking, maps, and duplicate keys, duplicate set elements, int64 overflow, bad attachVkeyWitnesses, and non-minimal witness key 0", () => {
     // 1. PlutusData canonicality hardening:
     // Reject empty indefinite byte string (5f ff)
     assert.throws(() => assertCanonicalPlutusDataCbor(hexToBytes("5fff")), /Empty indefinite/);
@@ -1788,7 +1788,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     );
   });
 
-  it("[H-1/H-2/H-4/M-1/M-2/M-4] enforces hijacked input accounting, collateralReturn VK/no-datum, partial-sign & subset binding, maxValidityWindowSlots bounds, reg_cert tag 7, and M-4 hardenings", async () => {
+  it("enforces hijacked input accounting, collateralReturn key and datum rules, partial-sign subset binding, maxValidityWindowSlots bounds, Conway registration certificates, and witness hardening", async () => {
     const userKp = await createMockEd25519Keypair();
     const stakeKp = await createMockEd25519Keypair();
     const attackerKp = await createMockEd25519Keypair();
@@ -1821,7 +1821,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       networkId: 0 as const,
     };
 
-    // [H-1] Spending a "hijacked" input (userPayCred, attackerStakeCred) MUST be deducted from userNetDeltas!
+    // Spending a hijacked input (userPayCred, attackerStakeCred) must be deducted from userNetDeltas
     const hijackedIn = mkUtxo("0a", 0, hijackedAddr, 5_000_000n, { [usdmKey]: 250n });
     const hijackInEval = await adapter.buildAndEvaluate(
       emptyPlan({
@@ -1840,7 +1840,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     assert.equal(hijackInApproval.userNetDeltas.lovelace, -350_000n);
     assert.equal(hijackInApproval.userNetDeltas[usdmKey], undefined); // 250 in - 250 out = 0!
 
-    // [H-2] Reject collateralReturn to user's PLB Script address AND reject collateralReturn with datumHash/inlineDatum!
+    // Reject collateralReturn to user's PLB Script address and reject collateralReturn with datumHash/inlineDatum
     const userIn = mkUtxo("0b", 0, userBase, 10_000_000n);
     const colIn = mkUtxo("0c", 0, userBase, 3_000_000n);
     const plbColRetEval = await adapter.buildAndEvaluate(
@@ -1890,7 +1890,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /datumHash or inlineDatum forbidden on collateral_return/,
     );
 
-    // [H-4] verifySignedWitnessBinding:
+    // verifySignedWitnessBinding partial-sign and subset witness binding checks:
     // 1. allowPartialSign: true with no requiredSignerSubset rejects rogue-key-only signature!
     const multiEval = await adapter.buildAndEvaluate(
       emptyPlan({
@@ -1936,7 +1936,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /missing valid Ed25519 VKey witness/,
     );
 
-    // [M-1] maxValidityWindowSlots rejects omitting validFrom or ttl!
+    // maxValidityWindowSlots rejects omitting validFrom or ttl
     const noTtlEval = await adapter.buildAndEvaluate(
       emptyPlan({
         inputs: [userIn],
@@ -1960,7 +1960,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /maxValidityWindowSlots requires both/,
     );
 
-    // [M-2] Conway reg_cert (tag 7, deposit !== null) requires VK witness; Shelley tag 0 does NOT!
+    // Conway reg_cert (tag 7, deposit !== null) requires VK witness; Shelley tag 0 does not
     const regTag7Enc = encodeConwayTransaction({
       body: {
         networkId: 0,
@@ -1989,7 +1989,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     const regTag7Signed = await adapter.signTx(regTag7Eval);
     await verifySignedWitnessBinding(regTag7Approval, regTag7Signed);
 
-    // [M-2] trustedReferenceNativeScriptHashes exempts referenced native script inputs from Spend redeemer requirement
+    // trustedReferenceNativeScriptHashes exempts referenced native script inputs from Spend redeemer requirement
     const refNativeHash = "ab".repeat(28);
     const refNativeIn = mkUtxo(
       "0d",
@@ -2011,7 +2011,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       }),
     );
 
-    // [M-4] CIP-113 PLB stake cred matched against allowedUserStakeCredentials
+    // CIP-113 PLB stake cred matched against allowedUserStakeCredentials
     const plbStakeEval = await adapter.buildAndEvaluate(
       emptyPlan({
         inputs: [userIn],
@@ -2021,7 +2021,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     const plbStakeApproval = verifyWalletEffects(plbStakeEval, baseCtx);
     assert.equal(plbStakeApproval.userNetDeltas.lovelace, -350_000n);
 
-    // [M-4] RoleAuth::WithdrawScript matching userCredentials/allowedUserStakeCredentials deducted from userNetDeltas
+    // RoleAuth::WithdrawScript matching userCredentials/allowedUserStakeCredentials deducted from userNetDeltas
     const roleUserCred: Credential = { type: "Script", hash: H_ROLE };
     const roleUserWdEval = await adapter.buildAndEvaluate(
       emptyPlan({
@@ -2038,7 +2038,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     // Spent 10M input + 0.5M script reward withdrawal, received 10.15M -> net -350_000n!
     assert.equal(roleUserApproval.userNetDeltas.lovelace, -350_000n);
 
-    // [M-4] Validate input UTxO lovelace >= 0n, qty > 0n, and consistency across sortedInputs & resolvedCollateralInputs
+    // Validate input UTxO lovelace >= 0n, qty > 0n, and consistency across sortedInputs & resolvedCollateralInputs
     assert.throws(
       () =>
         verifyWalletEffects(
@@ -2073,7 +2073,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /inconsistent UTxO metadata/,
     );
 
-    // [M-4] Reject bootstrap_witness (witness key 2), rogue vote/propose redeemers, and empty {} auxiliary data
+    // Reject bootstrap_witness (witness key 2), rogue vote/propose redeemers, and empty {} auxiliary data
     const minBodyEnc = encodeConwayTransaction({
       body: {
         networkId: 0,
@@ -2178,7 +2178,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     );
   });
 
-  it("Phase 2 adversarial guard regressions: duplicate value/withdrawal keys, Dijkstra key-14 guards, unknown keys, 4-elem Shelley output, #6.259 desync, uint64 slots, cumulative maxNodes, empty sets, deprecated certs, and encoder canonicality", () => {
+  it("rejects duplicate value and withdrawal keys, Dijkstra key-14 guards, unknown keys, four-element Shelley outputs, #6.259 desync, uint64 slot edge cases, cumulative maxNodes overflow, empty sets, deprecated certificates, and non-canonical encodings", () => {
     const baseOutRef = `825820${"aa".repeat(32)}00`;
     const minBody = `a300d9010281${baseOutRef}01800201`;
     const addrHex = encodeCardanoAddressHex(0, {
@@ -2187,7 +2187,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     });
     const rewardHex = encodeRewardAccountHex(0, { type: "Script", hash: "22".repeat(28) });
 
-    // [C-1] Duplicate asset name & duplicate policy in output value + duplicate reward account in withdrawals
+    // Duplicate asset name & duplicate policy in output value + duplicate reward account in withdrawals
     const dupAssetOut = `a200581d${addrHex}01821a001e8480a1581c${H_USDM}a241011a000f4240410101`;
     assert.throws(
       () => decodeConwayTxBody(hexToBytes(`a300d9010281${baseOutRef}0181${dupAssetOut}0201`)),
@@ -2201,11 +2201,11 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     const dupWdBody = `a400d9010281${baseOutRef}0180020105a2581d${rewardHex}1a000f4240581d${rewardHex}00`;
     assert.throws(() => decodeConwayTxBody(hexToBytes(dupWdBody)), /Duplicate withdrawal reward account/);
 
-    // [C-2] Dijkstra credential-form guard in body[14] MUST NOT hide requiredSigners
+    // Dijkstra credential-form guard in body[14] must not hide requiredSigners
     const dijkstraGuardBody = `a400d9010281${baseOutRef}018002010ed90102818200581c${"11".repeat(28)}`;
     assert.throws(() => decodeConwayTxBody(hexToBytes(dijkstraGuardBody)), /Expected CBOR byte string/);
 
-    // [C-3] Unknown body[10]/output[4], 4-element Shelley output, #6.259 desync/dup/unknown keys, dup metadata labels
+    // Unknown body[10]/output[4], 4-element Shelley output, #6.259 desync/dup/unknown keys, dup metadata labels
     assert.throws(
       () => decodeConwayTxBody(hexToBytes(`a400d9010281${baseOutRef}018002010a00`)),
       /Deprecated or invalid/,
@@ -2233,7 +2233,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /Shelley-MA auxiliary_data must be a 2-element array/,
     );
 
-    // [H-4] Lossless uint64 slots (> 2^53) on encode+decode & reject negative fee/ttl/outputIndex
+    // Lossless uint64 slots (> 2^53) on encode+decode & reject negative fee/ttl/outputIndex
     const bigSlot = (1n << 53n) + 1n;
     const bigSlotEnc = encodeConwayTxBody({
       networkId: 0,
@@ -2267,7 +2267,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /Expected unsigned integer/,
     );
 
-    // [H-5] Cumulative maxNodes enforced across body inputs & witness_set plutus_data
+    // Cumulative maxNodes enforced across body inputs & witness_set plutus_data
     const twentyInputs = Array.from({ length: 20 }, (_, i) => `825820${"aa".repeat(32)}${i.toString(16).padStart(2, "0")}`).join("");
     assert.throws(
       () => decodeConwayTxBody(hexToBytes(`a300d9010294${twentyInputs}01800201`), { maxNodes: 10 }),
@@ -2279,7 +2279,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /maxNodes=15/,
     );
 
-    // [M-6] Empty nonempty_set/maps, short txId, trailing script_ref bytes, deprecated Shelley certs (5, 6)
+    // Empty nonempty_set/maps, short txId, trailing script_ref bytes, deprecated Shelley certs (5, 6)
     assert.throws(
       () => decodeConwayTxBody(hexToBytes("a300d901028001800201")),
       /must not be empty/,
@@ -2300,7 +2300,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     const mirCertBody = `a400d9010281${baseOutRef}0180020104d90102818206820001`;
     assert.throws(() => decodeConwayTxBody(hexToBytes(mirCertBody)), /Deprecated Shelley certificate tag 6/);
 
-    // [M-7] Odd indefinite map in attachVkeyWitnesses & RFC 8949 invalid simple value 0xf8 0x18
+    // Odd indefinite map in attachVkeyWitnesses & RFC 8949 invalid simple value 0xf8 0x18
     assert.throws(
       () => attachVkeyWitnessesToConwayTx(hexToBytes(`84${minBody}a0f5bf01ff`), []),
       /Odd number of elements/,
@@ -2310,7 +2310,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /Invalid CBOR simple value/,
     );
 
-    // [M-8] Same-voter multi-vote grouping, duplicate certs, and non-canonical metadata label keys
+    // Same-voter multi-vote grouping, duplicate certs, and non-canonical metadata label keys
     const multiVoteBody = encodeConwayTxBody({
       networkId: 0,
       inputs: [{ transactionId: "aa".repeat(32), outputIndex: 0 }],
@@ -2336,14 +2336,14 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
       /Invalid auxiliary metadata label/,
     );
 
-    // [L-9] #6.102 Constr tag > MAX_SAFE_INTEGER rejected consistently
+    // #6.102 Constr tag > MAX_SAFE_INTEGER rejected consistently
     assert.throws(
       () => assertCanonicalPlutusDataCbor(hexToBytes("d866821bffffffffffffffff80")),
       /MAX_SAFE_INTEGER/,
     );
   });
 
-  it("Preview E2E Remediation: accepts unsorted Conway #6.258 inputs with canonical Spend redeemer, rejects wire-order redeemer & duplicate inputs", () => {
+  it("accepts unsorted Conway #6.258 inputs with canonical Spend redeemer, and rejects wire-order redeemers and duplicate inputs", () => {
     const userVkh = "11".repeat(28);
     const scriptHash = "aa".repeat(28);
     const userAddr: Address = {
@@ -2464,7 +2464,7 @@ describe("Round-2 Conway CBOR & Verifier security regressions", () => {
     );
   });
 
-  it("Stage 1C Golden Fixture: decodes & Conway-verifies real @blaze-cardano/sdk Conway #6.258 serialized transaction CBOR (unsorted inputs, mixed Babbage/Shelley outputs, inline datum, mint, withdraw-zero, map redeemers, collateral)", () => {
+  it("decodes and Conway-verifies a real @blaze-cardano/sdk Conway #6.258 transaction with unsorted inputs, mixed Babbage and Shelley outputs, inline datum, mint, withdraw-zero, map redeemers, and collateral", () => {
     // Authentic Conway-era CBOR bytes serialized by `@blaze-cardano/sdk` (`Core.setInConwayEra(true)` +
     // `Core.Transaction.toCbor()`) — NOT produced by `encodeConwayTransaction`, breaking self-round-trip bias.
     const REAL_BLAZE_CONWAY_TX_HEX =

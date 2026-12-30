@@ -97,7 +97,7 @@ describe("@cvs/core iterative bounded PlutusData CBOR engine", () => {
     assert.throws(() => decodePlutusData(bad65), /exceeds 64 bytes/);
   });
 
-  it("enforces maxDepth & maxNodes bounds iteratively without blowing JS call stack", () => {
+  it("enforces maxDepth and maxNodes bounds iteratively without overflowing the JavaScript call stack", () => {
     // Build a 100-deep nested list CBOR (0x81 repeated 100 times + 0x00)
     const deep = new Uint8Array(101);
     deep.fill(0x81, 0, 100);

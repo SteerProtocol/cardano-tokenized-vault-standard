@@ -863,7 +863,7 @@ describe("@cvs/tx BlazeTxAdapter (CIP-19 helpers + full CIP-113 Blaze flow)", ()
       ...syncPlan,
       collateralInputs: [userColUtxo],
     });
-    // Provider resolved the uncached configRef (1 call for the unaligned attempt? No, validation ran before/after? Wait: referenceInputs resolved before validityRange check!)
+    // Provider resolved the uncached reference input
     assert.ok(env.getResolveRefCalls() >= 1);
     // Inputs MUST be canonicalized: "05...#0" < "88...#2" < "ff...#1"
     assert.equal(evaluatedSync.sortedInputs[0]!.ref.transactionId, "05".repeat(32));
@@ -951,7 +951,7 @@ describe("@cvs/tx BlazeTxAdapter (CIP-19 helpers + full CIP-113 Blaze flow)", ()
     await assert.rejects(() => adapter.signTx(evaluated), /mutated transaction body/);
   });
 
-  it("Round-2 Blaze fixes: Bech32 RewardAccount & PoolId, makeMetadata Map/bigint, scriptRef & knownReferenceUtxos bypass, addVoteDelegation, empty mint skip, collateral fail-closed, ExUnits fallback, and cache normalization", async () => {
+  it("handles Bech32 reward accounts and pool IDs, metadata maps and bigints, scriptRef and knownReferenceUtxos caching, vote delegation, empty mint skipping, collateral fail-closed guards, ExUnits fallback, and cache normalization", async () => {
     // 1. createBlazeCoreBridge: Bech32 RewardAccount, PoolId, makeMetadata, setScriptRef
     const seenRewardArgs: string[] = [];
     const seenPoolArgs: string[] = [];
@@ -1274,7 +1274,7 @@ describe("@cvs/tx BlazeTxAdapter (CIP-19 helpers + full CIP-113 Blaze flow)", ()
     });
 
     const baseTestPlan: TxPlan = {
-      intent: "Round2.Test",
+      intent: "BlazeAdapter.FeatureCheck",
       inputs: [userIn],
       referenceInputs: [refUtxoWithScript.ref, refUtxoMissingCbor.ref, refUtxoDataOnly.ref],
       outputs: [{ address: VK_USER_ADDR, value: mkValue(9_650_000n), datum: null, referenceScriptHash: null }],
@@ -1348,7 +1348,7 @@ describe("@cvs/tx BlazeTxAdapter (CIP-19 helpers + full CIP-113 Blaze flow)", ()
   });
 });
 
-describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Registration & Verifier", () => {
+describe("@cvs/tx Reference Script Publishing, Withdraw Registration & Verifier", () => {
   const realValidator = [...bp.validators.values()].find((v) => !v.parameterized)!;
   assert.ok(realValidator, "Expected at least one non-parameterized validator in plutus.json");
   const realScriptHex = realValidator.compiledCodeHex;
@@ -1361,7 +1361,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
   const secondScriptHex = secondValidator.compiledCodeHex;
   const secondScriptHash = secondValidator.hash;
 
-  it("buildPublishReferenceScriptTx: valid publication, exact min-UTxO convergence, override, hash mismatch, oversize, and insufficient ADA", async () => {
+  it("publishes reference scripts with exact min-UTxO convergence, fee overrides, and hash, size, and funding checks", async () => {
     const fundingUtxo: Utxo = {
       ref: { transactionId: "12".repeat(32), outputIndex: 0 },
       address: VK_ADMIN_ADDR,
@@ -1591,7 +1591,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     );
   });
 
-  it("buildRegisterWithdrawScriptsTx: deduplication, N * 2 ADA + fee math, empty rejection, insufficient ADA, and Conway verification", async () => {
+  it("registers withdraw scripts with deduplication, deposit-plus-fee math, input validation, and Conway verification", async () => {
     const fundingUtxo: Utxo = {
       ref: { transactionId: "21".repeat(32), outputIndex: 0 },
       address: VK_ADMIN_ADDR,
@@ -1671,7 +1671,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     );
   });
 
-  it("BlazeTxAdapter ref-script dispatch via addOutput(core.makeTxOutput), deployScript fallback, and fail-closed on missing/mismatched/inconsistent referenceScriptCbor", async () => {
+  it("dispatches reference scripts through addOutput or deployScript fallback and fails closed on invalid referenceScriptCbor", async () => {
     interface CapturedOut {
       readonly addrHex: string;
       readonly value: { readonly c: bigint; readonly m?: Map<unknown, bigint> };
@@ -2009,7 +2009,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     );
   });
 
-  it("verifyWalletEffects: allowReferenceScriptsOnOutputs + expectedReferenceScriptHashes exact multiset verification & fail-closed checks", async () => {
+  it("verifies reference script output hashes as an exact multiset and fails closed on mismatches in verifyWalletEffects", async () => {
     const fundingUtxo: Utxo = {
       ref: { transactionId: "41".repeat(32), outputIndex: 0 },
       address: VK_ADMIN_ADDR,
@@ -2171,7 +2171,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     );
   });
 
-  it("Milestone 5 Adversarial Remediation [HIGH-1/LOW-2]: batch_logic (15,416 B) auto-computes linear minFee (~845k), rejects feeLovelace: 350_000n, and supports omitChangeOutput", () => {
+  it("auto-computes linear minFee for large reference scripts, rejects underfunded fee overrides, and supports omitChangeOutput", () => {
     const batchLogic = bp.validators.get("batch_logic.batch_logic");
     assert.ok(batchLogic, "Expected batch_logic.batch_logic in blueprint");
     assert.equal(batchLogic.compiledCodeHex.length / 2, 15_416);
@@ -2322,7 +2322,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
       /exceeds maxTxBytes/,
     );
 
-    // 4. [LOW-2] buildRegisterWithdrawScriptsTx: linear minFee, maxTxBytes, and omitChangeOutput
+    // 4. buildRegisterWithdrawScriptsTx: linear minFee, maxTxBytes, and omitChangeOutput
     const regOmitted = buildRegisterWithdrawScriptsTx({
       scriptHashes: [realScriptHash, secondScriptHash],
       fundingInputs: [fundingUtxo],
@@ -2359,7 +2359,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     );
   });
 
-  it("Milestone 5 Adversarial Remediation [MEDIUM-1]: dynamic Conway min-UTxO for multi-asset change outputs with 4+ policies (> 1.5 ADA)", () => {
+  it("computes dynamic Conway min-UTxO for multi-asset change outputs spanning four or more policies", () => {
     const multiPolicyAssets: Record<string, bigint> = {
       [assetKey("a1".repeat(28), bytesToHex(utf8ToBytes("TOKEN_ONE_LONG_NAME")))]: 100n,
       [assetKey("a2".repeat(28), bytesToHex(utf8ToBytes("TOKEN_TWO_LONG_NAME")))]: 200n,
@@ -2450,7 +2450,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     );
   });
 
-  it("Milestone 5 Adversarial Remediation [MEDIUM-2]: rejects script-locked fundingInputs and scales witness allowance by unique payment key count K (10 + 102 * K)", () => {
+  it("rejects script-locked funding inputs and scales witness allowance by unique payment key count", () => {
     const stateGuard = bp.validators.get("state_guard.state_guard")!;
 
     const scriptLockedFunding: Utxo = {
@@ -2544,7 +2544,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     assert.equal(regK2.feeLovelace - regK1.feeLovelace, 102n * 44n);
   });
 
-  it("Milestone 5 Adversarial Remediation [LOW-1]: rejects raw FLAT and non-canonical CBOR byte-string framing on scriptCborHex", () => {
+  it("rejects raw FLAT bytes and non-canonical CBOR byte-string framing on scriptCborHex", () => {
     const fundingUtxo: Utxo = {
       ref: { transactionId: "81".repeat(32), outputIndex: 0 },
       address: VK_ADMIN_ADDR,
@@ -2598,7 +2598,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     }
   });
 
-  it("Milestone 5 Adversarial Remediation [MEDIUM-4]: makeTxUnspentOutput fail-closed ref-script checks and case-normalized asset merging in makeValue & mergeValues", () => {
+  it("enforces fail-closed reference-script checks in makeTxUnspentOutput and case-normalized asset merging in makeValue and mergeValues", () => {
     const validScriptCbor = "4e4d01000033222220051200120011";
     const validScriptHash = blake2b224Hex(
       concatBytes([new Uint8Array([0x03]), hexToBytes(validScriptCbor)]),
@@ -2746,7 +2746,7 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
     assert.equal(merged.assets[lowerKey], 400n);
   });
 
-  it("Preview E2E Remediation: BlazeTxAdapter sorts EvaluatedTx.sortedInputs, guards Plutus-only wallet.getCollateral(), routes VK+datum & Script+null via addOutput, and gates globalRefs.vaultMint", async () => {
+  it("sorts EvaluatedTx.sortedInputs, guards Plutus-only wallet.getCollateral(), routes VK-datum and script outputs via addOutput, and gates globalRefs.vaultMint", async () => {
     const scriptAddr: Address = {
       paymentCredential: { type: "Script", hash: "ab".repeat(28) },
       stakeCredential: null,
@@ -3225,11 +3225,11 @@ describe("@cvs/tx Milestone 5 Track 1: Reference Script Publishing, Withdraw Reg
 });
 
 // ============================================================================
-// Stage 1C.3 — Browser-Pure `read-bridge.ts` & `BlazeTxAdapter` Ref-Script Guard
+// Browser-Pure `read-bridge.ts` & `BlazeTxAdapter` Ref-Script Protection
 // ============================================================================
 
-describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script Protection", () => {
-  it("parseOutRefString, decodeConfigFromRead, decodeStateFromRead, buildConfigRefFromRead, buildStateUtxoFromRead & resolveGlobalRefsFromRead", () => {
+describe("Browser-pure read-bridge.ts and BlazeTxAdapter reference-script protection", () => {
+  it("parses out-refs and decodes config, state, and global reference scripts from indexer read snapshots", () => {
     // 1. parseOutRefString strict validation
     const parsed = parseOutRefString(`${"AB".repeat(32)}#42`);
     assert.deepEqual(parsed, { transactionId: "ab".repeat(32), outputIndex: 42 });
@@ -3367,7 +3367,7 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
     assert.deepEqual(resolvedRefs.vaultMint, { transactionId: "a4".repeat(32), outputIndex: 2 });
     assert.equal(resolvedRefs.batchLogic, undefined);
 
-    // Stage 1 R1 [B-LOW-10]: buildStateUtxoFromRead rejects mismatched StateDatum.vaultId vs ConfigDatum.vaultId
+    // buildStateUtxoFromRead rejects mismatched StateDatum.vaultId vs ConfigDatum.vaultId
     assert.throws(
       () => buildStateUtxoFromRead({ ...config, vaultId: "ef".repeat(28) }, readResp),
       /does not match ConfigDatum vaultId/,
@@ -3613,8 +3613,8 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
     assert.equal(explicitEval.sortedInputs.length, 2);
   });
 
-  it("Round 1B [@cvs/tx]: cert-before-withdrawal ordering, min-UTxO silent-inflation guard, redeemer-index mismatch guard, fromBlazeUnspentOutput Plutus version, network option, and config/metadata read-bridge", async () => {
-    // 1. [P2-M2] fromBlazeUnspentOutput detects Plutus V1/V2/V3/Native via .asPlutusV*() methods
+  it("enforces certificate-before-withdrawal ordering, min-UTxO inflation and redeemer-index guards, Plutus version detection, network validation, and config/metadata read-bridge helpers", async () => {
+    // 1. fromBlazeUnspentOutput detects Plutus V1/V2/V3/Native via .asPlutusV*() methods
     const core = createBlazeCoreBridge({
       Address: { fromBytes: (h: string) => h },
       RewardAccount: (h: string) => h,
@@ -3688,7 +3688,7 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
       0,
     );
 
-    // 2. [P0-4, P1-7, P1-8, P2-M1, P2-M3] BlazeTxAdapter ordering, wallet ref-script filter, min-UTxO & redeemer guards
+    // 2. BlazeTxAdapter ordering, wallet ref-script filter, min-UTxO & redeemer guards
     const callOrder: string[] = [];
     const userUtxo: Utxo = {
       ref: { transactionId: "11".repeat(32), outputIndex: 0 },
@@ -3814,14 +3814,14 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
       async submitTransaction() { return "00".repeat(32); },
     };
 
-    // [P2-M3] network conflict rejected, network="preview" accepted
+    // Network conflict rejected, network="preview" accepted
     assert.throws(
       () => new BlazeTxAdapter({ blaze: mockBlaze, core, networkId: 1, network: "preview" }),
       /requires networkId 0/,
     );
     const previewAdapter = new BlazeTxAdapter({ blaze: mockBlaze, core, networkId: 0, network: "preview" });
     const plan: TxPlan = {
-      intent: "Round1B.CertOrderAndGuards",
+      intent: "BlazeAdapter.CertOrderAndGuards",
       inputs: [userUtxo],
       referenceInputs: [],
       outputs: [
@@ -3852,7 +3852,7 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
     assert.deepEqual(callOrder, ["cert", "withdrawal"], "Certificates must be added BEFORE withdrawals");
     assert.equal(providedCollateralCount, 2, "Collateral fallback should pick both 5 ADA UTxOs to reach 10 ADA while skipping scriptRef UTxO");
 
-    // [P1-8] Silent Blaze min-UTxO inflation on datum-bearing output fails closed
+    // Silent Blaze min-UTxO inflation on datum-bearing output fails closed
     inflateOutput0 = true;
     await assert.rejects(
       () => previewAdapter.buildAndEvaluate(plan),
@@ -3860,7 +3860,7 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
     );
     inflateOutput0 = false;
 
-    // [P2-M1] Upstream spend redeemer index mismatch fails closed
+    // Upstream spend redeemer index mismatch fails closed
     corruptSpendRedeemerIdx = true;
     await assert.rejects(
       () => previewAdapter.buildAndEvaluate(plan),
@@ -3868,7 +3868,7 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
     );
     corruptSpendRedeemerIdx = false;
 
-    // 3. [P0-1, P1-9] buildConfigUtxoFromRead, buildMetadataUtxoFromRead, resolveGlobalRefsFromRead (factoryMint/valuationValidator/cip113Issuance), and buildFinalizeCloseTx factoryMint wiring
+    // 3. buildConfigUtxoFromRead, buildMetadataUtxoFromRead, resolveGlobalRefsFromRead (factoryMint/valuationValidator/cip113Issuance), and buildFinalizeCloseTx factoryMint wiring
     const bp = loadCvsBlueprint(readFileSync(new URL("../../../contracts/plutus.json", import.meta.url), "utf8"));
     const mods = moduleSetFromBlueprint(bp);
     const factoryPolicy = "52".repeat(28);
@@ -3978,7 +3978,7 @@ describe("Stage 1C.3 — Browser-Pure read-bridge.ts & BlazeTxAdapter Ref-Script
     assert.deepEqual(closePlan.providedScripts, ["aa".repeat(16)]);
   });
 
-  it("Round 1-of-2 regressions: mixed VK+Script withdrawal sort, rejected getCollateral fallback, empty configCbor fallback, and globalRefs.factoryMint", async () => {
+  it("falls back cleanly on empty configCbor, sorts mixed key and script withdrawals by Ledger order, and falls back to wallet unspent outputs when getCollateral() is ineligible", async () => {
     // 1. Empty configCbor string falls back cleanly to encodeConfigDatum(config)
     const bp = loadCvsBlueprint(
       readFileSync(new URL("../../../contracts/plutus.json", import.meta.url), "utf8"),
