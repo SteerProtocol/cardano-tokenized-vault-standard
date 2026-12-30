@@ -1,11 +1,16 @@
 {
   "name": "@cvs/core",
   "version": "0.1.0",
-  "description": "Browser/edge-safe CVS-WIRE-3 128-bit exact vault math, iterative bounded PlutusData CBOR engine, Blake2b/Bech32 codecs, and opaque-body recovery projectors.",
+  "description": "Browser/edge-safe CVS-WIRE-3 128-bit exact vault math, iterative bounded PlutusData CBOR engine, Blake2b/Bech32 codecs, and opaque-body recovery projectors",
+  "author": "Steer Protocol",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "test": "node --conditions=@cvs/source --test 'test/*.test.ts'"
+  },
   "files": [
     "dist",
     "src"

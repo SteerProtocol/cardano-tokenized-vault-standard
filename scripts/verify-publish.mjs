@@ -1,34 +1,32 @@
 #!/usr/bin/env node
 // Verifies npm publish readiness for all publishable workspace packages:
-// 1. Confirms zero private workspace packages in runtime dependencies/peerDependencies
-// 2. Confirms no standard "development" export pointing at raw `.ts` (uses workspace-private `@cvs/source`)
-// 3. Packs each publishable package with `npm pack` into an isolated temp directory
-// 4. Verifies tarball contents (README.md, LICENSE, dist/index.{js,d.ts}, CLI bin shebangs,
-//    adapter plutus.json, ZERO *.tsbuildinfo / *.test.* / stale dist/ files without matching src/*.ts)
-// 5. Smoke-tests every CLI bin via a real symlink (`node <symlink> --help` exits 0 with non-empty usage)
-// 6. Runs `publint --strict` and `@arethetypeswrong/cli` (`attw --pack <tgz> --profile esm-only`)
+// 1. Dynamically discovers workspaces from root package.json `workspaces` (filtering `!pkg.private`)
+// 2. Validates package metadata (license, author, description, repository, homepage, bugs, publishConfig, files)
+//    and confirms zero private workspace packages or non-registry specifiers in runtime dependencies
+// 3. Confirms no standard "development" export pointing at raw `.ts` (uses workspace-private `@cvs/source`)
+// 4. Packs each publishable package with `npm pack` into an isolated temp directory
+// 5. Verifies tarball contents (README.md, LICENSE, dist/index.{js,d.ts}, CLI bin shebangs,
+//    adapter plutus.json, indexer drizzle migrations, ZERO *.tsbuildinfo / *.test.* / stale dist/ files)
+// 6. Unpacks each CLI package tarball and smoke-tests every CLI bin via a real symlink
+//    (`node <symlink> --help` and `node <symlink> --version` exit 0 with non-empty output)
+// 7. Runs `publint --strict` and `@arethetypeswrong/cli` (`attw --pack <tgz> --profile esm-only`)
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const GREENFIELD_ROOT = resolve(__dirname, "..");
-
-const WORKSPACE_DIRS = [
-  "packages/core",
-  "packages/schemas",
-  "packages/client",
-  "packages/tx",
-  "packages/indexer",
-  "packages/keeper",
-  "packages/deploy",
-  "packages/testing",
-  "adapters/liqwid",
-  "adapters/sundaeswap-v4",
-];
+const REPO_ROOT = resolve(__dirname, "..");
 
 function runBin(binPath, args, cwd, extraEnv = {}) {
   return execFileSync(binPath, args, {
@@ -37,6 +35,33 @@ function runBin(binPath, args, cwd, extraEnv = {}) {
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, ...extraEnv },
   });
+}
+
+function discoverWorkspaceDirs(rootDir) {
+  const rootPkg = JSON.parse(readFileSync(join(rootDir, "package.json"), "utf8"));
+  const patterns = Array.isArray(rootPkg.workspaces) ? rootPkg.workspaces : [];
+  const discovered = new Set();
+
+  for (const pattern of patterns) {
+    if (typeof pattern !== "string") continue;
+    const normalized = pattern.replace(/\/+$/, "");
+    if (normalized.endsWith("/*")) {
+      const parentRel = normalized.slice(0, -2);
+      const parentAbs = join(rootDir, parentRel);
+      if (!existsSync(parentAbs)) continue;
+      for (const entry of readdirSync(parentAbs, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const relDir = `${parentRel}/${entry.name}`;
+        if (existsSync(join(rootDir, relDir, "package.json"))) {
+          discovered.add(relDir);
+        }
+      }
+    } else if (existsSync(join(rootDir, normalized, "package.json"))) {
+      discovered.add(normalized);
+    }
+  }
+
+  return [...discovered].sort();
 }
 
 function collectBinEntries(pkg) {
@@ -50,9 +75,18 @@ function collectBinEntries(pkg) {
   return [];
 }
 
+function hasNonEmptyAuthor(author) {
+  if (typeof author === "string") return author.trim().length > 0;
+  if (author && typeof author === "object") {
+    return typeof author.name === "string" && author.name.trim().length > 0;
+  }
+  return false;
+}
+
 function main() {
-  const manifests = WORKSPACE_DIRS.map((relDir) => {
-    const absDir = join(GREENFIELD_ROOT, relDir);
+  const workspaceDirs = discoverWorkspaceDirs(REPO_ROOT);
+  const manifests = workspaceDirs.map((relDir) => {
+    const absDir = join(REPO_ROOT, relDir);
     const pkg = JSON.parse(readFileSync(join(absDir, "package.json"), "utf8"));
     return { relDir, absDir, pkg };
   });
@@ -66,8 +100,8 @@ function main() {
     throw new Error(`Expected 9 publishable workspace packages, found ${publishable.length}`);
   }
 
-  const publintBin = join(GREENFIELD_ROOT, "node_modules", ".bin", "publint");
-  const attwBin = join(GREENFIELD_ROOT, "node_modules", ".bin", "attw");
+  const publintBin = join(REPO_ROOT, "node_modules", ".bin", "publint");
+  const attwBin = join(REPO_ROOT, "node_modules", ".bin", "attw");
   if (!existsSync(publintBin) || !existsSync(attwBin)) {
     throw new Error("Missing publint or attw binary; run `npm ci` first");
   }
@@ -80,8 +114,36 @@ function main() {
       const pkgFailures = [];
 
       // 1. Metadata, export condition & runtime dependency checks
+      if (typeof pkg.description !== "string" || pkg.description.trim().length === 0) {
+        pkgFailures.push('Missing non-empty "description"');
+      }
+      if (!hasNonEmptyAuthor(pkg.author)) {
+        pkgFailures.push('Missing non-empty "author"');
+      }
       if (pkg.license !== "Apache-2.0") {
         pkgFailures.push(`Expected license "Apache-2.0", got ${JSON.stringify(pkg.license)}`);
+      }
+      if (typeof pkg.homepage !== "string" || !pkg.homepage.startsWith("https://")) {
+        pkgFailures.push(`Missing valid https "homepage", got ${JSON.stringify(pkg.homepage)}`);
+      }
+      if (
+        !pkg.repository ||
+        typeof pkg.repository !== "object" ||
+        typeof pkg.repository.url !== "string" ||
+        !pkg.repository.url.includes("cardano-tokenized-vault-standard") ||
+        pkg.repository.directory !== relDir
+      ) {
+        pkgFailures.push(
+          `Expected repository.url pointing to cardano-tokenized-vault-standard and repository.directory = "${relDir}"`,
+        );
+      }
+      if (
+        !pkg.bugs ||
+        typeof pkg.bugs !== "object" ||
+        typeof pkg.bugs.url !== "string" ||
+        !pkg.bugs.url.startsWith("https://")
+      ) {
+        pkgFailures.push(`Missing valid https "bugs.url", got ${JSON.stringify(pkg.bugs)}`);
       }
       if (pkg.publishConfig?.access !== "public") {
         pkgFailures.push('Missing publishConfig.access = "public"');
@@ -89,7 +151,10 @@ function main() {
       if (!Array.isArray(pkg.files) || pkg.files.length === 0) {
         pkgFailures.push('Missing explicit non-empty "files" array');
       }
-      if (typeof pkg.exports?.["."]?.development === "string" && pkg.exports["."].development.endsWith(".ts")) {
+      if (
+        typeof pkg.exports?.["."]?.development === "string" &&
+        pkg.exports["."].development.endsWith(".ts")
+      ) {
         pkgFailures.push(
           'exports["."].development must not point to raw .ts (breaks external Node 24 --conditions=development); use workspace-private "@cvs/source"',
         );
@@ -161,26 +226,47 @@ function main() {
         }
       }
 
-      // 4. CLI bin checks (shebang + symlinked --help smoke execution)
-      for (const [binName, binRel] of collectBinEntries(pkg)) {
-        const norm = binRel.replace(/^\.\//, "");
-        requiredFiles.push(norm);
-        const binAbs = join(absDir, norm);
-        if (existsSync(binAbs)) {
-          const firstLine = readFileSync(binAbs, "utf8").split("\n")[0] ?? "";
-          if (!firstLine.startsWith("#!/usr/bin/env node")) {
-            pkgFailures.push(`CLI bin "${norm}" missing #!/usr/bin/env node shebang`);
+      // 4. Unpacked tarball CLI bin checks (shebang + symlinked --help & --version smoke execution)
+      const binEntries = collectBinEntries(pkg);
+      if (binEntries.length > 0) {
+        const unpackDir = join(packDir, `unpacked-${pkg.name.replace(/[^a-z0-9_-]/gi, "_")}`);
+        mkdirSync(unpackDir, { recursive: true });
+        runBin("tar", ["-xzf", tgzPath, "-C", unpackDir], packDir);
+        symlinkSync(join(REPO_ROOT, "node_modules"), join(unpackDir, "node_modules"));
+        const unpackedPkgRoot = join(unpackDir, "package");
+
+        for (const [binName, binRel] of binEntries) {
+          const norm = binRel.replace(/^\.\//, "");
+          requiredFiles.push(norm);
+          const unpackedBinAbs = join(unpackedPkgRoot, norm);
+          if (!existsSync(unpackedBinAbs)) {
+            pkgFailures.push(`Unpacked tarball missing CLI bin "${norm}"`);
+            continue;
           }
-          const linkPath = join(packDir, `bin-smoke-${binName}`);
+          const firstLine = readFileSync(unpackedBinAbs, "utf8").split("\n")[0] ?? "";
+          if (!firstLine.startsWith("#!/usr/bin/env node")) {
+            pkgFailures.push(`Packed CLI bin "${norm}" missing #!/usr/bin/env node shebang`);
+          }
+          const linkPath = join(unpackDir, `bin-smoke-${binName}`);
           try {
-            symlinkSync(binAbs, linkPath);
-            const helpOut = runBin(process.execPath, [linkPath, "--help"], GREENFIELD_ROOT);
+            symlinkSync(unpackedBinAbs, linkPath);
+            const helpOut = runBin(process.execPath, [linkPath, "--help"], REPO_ROOT);
             if (helpOut.trim().length === 0) {
-              pkgFailures.push(`CLI bin "${binName}" (${norm}) exited 0 with empty --help output via symlink`);
+              pkgFailures.push(
+                `Packed CLI bin "${binName}" (${norm}) exited 0 with empty --help output via symlink`,
+              );
+            }
+            const versionOut = runBin(process.execPath, [linkPath, "--version"], REPO_ROOT);
+            if (versionOut.trim().length === 0) {
+              pkgFailures.push(
+                `Packed CLI bin "${binName}" (${norm}) exited 0 with empty --version output via symlink`,
+              );
             }
           } catch (err) {
             const out = [err.stdout, err.stderr].filter(Boolean).join("\n").trim();
-            pkgFailures.push(`CLI bin "${binName}" (${norm}) failed symlink --help smoke check:\n${out}`);
+            pkgFailures.push(
+              `Packed CLI bin "${binName}" (${norm}) failed unpacked tarball smoke check:\n${out}`,
+            );
           } finally {
             rmSync(linkPath, { force: true });
           }
@@ -195,7 +281,7 @@ function main() {
 
       // 5. publint --strict
       try {
-        runBin(publintBin, ["--strict", tgzPath], GREENFIELD_ROOT);
+        runBin(publintBin, ["--strict", tgzPath], REPO_ROOT);
       } catch (err) {
         const out = [err.stdout, err.stderr].filter(Boolean).join("\n").trim();
         pkgFailures.push(`publint --strict failed:\n${out}`);
@@ -203,7 +289,7 @@ function main() {
 
       // 6. attw --pack <tgz> --profile esm-only
       try {
-        runBin(attwBin, ["--pack", tgzPath, "--profile", "esm-only"], GREENFIELD_ROOT);
+        runBin(attwBin, ["--pack", tgzPath, "--profile", "esm-only"], REPO_ROOT);
       } catch (err) {
         const out = [err.stdout, err.stderr].filter(Boolean).join("\n").trim();
         pkgFailures.push(`attw failed:\n${out}`);
@@ -229,7 +315,9 @@ function main() {
     console.error(`\nPublish verification failed for ${failures.length}/${publishable.length} package(s).`);
     process.exit(1);
   }
-  console.log(`\nVerified all ${publishable.length} publishable packages (npm pack + publint --strict + attw esm-only + CLI symlink smoke).`);
+  console.log(
+    `\nVerified all ${publishable.length} publishable packages (metadata + npm pack + unpacked CLI smoke + publint --strict + attw esm-only).`,
+  );
 }
 
 main();

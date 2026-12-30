@@ -2,10 +2,18 @@
   "name": "@cvs/adapter-sundaeswap-v4",
   "version": "0.1.0",
   "description": "Isolated CVS-3 SundaeSwap V4 Tier-2 PositionSlot reference adapter (Plutus V3 multi-purpose adapter + CLMM Mode 1 valuation validators, ManagedVault 2-hop tx builders)",
+  "author": "Steer Protocol",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "test": "node --conditions=@cvs/source --test 'test/*.test.ts'"
+  },
   "files": [
     "dist",
     "src",

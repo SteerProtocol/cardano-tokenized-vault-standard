@@ -1,11 +1,16 @@
 {
   "name": "@cvs/tx",
   "version": "0.1.0",
-  "description": "CVS-WIRE-3 provider-agnostic TxAdapter port, Blaze-ready builders, CIP-113 companion custody/escrow routing, ergonomic presets, and Conway Pre-Signing Verifier.",
+  "description": "CVS-WIRE-3 provider-agnostic TxAdapter port, Blaze-ready builders, CIP-113 companion custody/escrow routing, ergonomic presets, and Conway Pre-Signing Verifier",
+  "author": "Steer Protocol",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "test": "node --conditions=@cvs/source --test 'test/*.test.ts'"
+  },
   "files": [
     "dist",
     "src"

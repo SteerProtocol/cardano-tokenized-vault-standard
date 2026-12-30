@@ -1,11 +1,16 @@
 {
   "name": "@cvs/client",
   "version": "0.1.0",
-  "description": "CVS-WIRE-3 browser/edge-safe OpenAPI v1 client with expectedBasis optimistic concurrency retries and local @cvs/core quote cross-verification.",
+  "description": "CVS-WIRE-3 browser/edge-safe OpenAPI v1 client with expectedBasis optimistic concurrency retries and local @cvs/core quote cross-verification",
+  "author": "Steer Protocol",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "test": "node --conditions=@cvs/source --test 'test/*.test.ts'"
+  },
   "files": [
     "dist",
     "src"

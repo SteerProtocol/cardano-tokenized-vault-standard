@@ -84,11 +84,12 @@
         "track4C2": "4/4",
         "track4D": "4/4",
         "track4E1": "1/1",
-        "track4E2": "SKIPPED (no Preview CIP-113 core protocol deployment configured; covered by local real-UPLC suite)"
+        "track4E2": "SKIPPED (requires external Cardano Foundation CIP-113 core protocol deployment on Preview; full Plutus V3 CIP-113 coverage is verified in packages/testing/test/uplc-e2e.test.ts)"
       },
       "finalOnChainVerify": {
         "ok": true,
         "blueprintHash": "e097f8b92d93694e597ffaf31a2f067f3adf840885804b64e9a52a3d06d9907c",
+        "blueprintHashNote": "Canonical blueprintHash recorded during the live Preview run prior to the description-only Aiken metadata rebuild; all 18 compiled validator script hashes are identical to 21277b547db72786fed502b3ad99a78d7b8e0ea87d6fc1d4127dedb8cbb133ba.",
         "globalRefScriptsLive": 14,
         "registeredWithdrawScripts": 11,
         "factoryLive": true,
@@ -739,7 +740,7 @@
         },
         {
           "id": "4C.4",
-          "name": "Deploy Mode 2 ManagedVault + 401 Unauth Check + PullOracleNavPublisher -> O2 HMAC-SHA256",
+          "name": "Deploy Mode 2 ManagedVault + 401 Unauth Check + PullOracleNavPublisher -> Authenticated HMAC-SHA256 NAV Ingestion",
           "vaultId": "e93a870214798e07529a18d8b73068920baa8a97c94312590a1affff",
           "genesisTxHash": "a510f9601ca3ea77fee16c86c4291341e252cb5d1c5245a12c95e4f824e24353",
           "genesisSlot": 131171554,
@@ -824,38 +825,6 @@
           "epochBatchLogic": "cd2d1c309f94874100afa76e0ee3215356358af521de6b2ea883e6dc"
         },
         {
-          "id": "4D.3",
-          "name": "Permissionless Post-TTL AbortEpoch Under Real Preview Block Lag (Stranger idx=2)",
-          "strangerVkh": "85addd3989d280c28a2e7195858b524e06e2df2128c805d3392326be",
-          "sealedAt": "1797858722000",
-          "abortFloor": "1797858902000",
-          "submitTx": {
-            "txHash": "180b5a2c06290d49a33e526819c77aa8bff161d31f3b37ae9d0c7fe11dae9650",
-            "slot": 131202722,
-            "txBytes": 492
-          },
-          "sealTx": {
-            "txHash": "98e44b64e41a9c7c587a0be8a59a769ac34485c6f50a469554769bd4991db70b",
-            "slot": 131202736,
-            "action": "SealEpoch",
-            "itemCount": 1
-          },
-          "abortTx": {
-            "txHash": "8297c092743295905bf28ba2cdf9c5bbd6427df0291ba9d899aac7bd0f05780c",
-            "slot": 131203550,
-            "action": "AbortEpoch",
-            "itemCount": 1
-          },
-          "cancelAfterAbortTx": {
-            "txHash": "2b08234b3984f3dbcc0b4b9156bbb22c2e202c8375f27b6f0a14c4592246dc81",
-            "slot": 131203607,
-            "txBytes": 566,
-            "mem": "230518",
-            "steps": "81158922",
-            "feeLovelace": "307947"
-          }
-        },
-        {
           "id": "4D.2",
           "name": "Full Autonomous Tier-2 Epoch 1 (Deposit) & Epoch 2 (Full Redeem) Happy Paths",
           "epoch1Deposit": {
@@ -933,6 +902,38 @@
               "action": "CompleteEpoch",
               "itemCount": 1
             }
+          }
+        },
+        {
+          "id": "4D.3",
+          "name": "Permissionless Post-TTL AbortEpoch Under Real Preview Block Lag (Stranger idx=2)",
+          "strangerVkh": "85addd3989d280c28a2e7195858b524e06e2df2128c805d3392326be",
+          "sealedAt": "1797858722000",
+          "abortFloor": "1797858902000",
+          "submitTx": {
+            "txHash": "180b5a2c06290d49a33e526819c77aa8bff161d31f3b37ae9d0c7fe11dae9650",
+            "slot": 131202722,
+            "txBytes": 492
+          },
+          "sealTx": {
+            "txHash": "98e44b64e41a9c7c587a0be8a59a769ac34485c6f50a469554769bd4991db70b",
+            "slot": 131202736,
+            "action": "SealEpoch",
+            "itemCount": 1
+          },
+          "abortTx": {
+            "txHash": "8297c092743295905bf28ba2cdf9c5bbd6427df0291ba9d899aac7bd0f05780c",
+            "slot": 131203550,
+            "action": "AbortEpoch",
+            "itemCount": 1
+          },
+          "cancelAfterAbortTx": {
+            "txHash": "2b08234b3984f3dbcc0b4b9156bbb22c2e202c8375f27b6f0a14c4592246dc81",
+            "slot": 131203607,
+            "txBytes": 566,
+            "mem": "230518",
+            "steps": "81158922",
+            "feeLovelace": "307947"
           }
         },
         {
@@ -1025,8 +1026,9 @@
         {
           "id": "4E.2",
           "name": "CIP-113 Programmable Shares Preflight Check",
-          "status": "SKIPPED (no Preview CIP-113 core protocol deployment configured)",
-          "localUplcCoverage": "packages/testing/test/uplc-e2e.test.ts (full real Plutus V3 CIP-113 genesis, sync, async, claims & close)"
+          "status": "SKIPPED (requires external Cardano Foundation CIP-113 core protocol deployment on Preview)",
+          "skipRationale": "Cardano Foundation's external CIP-113 programmable-token core contracts were not deployed/configured on Preview during this run; all CVS-3 CIP-113 genesis, sync, async, partial-fill epoch, claim delivery, and close paths are exercised against real compiled Plutus V3 UPLC in local CI.",
+          "localUplcCoverage": "packages/testing/test/uplc-e2e.test.ts and packages/testing/test/epoch-uplc-e2e.test.ts"
         }
       ],
       "vaultId": "0d25d47651484cae8eb8178e11b5f1201f163611c65ee5dd84b12642",

@@ -17,12 +17,11 @@ Every transaction built by `CvsDeployer` unconditionally runs:
 # Network: preview | preprod | mainnet | custom
 CVS_NETWORK=preview
 
-# Provider Option A (Recommended): Kupmios (Kupo + Ogmios v6 — Demeter.run, self-hosted, or Yaci DevKit)
+# Primary Provider (Recommended): Kupmios (Kupo + Ogmios v6 — Demeter.run, self-hosted, or Yaci DevKit)
 OGMIOS_URL=ws://127.0.0.1:1337
 KUPO_URL=http://127.0.0.1:1442
 
-# Provider Option B: Self-hosted / local Blockfrost-compatible emulators ONLY (Dolos, Yaci Store, Ryo)
-# (Hosted Blockfrost is defunct; use Option A Kupmios or a local Blockfrost-compatible emulator)
+# Alternative Provider: Blockfrost-compatible API (Blockfrost, Dolos, Yaci Store, Ryo)
 # BLOCKFROST_URL=http://localhost:8080/api/v1
 # BLOCKFROST_PROJECT_ID=local-emulator
 
@@ -44,26 +43,26 @@ MANIFEST_PATH=deployments/preview.manifest.json
 
 ## 2. Step-by-Step Deployment Pipeline
 
-Run from the repository root:
+Run from the repository root. Either build once (`npm run build`) and invoke `npx cvs-deploy ...`, or run directly from TypeScript source with Node 24's workspace source condition (`node --conditions=@cvs/source packages/deploy/src/cli.ts ...`):
 
 ```bash
 # Phase 0 — Read-only dry-run (works completely offline without keys!)
-node packages/deploy/src/cli.ts plan --network preview
+node --conditions=@cvs/source packages/deploy/src/cli.ts plan --network preview
 
 # Phase 1 — Publish all 14 global unparameterized Plutus V3 reference scripts
 # (including managed_logic, cvs_vault_pricer, epoch_logic, and epoch_batch_logic)
 # Checkpoints manifest after every script; re-running skips already-live scripts.
-node packages/deploy/src/cli.ts publish-refs --network preview
+node --conditions=@cvs/source packages/deploy/src/cli.ts publish-refs --network preview
 
 # Phase 2 — Register all 11 global withdraw-zero stake credentials
 # (configGuard, requestGuard, claimScript, syncLogic, batchLogic, adminLogic, lifecycleLogic, managedLogic, cvsVaultPricer, epochLogic, epochBatchLogic)
-node packages/deploy/src/cli.ts register-scripts --network preview
+node --conditions=@cvs/source packages/deploy/src/cli.ts register-scripts --network preview
 
 # Phase 3 — Bootstrap curated Factory Registry (factory_mint + registry_guard)
-node packages/deploy/src/cli.ts init-factory --network preview --metadata-uri ipfs://cvs-factory-v1
+node --conditions=@cvs/source packages/deploy/src/cli.ts init-factory --network preview --metadata-uri ipfs://cvs-factory-v1
 
 # Phase 4a — Deploy a factory-registered CIP-68 hybrid ADA vault
-node packages/deploy/src/cli.ts deploy-vault \
+node --conditions=@cvs/source packages/deploy/src/cli.ts deploy-vault \
   --network preview \
   --mode cip68 \
   --vault-kind hybrid \
@@ -72,13 +71,17 @@ node packages/deploy/src/cli.ts deploy-vault \
   --factory
 
 # Phase 5 — Verify manifest hashes against plutus.json AND live on-chain UTxOs
-node packages/deploy/src/cli.ts verify --network preview --on-chain
+node --conditions=@cvs/source packages/deploy/src/cli.ts verify --network preview --on-chain
 
 # Phase 6 — Run live end-to-end deployment & on-chain verification
-node packages/deploy/src/cli.ts e2e --mode live --network preview --report deployments/preview-e2e-evidence.json
+node --conditions=@cvs/source packages/deploy/src/cli.ts e2e --mode live --network preview --report deployments/preview.e2e-report.json
 # (For offline full-stack Plutus V3 UPLC + Ogmios WS + Indexer + Keeper + reorg simulation, run the workspace test file:)
 node --conditions=@cvs/source --test packages/deploy/test/deploy-uplc-e2e.test.ts
 ```
+
+> **Blueprint Hash & Preview Manifest Notes:**
+> - **Canonical `blueprintHash` vs. Raw File SHA-256:** `DeploymentManifestV1.blueprintHash` is computed by `@cvs/deploy`'s `computeBlueprintHash()` as the SHA-256 digest of the canonical sorted-key minified JSON of `contracts/plutus.json` (`21277b547db72786fed502b3ad99a78d7b8e0ea87d6fc1d4127dedb8cbb133ba`). This intentionally differs from the raw file digest produced by `shasum -a 256 contracts/plutus.json` (`849aa61c74b45beb293bd09d7d86f6cb6fbd7a14f527a44db51bfa945b29a495`), which includes pretty-printing whitespace and original key order.
+> - **Preview Vault `networkDomain` Historical Note:** The existing hybrid ADA vault recorded in [`preview.manifest.json`](./preview.manifest.json) was deployed on Preview prior to the normative `computeNetworkDomain` update and therefore carries the legacy `02..02` 32-byte domain in its on-chain `configCbor`. All new vaults deployed by `CvsDeployer` derive `terms.networkDomain` normatively via `computeNetworkDomain()` (`CVS/NET/v3\0` + `networkMagic`).
 
 ---
 
@@ -102,7 +105,7 @@ To deploy a `Cip113Programmable` vault wired against an existing Cardano Foundat
    - Your vault's chosen `transferValidator` (reference script UTxO + registered stake credential) and programmable `sharePolicy` minting script (e.g. CIP-113 `issuance_mint` parameterized with `cip113_issuance(vaultId)`).
 3. **Deploy the CIP-113 vault:**
    ```bash
-   node packages/deploy/src/cli.ts deploy-vault \
+   node --conditions=@cvs/source packages/deploy/src/cli.ts deploy-vault \
      --network preview \
      --mode cip113 \
      --vault-kind async \
@@ -113,7 +116,7 @@ To deploy a `Cip113Programmable` vault wired against an existing Cardano Foundat
      --cip113-share-policy <56-hex-char sharePolicy> \
      --cip113-transfer-validator <56-hex-char transferValidator>
    ```
-   - `CvsDeployer.deployVault` deterministically parameterizes `vault_mint(seed)` and `cip113_issuance(vaultId)` via pure-TS `@cvs/schemas`, registers `cip113_issuance` (and `vaultId` stake credential if `underlyingCip113` is set), and records `cip113IssuancePolicy`, `cip113IssuanceRef`, and `cip113Protocol` in the manifest.
+   - `CvsDeployer.deployVault` deterministically parameterizes `vault_mint(seed)` and `cip113_issuance(vaultId)` via `@cvs/schemas` (`@lucid-evolution/uplc` WASM), registers `cip113_issuance` (and `vaultId` stake credential if `underlyingCip113` is set), and records `cip113IssuancePolicy`, `cip113IssuanceRef`, and `cip113Protocol` in the manifest.
    - Note: Cardano evaluates withdrawals before certificates in a single transaction, so if using `atomicRegistryInsert: true` during genesis, pre-register the deterministic `cip113_issuance(vaultId)` stake credential in a prior transaction (or use `registerIssuanceLogic: true` at genesis followed by registry insertion).
 
 ---
@@ -143,7 +146,7 @@ For 100% realistic local Conway node + ledger rules + Ogmios + Kupo + Blockfrost
    ```
 4. **Run the full live pipeline locally:**
    ```bash
-   node packages/deploy/src/cli.ts plan --network custom
-   node packages/deploy/src/cli.ts e2e --mode live --network custom --report deployments/yaci-e2e.json
-   node packages/deploy/src/cli.ts verify --network custom --on-chain
+   node --conditions=@cvs/source packages/deploy/src/cli.ts plan --network custom
+   node --conditions=@cvs/source packages/deploy/src/cli.ts e2e --mode live --network custom --report deployments/yaci-e2e.json
+   node --conditions=@cvs/source packages/deploy/src/cli.ts verify --network custom --on-chain
    ```

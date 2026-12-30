@@ -1,8 +1,22 @@
 {
-  "name": "cardano-vault-standard",
+  "name": "cardano-tokenized-vault-standard",
   "private": true,
   "version": "0.1.0",
+  "description": "Cardano Tokenized Vault Standard (CVS-3): Plutus V3 contracts, TypeScript SDKs, indexer, keeper, deployer, and isolated protocol adapters",
+  "author": "Steer Protocol",
+  "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "homepage": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SteerProtocol/cardano-tokenized-vault-standard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SteerProtocol/cardano-tokenized-vault-standard/issues"
+  },
   "workspaces": [
     "packages/*",
     "adapters/*"
@@ -10,6 +24,7 @@
   "scripts": {
     "test": "node --conditions=@cvs/source --test 'packages/*/test/*.test.ts'",
     "test:dist": "node --test 'packages/*/test/*.test.ts'",
+    "test:contracts": "(cd contracts && aiken check) && (cd adapters/liqwid/contracts && aiken check) && (cd adapters/sundaeswap-v4/contracts && aiken check)",
     "test:live:preview": "LIVE_PREVIEW_E2E=1 node --conditions=@cvs/source --test --test-concurrency=1 'packages/testing/test/live/*.live.test.ts' 'adapters/*/test/live/*.live.test.ts'",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -b tsconfig.build.json",
@@ -22,6 +37,7 @@
     "test:adapters:dist": "node --test 'adapters/*/test/*.test.ts'",
     "verify:publish": "node scripts/verify-publish.mjs",
     "changeset": "changeset",
+    "version-packages": "changeset version",
     "gen:openapi": "openapi-typescript specs/openapi/cvs-api-v1.yaml -o packages/client/src/openapi.generated.ts",
     "db:generate": "drizzle-kit generate --config=packages/indexer/drizzle.config.ts"
   },
@@ -37,6 +53,5 @@
     "openapi-typescript": "^7.13.0",
     "publint": "^0.3.25",
     "typescript": "5.9.3"
-  },
-  "license": "Apache-2.0"
+  }
 }

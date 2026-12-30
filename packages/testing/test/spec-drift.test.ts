@@ -88,7 +88,13 @@ import {
   encodeValuationClaim,
   encodeValuationEnvelope,
   encodeVaultMintRedeemer,
+  loadCvsBlueprint,
 } from "@cvs/schemas";
+import {
+  GLOBAL_REF_SCRIPT_SPECS,
+  GLOBAL_WITHDRAW_ZERO_KEYS,
+  computeBlueprintHash,
+} from "@cvs/deploy";
 import { CARDANO_SLOT_CONFIGS, slotToPosixMs } from "@cvs/tx";
 import {
   CvsBlockIngestor,
@@ -2392,5 +2398,97 @@ describe("Workspace npm publishability manifest checks", () => {
       [],
       `Publishability manifest gate failed:\n  - ${violations.join("\n  - ")}`,
     );
+  });
+});
+
+// ----------------------------------------------------------------------------
+// 5. Deployment Manifest Schema & Blueprint Parity Gate
+// ----------------------------------------------------------------------------
+
+describe("Deployment manifest schema and blueprint parity", () => {
+  const MANIFEST_SCHEMA_PATH = join(REPO_ROOT, "deployments/manifest.schema.json");
+  const PREVIEW_MANIFEST_PATH = join(REPO_ROOT, "deployments/preview.manifest.json");
+  const CORE_BLUEPRINT_PATH = join(REPO_ROOT, "contracts/plutus.json");
+
+  it("validates deployments/preview.manifest.json against deployments/manifest.schema.json and contracts/plutus.json", () => {
+    const manifestSchema = JSON.parse(readFileSync(MANIFEST_SCHEMA_PATH, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const previewManifest = JSON.parse(readFileSync(PREVIEW_MANIFEST_PATH, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const blueprintRaw = readFileSync(CORE_BLUEPRINT_PATH, "utf8");
+    const blueprint = loadCvsBlueprint(blueprintRaw);
+
+    const ajv = new Ajv2020Ctor({ allErrors: true, strict: true });
+    addFormatsFn(ajv);
+    const validate = ajv.compile(manifestSchema);
+    const ok = validate(previewManifest);
+    assert.equal(
+      ok,
+      true,
+      `deployments/preview.manifest.json failed manifest.schema.json validation:\n${(validate.errors ?? [])
+        .map((e) => `  - ${e.instancePath || "/"}: ${e.message ?? e.keyword}`)
+        .join("\n")}`,
+    );
+
+    const expectedBlueprintHash = computeBlueprintHash(blueprintRaw);
+    assert.equal(
+      previewManifest["blueprintHash"],
+      expectedBlueprintHash,
+      "deployments/preview.manifest.json blueprintHash drifted from contracts/plutus.json",
+    );
+
+    // Verify all 14 global ref script hashes and compiled byte sizes against contracts/plutus.json
+    const globalRefScripts = previewManifest["globalRefScripts"] as Record<
+      string,
+      { scriptHash: string; sizeBytes: number }
+    >;
+    assert.equal(
+      Object.keys(globalRefScripts).length,
+      GLOBAL_REF_SCRIPT_SPECS.length,
+      `Expected ${GLOBAL_REF_SCRIPT_SPECS.length} globalRefScripts entries`,
+    );
+    const specByKey = new Map(GLOBAL_REF_SCRIPT_SPECS.map((s) => [s.key, s]));
+    for (const spec of GLOBAL_REF_SCRIPT_SPECS) {
+      const manifestEntry = globalRefScripts[spec.key];
+      assert.ok(manifestEntry !== undefined, `Missing globalRefScripts.${spec.key} in preview.manifest.json`);
+      const bpValidator = blueprint.validators.get(spec.validatorId);
+      assert.ok(bpValidator !== undefined, `Missing validator ${spec.validatorId} in contracts/plutus.json`);
+      assert.equal(
+        manifestEntry.scriptHash,
+        bpValidator.hash,
+        `globalRefScripts.${spec.key}.scriptHash drifted from contracts/plutus.json (${spec.validatorId})`,
+      );
+      assert.equal(
+        manifestEntry.sizeBytes,
+        bpValidator.sizeBytes,
+        `globalRefScripts.${spec.key}.sizeBytes drifted from contracts/plutus.json (${spec.validatorId})`,
+      );
+    }
+
+    // Verify all 11 registered withdraw-zero script hashes against contracts/plutus.json
+    const registered = previewManifest["registeredWithdrawScripts"] as Array<{
+      scriptName: string;
+      scriptHash: string;
+    }>;
+    assert.equal(
+      registered.length,
+      GLOBAL_WITHDRAW_ZERO_KEYS.length,
+      `Expected ${GLOBAL_WITHDRAW_ZERO_KEYS.length} registeredWithdrawScripts entries`,
+    );
+    const regByName = new Map(registered.map((r) => [r.scriptName, r.scriptHash]));
+    for (const key of GLOBAL_WITHDRAW_ZERO_KEYS) {
+      const spec = specByKey.get(key)!;
+      const bpValidator = blueprint.validators.get(spec.validatorId);
+      assert.ok(bpValidator !== undefined, `Missing validator ${spec.validatorId} in contracts/plutus.json`);
+      assert.equal(
+        regByName.get(key),
+        bpValidator.hash,
+        `registeredWithdrawScripts[${key}].scriptHash drifted from contracts/plutus.json (${spec.validatorId})`,
+      );
+    }
   });
 });

@@ -18,9 +18,9 @@ npm install @cvs/schemas @cvs/core
 
 ## Key Exports
 
-- **Datum & Redeemer Codecs:** Exact encode/decode helpers for `ConfigDatum`, `StateDatum` (DirectCustody & ManagedVault + `EpochState`), `RequestDatum`, `ClaimDatum`, `RegistryDatum`, `ValuationEnvelope` v2, and all withdraw-zero / spend / mint redeemers (`SyncLogicRedeemer`, `BatchLogicRedeemer`, `EpochLogicRedeemer`, `ManagedLogicRedeemer`, `AdminLogicRedeemer`, `LifecycleLogicRedeemer`, `VaultMintRedeemer`).
+- **Datum & Redeemer Codecs:** Exact encode/decode helpers for `ConfigDatum`, `StateDatum` (DirectCustody & ManagedVault + `EpochState`), `RequestDatum`, `ClaimDatum`, `RegistryDatum`, `ValuationEnvelope` (Valuation v1), and all withdraw-zero / spend / mint redeemers (`SyncLogicRedeemer`, `BatchLogicRedeemer`, `EpochLogicRedeemer`, `ManagedLogicRedeemer`, `AdminLogicRedeemer`, `LifecycleLogicRedeemer`, `VaultMintRedeemer`).
 - **CIP-68 Metadata:** Reference `(100)` / fungible `(333)` token name helpers and CIP-68 datum codecs.
-- **CIP-57 Blueprint & Parameterization:** `loadCvsBlueprint`, `moduleSetFromBlueprint(index, { enableEpoch })`, `applyVaultMint`, `applyCip113Issuance`, `applyFactoryMint`, `applyPullOracleValuation`.
+- **CIP-57 Blueprint & Parameterization:** `loadCvsBlueprint`, `moduleSetFromBlueprint(index, { enableSync?, enableAsync?, enableManaged?, enableEpoch?, batchLogic?, managedLogic?, epochLogic? })`, `applyVaultMint`, `applyCip113Issuance`, `applyFactoryMint`, `applyPullOracleValuation`.
 
 ## License
 

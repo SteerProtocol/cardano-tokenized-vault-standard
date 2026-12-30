@@ -2,10 +2,21 @@
 
 Zero-leakage Tier-1 strategy adapter and Mode 1 deterministic valuation provider connecting any CVS-3 `ManagedVault` to **Liqwid V2 `qToken` lending markets** (`qADA`, `qUSDM`, `qUSDC`, etc.) in a single atomic Conway transaction.
 
+## Runtime Profile & Bundler Notes
+
+- **Environment:** Node.js `>= 24.0.0` (ESM-only, `"sideEffects": false`). Uses `@cvs/core`, `@cvs/schemas` (`@lucid-evolution/uplc` WASM for UPLC blueprint parameterization), and `@cvs/tx` (`@laceio/cardano/core` Conway CBOR).
+- **Bundled Blueprint:** Ships compiled silent-trace Plutus V3 `contracts/plutus.json` (`liqwid_adapter.ak` `5,183 B`, `liqwid_valuation.ak` `4,860 B`, `31` Aiken checks). In browser/edge bundlers, pass imported `plutus.json` to `loadLiqwidBlueprint(plutusJson)` and enable standard WASM + Node polyfill bundling (`asyncWebAssembly` in Next.js, `vite-plugin-wasm` + `vite-plugin-node-polyfills` in Vite, or `nodejs_compat` in Cloudflare Workers).
+
+## Install
+
+```bash
+npm install @cvs/adapter-liqwid @cvs/tx @cvs/schemas @cvs/core
+```
+
 ## Architecture & Zero-Leakage Guarantee
 
-- **Strict Isolation (`CVS-ECOSYSTEM.md §7`):** All Liqwid-specific Plutus V3 Aiken validators (`contracts/`), pure-TS datum codecs, official v6 registry verification, GraphQL advisory reader, and ManagedVault tx builders live exclusively inside `adapters/liqwid/`. Neither `contracts/` nor `packages/` contains any Liqwid-specific code or dependencies.
-- **Acyclic Market Parameterization:** `liqwid_adapter.ak` is parameterized by `(LiqwidMarketConfig, expected_managed_logic)` and `liqwid_valuation.ak` by `LiqwidMarketConfig` (never `vault_id`), so a single deployed reference script pair serves every CVS-3 `ManagedVault` allocating into that Liqwid market while binding `liqwid_adapter` 1-to-1 to the canonical global `managed_logic`.
+- **Strict Isolation ([`CVS-ECOSYSTEM.md`](../../specs/CVS-ECOSYSTEM.md) / [`CVS-MANAGED.md`](../../specs/CVS-MANAGED.md)):** All Liqwid-specific Plutus V3 Aiken validators (`contracts/`), datum codecs, official v6 registry verification, GraphQL advisory reader, and ManagedVault tx builders live exclusively inside `adapters/liqwid/`. Neither `contracts/` nor `packages/` contains any Liqwid-specific code or dependencies.
+- **Acyclic Market Parameterization:** `liqwid_adapter.ak` (`5,183 B`) is parameterized by `(LiqwidMarketConfig, expected_managed_logic)` and `liqwid_valuation.ak` (`4,860 B`) by `LiqwidMarketConfig` (never `vault_id`), so a single deployed reference script pair serves every CVS-3 `ManagedVault` allocating into that Liqwid market while binding `liqwid_adapter` 1-to-1 to the canonical global `managed_logic`.
 - **Atomic Plutus V2 + V3 Co-Execution:**
   - `buildLiqwidAllocateTx` composes directly over `@cvs/tx`'s `buildAllocateTx`, executing CVS-3 Plutus V3 (`state_guard` + `managed_logic` + `liqwid_adapter`) alongside Liqwid's live Plutus V2 (`Action` spend + `QToken` mint) in **one Conway transaction**.
   - `buildLiqwidUnwindTx` composes directly over `@cvs/tx`'s `buildUnwindTx`, executing CVS-3 Plutus V3 (`state_guard` + `managed_logic` + `liqwid_adapter`) alongside Liqwid's live Plutus V2 (`Action` spend + `QToken` burn) in **one Conway transaction**.
@@ -38,9 +49,19 @@ Zero-leakage Tier-1 strategy adapter and Mode 1 deterministic valuation provider
 ## Verification Commands
 
 ```bash
+# Aiken checks + silent-trace build (31 checks)
+aiken check adapters/liqwid/contracts
+aiken build --trace-level silent adapters/liqwid/contracts
+
+# Build, typecheck, lint & run all adapter tests (dist/ and src/)
+npm run build
 npm run build:adapters
 npm run typecheck:adapters
 npm run lint:adapters
-npm run test:adapters
 npm run test:adapters:dist
+npm run test:adapters
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](./LICENSE).

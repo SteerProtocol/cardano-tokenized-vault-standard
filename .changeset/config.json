@@ -7,5 +7,5 @@
   "access": "public",
   "baseBranch": "main",
   "updateInternalDependencies": "patch",
-  "ignore": ["cardano-vault-standard", "@cvs/testing"]
+  "ignore": ["cardano-tokenized-vault-standard", "@cvs/testing"]
 }

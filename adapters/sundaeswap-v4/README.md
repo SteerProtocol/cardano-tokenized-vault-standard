@@ -1,6 +1,17 @@
 # `@cvs/adapter-sundaeswap-v4` — Isolated CVS-3 SundaeSwap V4 Reference Adapter
 
-Isolated Plutus V3 Tier-2 `PositionSlot` strategy adapter and Mode 1 CLMM valuation provider for **SundaeSwap V4** on Cardano, keeping `contracts/plutus.json` and the core browser/edge SDKs completely protocol-agnostic.
+Isolated Plutus V3 Tier-2 `PositionSlot` strategy adapter and Mode 1 CLMM valuation provider for **SundaeSwap V4** on Cardano, keeping `contracts/plutus.json` and the core browser/edge SDKs completely protocol-agnostic (see [`CVS-MANAGED.md`](../../specs/CVS-MANAGED.md) and [`CVS-ECOSYSTEM.md`](../../specs/CVS-ECOSYSTEM.md)).
+
+## Runtime Profile & Bundler Notes
+
+- **Environment:** Node.js `>= 24.0.0` (ESM-only, `"sideEffects": false`). Uses `@cvs/core`, `@cvs/schemas` (`@lucid-evolution/uplc` WASM for UPLC blueprint parameterization), and `@cvs/tx` (`@laceio/cardano/core` Conway CBOR).
+- **Bundled Blueprint:** Ships compiled silent-trace Plutus V3 `contracts/plutus.json` (`sundaeswap_v4_adapter.ak` `9,963 B`, `sundaeswap_v4_valuation.ak` `11,093 B`, `22` Aiken checks). In browser/edge bundlers, pass imported `plutus.json` to the blueprint loader and enable standard WASM + Node polyfill bundling (`asyncWebAssembly` in Next.js, `vite-plugin-wasm` + `vite-plugin-node-polyfills` in Vite, or `nodejs_compat` in Cloudflare Workers).
+
+## Install
+
+```bash
+npm install @cvs/adapter-sundaeswap-v4 @cvs/tx @cvs/schemas @cvs/core
+```
 
 ## Architecture
 
@@ -32,10 +43,10 @@ Authenticates a SundaeSwap V4 single-band CLMM `Pool` reference input (Pool NFT 
 - **Real Preview `order.spend` (`8a7ecdaf...`):** Does not use PV11 builtin `#88` (`dropList`), so **real Preview `order.spend` Cancel co-executes natively inside `aiken v1.1.22` `aiken tx simulate`** alongside CVS-3 `managed_logic` + `state_spend` + `sundaeswap_v4_adapter`.
 - **Full 7-Script Preview Pool Scoop:** SundaeSwap V4's pool action-100 modules (`concentrated_liquidity`, `fee_split`, `fairness`) use PV11 `dropList` (builtin `#88`). On Preview testnet, public SundaeSwap V4 scoopers fill orders asynchronously; for local full-scoop simulation, use a PV11 node (e.g. Yaci DevKit PV11 / Cardano node `11.2.2` + Aiken `>= 1.1.24`).
 
-## Commands
+## Verification Commands
 
 ```bash
-# Aiken checks + silent-trace build
+# Aiken checks + silent-trace build (22 checks)
 aiken check adapters/sundaeswap-v4/contracts
 aiken build --trace-level silent adapters/sundaeswap-v4/contracts
 
@@ -47,3 +58,7 @@ npm run lint:adapters
 npm run test:adapters:dist
 npm run test:adapters
 ```
+
+## License
+
+Apache-2.0 — see [LICENSE](./LICENSE).

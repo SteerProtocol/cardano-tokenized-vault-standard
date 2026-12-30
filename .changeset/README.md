@@ -18,4 +18,4 @@ npm run verify:publish
 npx changeset publish
 ```
 
-`cardano-vault-standard` (root workspace) and `@cvs/testing` (private UPLC test harness) are excluded via `ignore` in `config.json`.
+`cardano-tokenized-vault-standard` (root workspace) and `@cvs/testing` (private UPLC test harness) are excluded via `ignore` in `config.json`.

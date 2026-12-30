@@ -1,4 +1,4 @@
-# Cardano Vault Standard (CVS-3) — External Security Audit Handoff
+# Cardano Tokenized Vault Standard (CVS-3) — External Security Audit Handoff
 
 This document freezes the audit scope, deterministic Plutus V3 build artifacts, critical security invariants, and reproducible verification steps for the **CVS-3** implementation.
 
@@ -6,7 +6,7 @@ This document freezes the audit scope, deterministic Plutus V3 build artifacts, 
 
 ## 1. Audit Scope & Architecture Freeze
 
-- **Protocol Wire Standard:** `CVS-WIRE-3` (`specs/CVS-CORE.md`, `CVS-SYNC.md`, `CVS-ASYNC.md`, `CVS-MANAGED.md`, `CVS-ECOSYSTEM.md`, `specs/vectors/wire.cddl`, `specs/vectors/schema.json`, `specs/openapi/cvs-api-v1.yaml`).
+- **Protocol Wire Standard:** `CVS-WIRE-3` (`specs/CVS-CORE.md`, `specs/CVS-SYNC.md`, `specs/CVS-ASYNC.md`, `specs/CVS-MANAGED.md`, `specs/CVS-ECOSYSTEM.md`, `specs/vectors/wire.cddl`, `specs/vectors/schema.json`, `specs/openapi/cvs-api-v1.yaml`).
 - **Compiler Toolchain:** **Aiken `v1.1.22+39d6b04`** (`plutusVersion: v3`, `Apache-2.0`), built with `aiken build --trace-level silent`.
 - **On-Chain Scope (`22` Unique Compiled Plutus V3 Validators across `3` Isolated Projects, `758` Aiken Unit/Property Checks):**
   1. **Core CVS-3 (`contracts/`, `18` validators / `54` handlers / `705` checks):**
@@ -18,10 +18,11 @@ This document freezes the audit scope, deterministic Plutus V3 build artifacts, 
      - `liqwid_adapter` (custody & withdraw-zero adapter pinned to `expected_managed_logic`), `liqwid_valuation` (Mode 1 `AssetPrice` + `PortfolioNAV`).
   3. **SundaeSwap V4 Tier-2 `PositionSlot` Reference Adapter (`adapters/sundaeswap-v4/contracts/`, `2` validators / `8` handlers / `22` checks):**
      - `sundaeswap_v4_adapter` (multi-purpose `withdraw`/`mint`/`spend`/`publish` Slot Beacon NFT adapter covering all 8 Buy/Sell/Cancel/Repost/Liquidate flows + permissionless post-deadline recovery), `sundaeswap_v4_valuation` (orientation-safe single-band CLMM Mode 1 `AssetPrice` + cumulative multi-slot `PortfolioNAV`).
-- **Off-Chain Scope (`9` Publishable TypeScript Packages + `1` Private UPLC Harness):**
-  - Browser/Edge-Pure SDKs: `@cvs/core`, `@cvs/schemas`, `@cvs/client`, `@cvs/tx` (pre-signing 13-check Conway CBOR verifier).
-  - Node Daemons & Deployment CLI: `@cvs/indexer` (`cvs-indexer`), `@cvs/keeper` (`cvs-keeper`), `@cvs/deploy` (`cvs-deploy`).
+- **Off-Chain Scope (`10` Workspace Packages: `9` Publishable + `1` Private UPLC Harness):**
+  - Browser/Edge SDKs (zero server-only Node APIs): `@cvs/core` & `@cvs/client` (pure zero-WASM TypeScript), `@cvs/schemas` (UPLC parameterization via `@lucid-evolution/uplc` WASM), and `@cvs/tx` (`@laceio/cardano/core` Conway CBOR + 13-check pre-signing verifier).
+  - Node 24 Daemons & Deployment CLI: `@cvs/indexer` (`cvs-indexer`), `@cvs/keeper` (`cvs-keeper`), `@cvs/deploy` (`cvs-deploy`).
   - Isolated Adapter SDKs: `@cvs/adapter-liqwid`, `@cvs/adapter-sundaeswap-v4`.
+  - Private Verification Harness: `@cvs/testing` (`private: true`).
 
 ---
 
@@ -31,7 +32,8 @@ All blueprints below are reproducible byte-for-byte with `aiken build --trace-le
 
 ### 2.1 Core CVS-3 (`contracts/plutus.json`)
 
-- **SHA-256:** `4926fe9aa13d86ac419c99d4937ea08eaa1f8f625e23aa5c83f674d6ff8801e7`
+- **Raw File SHA-256 (`shasum -a 256 contracts/plutus.json`):** `849aa61c74b45beb293bd09d7d86f6cb6fbd7a14f527a44db51bfa945b29a495`
+- **Canonical `blueprintHash` (`@cvs/deploy` `computeBlueprintHash()`, sorted-key minified JSON):** `21277b547db72786fed502b3ad99a78d7b8e0ea87d6fc1d4127dedb8cbb133ba` (differs from the raw-file SHA-256 because `@cvs/deploy` canonicalizes JSON key ordering and strips pretty-print whitespace before hashing).
 - **Validators:** `18` (`54` handlers) | **Aiken Checks:** `705`
 
 | Validator | Params | Handlers | Silent Size | Script Hash (Unparameterized) |
@@ -57,7 +59,7 @@ All blueprints below are reproducible byte-for-byte with `aiken build --trace-le
 
 ### 2.2 Liqwid V2 Reference Adapter (`adapters/liqwid/contracts/plutus.json`)
 
-- **SHA-256:** `65318ae632648e9436bf2f04c46d8ee120322025a1cb08b9f793f334ad3f2436`
+- **Raw File SHA-256:** `65318ae632648e9436bf2f04c46d8ee120322025a1cb08b9f793f334ad3f2436`
 - **Validators:** `2` (`6` handlers) | **Aiken Checks:** `31`
 
 | Validator | Params | Handlers | Silent Size | Script Hash (Unparameterized) |
@@ -67,7 +69,7 @@ All blueprints below are reproducible byte-for-byte with `aiken build --trace-le
 
 ### 2.3 SundaeSwap V4 Reference Adapter (`adapters/sundaeswap-v4/contracts/plutus.json`)
 
-- **SHA-256:** `afa03df9d38b4348755e3075a22d489f8ec3a40042bc457de9f2d4f04fc854c5`
+- **Raw File SHA-256:** `afa03df9d38b4348755e3075a22d489f8ec3a40042bc457de9f2d4f04fc854c5`
 - **Validators:** `2` (`8` handlers) | **Aiken Checks:** `22`
 
 | Validator | Params | Handlers | Silent Size | Script Hash (Unparameterized) |
@@ -79,10 +81,10 @@ All blueprints below are reproducible byte-for-byte with `aiken build --trace-le
 
 ## 3. Worst-Case ExUnits Budgets & Batch Caps
 
-See [contracts/BUDGETS.md](./contracts/BUDGETS.md) for full real-UPLC (`aiken tx simulate`) per-transaction memory and CPU measurements against Cardano mainnet limits (`14,000,000` mem / `10,000,000,000` steps):
+See [contracts/BUDGETS.md](../contracts/BUDGETS.md) for full real-UPLC (`aiken tx simulate`) per-transaction memory and CPU measurements against Cardano mainnet limits (`14,000,000` mem / `10,000,000,000` steps):
 
-- **Reference-Script Headroom:** Largest validator is `batch_logic.ak` (`15,416 B`, leaving `~661–688 B` tx-size headroom under `16,384 B`); second largest is `managed_logic.ak` (`15,406 B`), third is `epoch_batch_logic.ak` (`14,992 B`).
-- **Safe Batch Caps:** CIP-68 Tier-1/Tier-2 max safe batch is `12` requests (recommended operational cap `8–10`); CIP-113 programmable share batches should be capped at `3–4` requests per transaction due to companion programmable-logic overhead.
+- **Reference-Script Headroom:** Largest validator is `batch_logic.ak` (`15,416 B`, leaving `661 B` Base+Base / `717 B` Enterprise tx-size headroom under `16,384 B`); second largest is `managed_logic.ak` (`15,406 B`), third is `epoch_batch_logic.ak` (`14,992 B`).
+- **Safe Batch Caps:** CIP-68 Tier-1/Tier-2 max safe batch is `12` / `10` requests respectively (recommended operational cap `8–10` Tier-1, `6–8` Tier-2); CIP-113 programmable share batches should be capped at `3–4` Tier-1 / `2–3` Tier-2 requests per transaction due to companion programmable-logic overhead.
 
 ---
 
@@ -101,7 +103,7 @@ Auditors should pay highest attention to the following cross-validator and off-c
    - `LockEpochReady` enforces fee-protected solvency (`owed_fees_post + g <= idle_assets`) and Mode 1/3 valuation freshness + `strategy_nonce` binding.
    - `epoch_batch_logic` enforces exact pro-rata scaling (`floor(requested * fill_num / fill_den)`) and preserves remainder UTxOs (including CIP-113 4-output escrow splits).
 4. **Valuation v1 Freshness & External Dependency Invalidation (`pull_oracle_valuation`, `cvs_vault_pricer`, `@cvs/indexer`):**
-   - Mode 2/3 `ValuationEnvelope` preimages are domain-separated (`CVS-VAL-v2`), bound to `vault_id`, `strategy_nonce`, `valid_from`/`valid_to`, and threshold Ed25519 committee keys.
+   - Mode 2/3 **Valuation v1** (`ValuationEnvelope`) preimages are domain-separated (`CVS/NAV/EXT/v3\0` and `CVS/NAV/EPOCH/v3\0`, bound to `terms.network_domain` derived with `CVS/NET/v3\0`), bound to `vault_id`, `strategy_nonce`, `valid_from`/`valid_to`, and threshold Ed25519 committee keys.
    - `@cvs/indexer` tracks `nav_snapshot_deps` and `spent_nav_dep_utxos` rollback-safely so any external UTxO movement immediately invalidates cached snapshots.
    - `sundaeswap_v4_valuation` enforces orientation-safe CLMM math, cumulative multi-slot liquidation impact capped by reserves, `band_config_hash`/`fee_config_hash` pinning, and `uqty_max` cumulative overflow protection.
 5. **Permissionless Liveness & Anti-Deadlock Guarantees:**
@@ -111,7 +113,7 @@ Auditors should pay highest attention to the following cross-validator and off-c
    - `sundaeswap_v4_adapter`: permissionless post-deadline order cancellation/recovery (Flow 7) and `Impaired`/`Closing` Buy-receipt liquidation (Flow 7b), resilient to filler dust and `reference_script` attachment DoS.
 6. **Pre-Signing Client & Keeper Protection (`@cvs/tx` `verifier.ts`, `@cvs/keeper`):**
    - All wallet and keeper builders pass through the 13-check Conway CBOR pre-signing verifier (`verifyWalletEffects`) and cryptographic post-signing witness binding (`verifySignedWitnessBinding`).
-   - Browser/edge SDKs (`@cvs/core`, `@cvs/schemas`, `@cvs/client`, `@cvs/tx`) contain zero Node built-ins and zero WASM (enforced in CI by `spec-drift.test.ts`).
+   - Browser/edge SDKs (`@cvs/core`, `@cvs/schemas`, `@cvs/client`, `@cvs/tx`) contain zero server-only Node.js built-ins (enforced in CI by Biome `noNodejsModules` and `tsconfig.build.json` `"types": []`). `@cvs/core` and `@cvs/client` are pure zero-WASM TypeScript; `@cvs/schemas` uses `@lucid-evolution/uplc` WASM for blueprint parameterization, and `@cvs/tx` builds on `@cvs/schemas` and `@laceio/cardano/core`.
 
 ---
 
@@ -147,9 +149,3 @@ Optional PostgreSQL integration verification (in addition to in-process `@electr
 ```bash
 CVS_TEST_POSTGRES_URL="postgres://postgres:cvs_ci_password@127.0.0.1:5432/cvs_test" npm test
 ```
-
----
-
-## 6. Repository Promotion & Legacy Archive Reference
-
-The CVS-3 implementation has been promoted from `greenfield/` to the repository root (with CI moved to `.github/workflows/ci.yml` and all 9 workspace `package.json` manifests updated to root `repository.directory` / `homepage` paths). Pre-promotion legacy root artifacts (`aiken.toml`, `validators/`, `lib/`, `whitepaper/` CTVS-1/2, `reference/`, `docs/`) are preserved on local archive tag `legacy-v0-pre-cvs3-cutover` (`archive/legacy-v0`).

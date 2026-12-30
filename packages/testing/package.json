@@ -3,7 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "description": "Real Plutus V3 UPLC evaluation harness (via native aiken tx simulate) and spec-drift verification for Cardano Vault Standard (CVS-WIRE-3)",
+  "author": "Steer Protocol",
   "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "test": "node --conditions=@cvs/source --test 'test/*.test.ts'"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

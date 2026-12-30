@@ -4,7 +4,7 @@ Autonomous keeper workers, fault-isolated `KeeperRunner`, and production `cvs-ke
 
 ## Runtime Profile
 
-- **Environment:** Node.js `>= 24.0.0` (ESM-only, zero WASM).
+- **Environment:** Node.js `>= 24.0.0` (ESM-only; uses `@cvs/schemas` / `@cvs/tx` and `@blaze-cardano/sdk` for live transaction building and UPLC parameterization).
 - **Architecture:** Connects to `@cvs/indexer` via `@cvs/client` (zero direct DB access) and submits transactions through `@cvs/tx`'s `TxAdapter` (live `@blaze-cardano/sdk` + `@cardano-ogmios/client` in daemon mode), enforcing pre-signing Conway CBOR verification on every action.
 
 ## Install
@@ -18,7 +18,7 @@ npm install @cvs/keeper
 - **`SettleBatchWorker`:** Settles Tier-1 full-fill async batches and Tier-2 `EpochReady` pro-rata batches.
 - **`ClaimDeliveryWorker`:** $O(N)$ `FundedClaim` and `DirectDelivery` payout automation.
 - **`ExpiryRecoveryWorker`:** Permissionless post-deadline request & CIP-113 escrow recovery.
-- **`PullOracleNavPublisher`:** Signs Mode 2/3 `ValuationEnvelope` v2 payloads (WebCrypto Ed25519) and publishes via `CvsClient.publishNavSnapshot`, refreshing on external-UTxO invalidations.
+- **`PullOracleNavPublisher`:** Signs Mode 2/3 `ValuationEnvelope` (Valuation v1) payloads (via `@noble/curves/ed25519` for raw 32-byte keys or WebCrypto `SubtleCrypto` for `CryptoKey`/PKCS#8 keys) and publishes via `CvsClient.publishNavSnapshot`, refreshing on external-UTxO invalidations.
 - **`FeeCollectorWorker`:** Sweeps accrued fees and executes permissionless circuit-breaker / insolvency downgrades when virtual NAV breaches bounds.
 - **`EpochKeeperWorker`:** Drives Tier-2 epoch transitions (`Open -> Sealed -> Realizing -> Ready -> Open`, plus permissionless `AbortEpoch` anti-deadlock).
 - **`KeeperRunner`:** Fault-isolated tick scheduler with race-free `stopAndDrain()`.

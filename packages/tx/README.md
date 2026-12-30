@@ -9,6 +9,7 @@ Transaction builder suite, Conway CBOR canonical encoder/decoder, Blaze adapter 
   - **Next.js:** enable `config.experiments = { ...config.experiments, asyncWebAssembly: true, layers: true }` and client `resolve.fallback` for `{ fs: false, net: false, tls: false }`.
   - **Vite:** enable `vite-plugin-wasm`, `vite-plugin-top-level-await`, and `vite-plugin-node-polyfills`.
   - **Cloudflare Workers:** set `compatibility_flags = ["nodejs_compat"]` in `wrangler.toml`.
+- **`@laceio/cardano` Version Pin:** `@cvs/tx` intentionally pins `"@laceio/cardano": "0.2.0-canary.6"` because npm `latest` is still `0.1.1` and `0.2.0` stable (which adds Conway/Dijkstra CBOR support used by `@laceio/cardano/core`) has not yet been published. Once `@laceio/cardano@0.2.0` stable is released, this pin will be promoted to the stable semver range.
 
 ## Install
 

@@ -1,11 +1,16 @@
 {
   "name": "@cvs/schemas",
   "version": "0.1.0",
-  "description": "CVS-WIRE-3 exact PlutusData datum/redeemer codecs (Tags 0..7, wire.cddl §5.1–§5.10), CIP-68 metadata, and CIP-57 blueprint loader.",
+  "description": "CVS-WIRE-3 exact PlutusData datum/redeemer codecs (Tags 0..7, wire.cddl §5.1–§5.10), CIP-68 metadata, and CIP-57 blueprint loader",
+  "author": "Steer Protocol",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "test": "node --conditions=@cvs/source --test 'test/*.test.ts'"
+  },
   "files": [
     "dist",
     "src"

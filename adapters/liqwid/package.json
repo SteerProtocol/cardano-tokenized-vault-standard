@@ -2,10 +2,18 @@
   "name": "@cvs/adapter-liqwid",
   "version": "0.1.0",
   "description": "Isolated CVS-3 Liqwid V2 qToken reference adapter (Plutus V3 adapter + valuation validators, v6 registry loader, ManagedVault tx builders)",
+  "author": "Steer Protocol",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "test": "node --conditions=@cvs/source --test 'test/*.test.ts'"
+  },
   "files": [
     "dist",
     "src",

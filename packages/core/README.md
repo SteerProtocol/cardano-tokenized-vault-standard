@@ -19,7 +19,7 @@ npm install @cvs/core
 - **Vault Accounting & Math (`math.ts`):** Exact `bigint` virtual-offset ERC-4626 conversions (`quoteDeposit`, `quoteMint`, `quoteWithdraw`, `quoteRedeem`), management/performance fee crystallization, signed equity / insolvency math, and Tier-2 pro-rata epoch scaling (`calcPartialFillSplit`, `validateLockEpochReadyBounds`).
 - **Bounded CBOR (`cbor.ts`):** Non-recursive `PlutusData` encoder/decoder (`encodePlutusData`, `decodePlutusData`, `encodePlutusDataHex`, `decodePlutusDataHex`, `pdConstr`, `pdInt`, `pdBytes`, `pdList`, `pdMap`) and hex utilities (`bytesToHex`, `hexToBytes` backed by `@noble/hashes/utils.js`).
 - **Crypto & Encoding (`blake2b.ts`, `hash.ts`, `bech32.ts`):** `blake2b`, `blake2b224`, `blake2b224Hex`, `blake2b256`, `blake2b256Hex`, `sha256`, `sha256Hex`, `hmacSha256`, `hmacSha256Hex`, `bech32Encode`, `bech32Decode` (supports Cardano CIP-19 addresses `> 90` chars up to a bounded `1023`-char ceiling).
-- **Opaque Projectors (`projections.ts`):** `projectRequestRecovery` (opaque-body `RequestDatum` recovery projection matching `CVS-ASYNC.md`) and `projectValuationClaims` (opaque-evidence `ValuationEnvelope` v2 claim projection).
+- **Opaque Projectors (`projections.ts`):** `projectRequestRecovery` (opaque-body `RequestDatum` recovery projection matching `CVS-ASYNC.md`) and `projectValuationClaims` (opaque-evidence `ValuationEnvelope` claim projection for Valuation v1).
 - **Domain Types & Constants (`types.ts`, `constants.ts`):** `CVS_MAGIC_HEX`, `CVS_WIRE_VERSION`, `StateDatum`, `ConfigDatum`, `EpochState`, `ValuationEnvelope`, `RoleAuth`, and 128-bit bounds validators (`validUQty`, `validSQty`, `validPosixMs`).
 
 ## License

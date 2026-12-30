@@ -4,7 +4,7 @@ Production DB-backed Cardano Vault Indexer, OpenAPI 3.1 HTTP server, Ogmios v6 C
 
 ## Runtime Profile
 
-- **Environment:** Node.js `>= 24.0.0` (ESM-only, zero WASM in runtime dependencies).
+- **Environment:** Node.js `>= 24.0.0` (ESM-only; inherits `@lucid-evolution/uplc` WASM transitively via `@cvs/schemas` / `@cvs/tx`).
 - **Storage Backends:** Unified async `IndexerStore` supporting both **SQLite** (built-in `node:sqlite`, dev/local) and **PostgreSQL** (`drizzle-orm` + `postgres.js`, `16` normalized tables, `NUMERIC(39,0)`/`BIGINT`, `REPEATABLE READ READ ONLY` snapshot reads, advisory-locked writes, bounded `k=2160` rollback undo log).
 
 ## Install

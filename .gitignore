@@ -13,4 +13,8 @@ node_modules/
 **/*.tsbuildinfo
 .turbo/
 coverage/
+*.tgz
+*.db
+*.sqlite*
+*.log
 .DS_Store

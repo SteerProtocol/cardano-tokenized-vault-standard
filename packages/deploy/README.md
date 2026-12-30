@@ -4,7 +4,7 @@ Idempotent 4-phase deployment orchestrator (`CvsDeployer`), `zod`-validated depl
 
 ## Runtime Profile
 
-- **Environment:** Node.js `>= 24.0.0` (ESM-only, zero WASM, zero dependency on private workspace packages).
+- **Environment:** Node.js `>= 24.0.0` (ESM-only; uses `@cvs/schemas` / `@cvs/tx` and `@blaze-cardano/sdk`, zero dependency on private workspace packages).
 
 ## Install
 
