@@ -565,7 +565,7 @@ test rebalance_cross_adapter_ok() {
   run_managed(tx, Rebalance { adapter_hash: h_adapter_a, closed_slot_id: Some(slot_id_1), new_slot: Some(s_b) })
 }
 
-test rebalance_cross_adapter_missing_dest_withdraw_fails() fail {
+test rebalance_cross_adapter_rejects_missing_dest_withdraw() fail {
   let terms = base_terms(500, 0, 0, False, False)
   let s_a = PositionSlot { slot_id: slot_id_1, adapter_hash: h_adapter_a, deployed_principal: 40_000, deadline_posix_ms: None }
   let s_b = PositionSlot { slot_id: slot_id_2, adapter_hash: h_adapter_b, deployed_principal: 40_000, deadline_posix_ms: None }
@@ -598,7 +598,7 @@ test checkpoint_cb_trip_rejects_writing_breaching_deployed_value() fail {
   run_managed(tx, CheckpointNAV { fee_claim: None })
 }
 
-test checkpoint_impaired_manager_cb_breach_fails() fail {
+test checkpoint_impaired_rejects_manager_cb_breach() fail {
   let terms = base_terms(500, 0, 0, False, False)
   let st_in = mk_state(10, 50_000, 100_000, 2_000_000, Impaired, None, None, mk_ms(7, 50_000, 0, 101_000, 101_000, []), None)
   let st_out = mk_state(11, 50_000, 100_000, 2_000_000, Impaired, None, None, mk_ms(7, 30_000, 0, 81_000, 101_000, []), None)

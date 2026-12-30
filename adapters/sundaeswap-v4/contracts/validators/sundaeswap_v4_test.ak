@@ -1,6 +1,6 @@
 /// Comprehensive Aiken unit tests for the isolated SundaeSwap V4 Tier-2 `PositionSlot`
 /// reference adapter (`sundaeswap_v4_adapter.ak`) and Mode 1 CLMM valuation provider
-/// (`sundaeswap_v4_valuation.ak`), covering Round-1 remediations C-1, C-2, C-3, H-1, M-1, M-2, L-1..L-3.
+/// (`sundaeswap_v4_valuation.ak`).
 
 use aiken/builtin
 use aiken/interval.{Finite, Interval, IntervalBound}
@@ -22,7 +22,7 @@ use sundaeswap_v4/types.{
 use sundaeswap_v4_adapter
 use sundaeswap_v4_valuation
 
-// Real Preview SundaeSwap V4 ADA/USDr constants from `v4-usdr-preview.json`.
+// Real Preview SundaeSwap V4 ADA/USDr constants from `test/fixtures/preview-v4-usdr.json`.
 const preview_pool_script: ScriptHash =
   #"f577d24cfa393efdb85482554acbdd5082f99acba9c17eab916cf87a"
 
@@ -416,7 +416,7 @@ fn mk_pool_ref_input(res_ada: Int, res_usdr: Int) -> Input {
 }
 
 // =========================================================================
-// 1. Preview CLMM Math, Orientation (C-1), and Codec Parity Tests
+// 1. Preview CLMM Math, Pool Orientation, and Codec Parity Tests
 // =========================================================================
 
 test preview_clmm_quote_matches_fixture() {
@@ -445,7 +445,7 @@ test preview_clmm_quote_matches_fixture() {
   lovelace_out == 9_801_185
 }
 
-/// C-1 regression: when `underlying` is `balances[1]` (USDM) and `target` is `balances[0]` (USDr),
+/// When `underlying` is `balances[1]` (USDM) and `target` is `balances[0]` (USDr),
 /// `load_pool_reserves` preserves canonical `(res0, res1)` order and `clmm_quote_target_to_underlying`
 /// uses `a_to_b` (not `b_to_a`), avoiding the 46% curve inversion bug!
 test reversed_pool_orientation_native_underlying_prices_exact_curve() {
@@ -551,7 +551,7 @@ test preview_basic_order_roundtrip() {
 }
 
 // =========================================================================
-// 2. Adapter Positive Lifecycle Tests (All Flows incl. C-2 & C-3)
+// 2. Adapter Positive Lifecycle Tests
 // =========================================================================
 
 test adapter_buy_hop1_allocate_passes() {
@@ -647,7 +647,7 @@ test adapter_buy_hop1_allocate_passes() {
   )
 }
 
-/// C-3 regression: a griefed Buy receipt carrying a dust native token + reference_script still reconciles!
+/// A griefed Buy receipt carrying a dust native token + reference_script still reconciles.
 test adapter_buy_hop2a_griefed_receipt_dust_and_refscript_passes() {
   let cfg = ada_config()
   let sid = protocol.derive_slot_id(test_state_ref)
@@ -739,7 +739,7 @@ test adapter_buy_hop2a_griefed_receipt_dust_and_refscript_passes() {
   )
 }
 
-/// C-2 regression: Flow 7b — Scooped Buy Receipt liquidated directly to Sell Order via `Unwind(0, Some, Some)`!
+/// Scooped Buy receipt liquidated directly to a Sell order via `Unwind(0, Some, Some)`.
 test adapter_buy_receipt_liquidate_to_sell_order_passes() {
   let cfg = ada_config()
   let old_sid =
@@ -944,7 +944,7 @@ test adapter_buy_hop2b_cancel_and_sell_hop2b_healthy_cancel_pass() {
       Script(test_adapter_hash),
       tx_buy_cancel,
     )
-  // Flow 6: Sell Hop 2b healthy cancel via Rebalance(Some(sid), None)
+  // Healthy Sell order cancel (Hop 2b) via Rebalance(Some(sid), None)
   let sell_st =
     SundaeV4SlotState {
       direction: dir_sell,
@@ -1114,7 +1114,7 @@ test adapter_sell_hop1_hop2a_and_repost_pass() {
       Script(test_adapter_hash),
       tx1,
     )
-  // Sell Hop 2a with griefed dust token (C-3)
+  // Sell order fill sweep (Hop 2a) with griefed dust token
   let sell_rec_in =
     Input {
       output_reference: test_source_ref,
@@ -1658,7 +1658,7 @@ test adapter_publish_returns_false() {
 }
 
 // =========================================================================
-// 4. Mode 1 CLMM Valuation Tests (Cumulative Impact H-1, M-1, M-2, L-1)
+// 4. Mode 1 CLMM Valuation Tests (Cumulative Impact, Caps, Fee Config & Slot Uniqueness)
 // =========================================================================
 
 fn mk_envelope_d(claims: List<Data>) -> Data {
@@ -1698,7 +1698,7 @@ fn mk_portfolio_claim_d(gross: Int, valid_from: Int, valid_to: Int) -> Data {
   )
 }
 
-/// H-1 regression: cumulative CLMM price impact across Tier-1 + all 4 Tier-2 slot states
+/// Cumulative CLMM price impact across Tier-1 and all four Tier-2 slot states
 /// strictly prevents multi-slot splitting inflation!
 test valuation_asset_price_and_tier1_plus_all_4_slot_states_cumulative_pass() {
   let pcfg = preview_pool_config()
@@ -1916,7 +1916,7 @@ test valuation_asset_price_and_tier1_plus_all_4_slot_states_cumulative_pass() {
   )
 }
 
-/// R2-M-1 regression: `cum_target + target_delta > uqty_max` (unscooped Buy order with `min_out_qty = uqty_max`
+/// When `cum_target + target_delta > uqty_max` (unscooped Buy order with `min_out_qty = uqty_max`
 /// on top of Tier-1 target balance) must NOT crash `PortfolioNAV` — caps cleanly at physical pool reserve!
 test valuation_portfolio_nav_handles_cumulative_target_above_uqty_max() {
   let pcfg = preview_pool_config()
@@ -1988,7 +1988,7 @@ test valuation_portfolio_nav_handles_cumulative_target_above_uqty_max() {
   )
 }
 
-/// M-2 regression: PortfolioNAV caps out-of-band liquidation at physical reserve instead of crashing!
+/// PortfolioNAV caps out-of-band liquidation at physical pool reserve instead of crashing.
 test valuation_portfolio_nav_caps_out_of_band_exposure_at_pool_reserve() {
   let pcfg = preview_pool_config()
   // Huge USDr position well past band capacity (~22B USDr -> would exceed 5,009,999,999 lovelace without cap).
@@ -2020,7 +2020,7 @@ test valuation_portfolio_nav_caps_out_of_band_exposure_at_pool_reserve() {
   )
 }
 
-/// M-1 regression: tampered pool fee_config_hash is rejected!
+/// Tampered pool fee_config_hash is rejected.
 test valuation_rejects_mismatched_fee_config_hash() fail {
   let pcfg = preview_pool_config()
   let bad_pool =
@@ -2052,7 +2052,7 @@ test valuation_rejects_mismatched_fee_config_hash() fail {
   )
 }
 
-/// L-1 regression: duplicate `slot_id` in `StateDatum` is rejected!
+/// Duplicate `slot_id` in `StateDatum` is rejected.
 test valuation_rejects_duplicate_slot_id() fail {
   let pcfg = preview_pool_config()
   let acfg = ada_config()

@@ -1480,11 +1480,11 @@ test epoch_logic_rejects_publish() {
 }
 
 // ----------------------------------------------------------------------------
-// 6. Round-1 Audit Remediation Regressions ([H-1], [M-2], [L-1], [L-2], [L-3])
+// 6. Fee Encumbrance, Equity Drain, Execution Mode, & Timestamp Bound Regressions
 // ----------------------------------------------------------------------------
 
-test lock_epoch_ready_rejects_fee_encumbered_gross_redemption_h1() fail {
-  // [H-1]: idle = 2_000_000, owed_fees_post = 500_000, exit_bps = 500 (5%),
+test lock_epoch_ready_rejects_fee_encumbered_gross_redemption() fail {
+  // idle = 2_000_000, owed_fees_post = 500_000, exit_bps = 500 (5%),
   // e_pre = 9_500_000, s_0 = 10_000_000 -> x_lock = 9_501_000, y_lock = 10_001_000.
   // total_sealed_redemptions = 1_650_000, fill = 1/1 -> g = 1_567_508, f_out = 74_644, net_floor = 1_492_864.
   // exit_liquidity = 1_495_000 satisfies owed + exit_liq (1_995_000) <= idle (2_000_000),
@@ -1564,8 +1564,8 @@ test lock_epoch_ready_rejects_fee_encumbered_gross_redemption_h1() fail {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test lock_epoch_ready_rejects_fee_encumbered_exit_liquidity_h1() fail {
-  // [H-1]: owed_fees_post (500_000) + g (950_004) <= idle (2_000_000),
+test lock_epoch_ready_rejects_fee_encumbered_exit_liquidity() fail {
+  // owed_fees_post (500_000) + g (950_004) <= idle (2_000_000),
   // BUT owed_fees_post (500_000) + exit_liquidity (1_500_001) > idle (2_000_000) -> MUST reject!
   let terms = mk_terms(True, 0, 0, 0, 0, False, True, 600_000)
   let cfg_in = mk_cfg_input(terms, True)
@@ -1643,7 +1643,7 @@ test lock_epoch_ready_rejects_fee_encumbered_exit_liquidity_h1() fail {
 }
 
 test lock_epoch_ready_deposit_only_allows_owed_fees_gt_idle_ok() {
-  // [H-1] deposit-only preservation: total_sealed_redemptions == 0 MUST still succeed when owed_fees_post > idle_assets!
+  // Deposit-only preservation: total_sealed_redemptions == 0 MUST still succeed when owed_fees_post > idle_assets.
   let terms = mk_terms(True, 0, 0, 0, 0, False, True, 600_000)
   let cfg_in = mk_cfg_input(terms, True)
   let sref = ref_out(#"62", 0)
@@ -1718,8 +1718,8 @@ test lock_epoch_ready_deposit_only_allows_owed_fees_gt_idle_ok() {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test lock_epoch_ready_rejects_gross_gt_e_pre_after_drawdown_m2() fail {
-  // [M-2]: Post-drawdown ManagedVault: idle=1_000, gross=1_000, liab=500 -> e_pre=500, s_0=10_000, exit_bps=500.
+test lock_epoch_ready_rejects_gross_gt_e_pre_after_drawdown() fail {
+  // Post-drawdown ManagedVault: idle=1_000, gross=1_000, liab=500 -> e_pre=500, s_0=10_000, exit_bps=500.
   // x_lock=1_500, y_lock=11_000, total_sealed_redemptions=3_700, fill=1/1 -> g=504 > e_pre(500),
   // net_floor=480 <= exit_liquidity=490 < e_pre(500), owed(0)+g(504) <= idle(1_000).
   // ONLY g < e_pre || (g == e_pre && full_drain_ok) rejects this stall-inducing lock!
@@ -1769,8 +1769,8 @@ test lock_epoch_ready_rejects_gross_gt_e_pre_after_drawdown_m2() fail {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test lock_epoch_ready_rejects_gross_eq_e_pre_with_exit_bps_m2() fail {
-  // [M-2]: DirectCustody with exit_bps=100, e_pre=5_000_000, s_0=5_000_000, sealed_red=5_000_000, fill=1/1:
+test lock_epoch_ready_rejects_gross_eq_e_pre_with_exit_bps() fail {
+  // DirectCustody with exit_bps=100, e_pre=5_000_000, s_0=5_000_000, sealed_red=5_000_000, fill=1/1:
   // g = 5_000_000 == e_pre, net_floor = 4_950_495, exit_liquidity = 4_950_495 < e_pre!
   // full_drain_ok is False because effective_exit_bps == 100 != 0 -> MUST reject!
   let terms = mk_terms(False, 100, 0, 0, 0, False, True, 600_000)
@@ -1809,8 +1809,8 @@ test lock_epoch_ready_rejects_gross_eq_e_pre_with_exit_bps_m2() fail {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test lock_epoch_ready_rejects_degenerate_zero_s_fill_max_l3() fail {
-  // [L-3]: total_sealed_redemptions=100, fill_num=1, fill_den=101 -> s_fill_max=0 -> MUST reject!
+test lock_epoch_ready_rejects_degenerate_zero_s_fill_max() fail {
+  // total_sealed_redemptions=100, fill_num=1, fill_den=101 -> s_fill_max=0 -> MUST reject.
   let terms = mk_terms(False, 0, 0, 0, 0, False, True, 600_000)
   let cfg_in = mk_cfg_input(terms, False)
   let sref = ref_out(#"65", 0)
@@ -1846,8 +1846,8 @@ test lock_epoch_ready_rejects_degenerate_zero_s_fill_max_l3() fail {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test seal_epoch_rejects_deposits_when_async_entry_disabled_l1() fail {
-  // [L-1]: execution_modes = 9 (sync_entry | async_exit; async_entry bit 4 cleared) -> sd > 0 MUST reject!
+test seal_epoch_rejects_deposits_when_async_entry_disabled() fail {
+  // execution_modes = 9 (sync_entry | async_exit; async_entry bit 4 cleared) -> sd > 0 MUST reject.
   let base_t = mk_terms(False, 0, 0, 0, 0, False, True, 600_000)
   let terms = VaultTerms { ..base_t, execution_modes: 9 }
   let cfg_in = mk_cfg_input(terms, False)
@@ -1868,8 +1868,8 @@ test seal_epoch_rejects_deposits_when_async_entry_disabled_l1() fail {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test seal_epoch_rejects_redemptions_when_async_exit_disabled_l1() fail {
-  // [L-1]: execution_modes = 6 (sync_exit | async_entry; async_exit bit 8 cleared) -> sr > 0 MUST reject!
+test seal_epoch_rejects_redemptions_when_async_exit_disabled() fail {
+  // execution_modes = 6 (sync_exit | async_entry; async_exit bit 8 cleared) -> sr > 0 MUST reject.
   let base_t = mk_terms(False, 0, 0, 0, 0, False, True, 600_000)
   let terms = VaultTerms { ..base_t, execution_modes: 6 }
   let cfg_in = mk_cfg_input(terms, False)
@@ -1890,7 +1890,7 @@ test seal_epoch_rejects_redemptions_when_async_exit_disabled_l1() fail {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test seal_epoch_rejects_negative_tx_lower_l2() fail {
+test seal_epoch_rejects_negative_tx_lower() fail {
   let terms = mk_terms(False, 0, 0, 0, 0, False, True, 600_000)
   let cfg_in = mk_cfg_input(terms, False)
   let sref = ref_out(#"68", 0)
@@ -1910,7 +1910,7 @@ test seal_epoch_rejects_negative_tx_lower_l2() fail {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test seal_epoch_rejects_tx_lower_above_posix_ms_max_l2() fail {
+test seal_epoch_rejects_tx_lower_above_posix_ms_max() fail {
   let terms = mk_terms(False, 0, 0, 0, 0, False, True, 600_000)
   let cfg_in = mk_cfg_input(terms, False)
   let sref = ref_out(#"69", 0)
@@ -1931,7 +1931,7 @@ test seal_epoch_rejects_tx_lower_above_posix_ms_max_l2() fail {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test lock_epoch_ready_rejects_negative_tx_lower_l2() fail {
+test lock_epoch_ready_rejects_negative_tx_lower() fail {
   let terms = mk_terms(False, 0, 0, 0, 0, False, True, 600_000)
   let cfg_in = mk_cfg_input(terms, False)
   let sref = ref_out(#"6a", 0)
@@ -1967,7 +1967,7 @@ test lock_epoch_ready_rejects_negative_tx_lower_l2() fail {
   epoch_logic.epoch_logic.withdraw(red, Script(h_epoch), tx)
 }
 
-test lock_epoch_ready_rejects_tx_lower_above_posix_ms_max_l2() fail {
+test lock_epoch_ready_rejects_tx_lower_above_posix_ms_max() fail {
   let terms = mk_terms(False, 0, 0, 0, 0, False, True, 600_000)
   let cfg_in = mk_cfg_input(terms, False)
   let sref = ref_out(#"6b", 0)

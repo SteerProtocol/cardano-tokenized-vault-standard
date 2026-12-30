@@ -1432,7 +1432,7 @@ test batch_ready_rejects_unauthorized_settler() fail {
 //    & Closing Exit-Fee Waiver + Full-Exit `fee_mgmt_rem` Reset + Pause Auto-Clear
 // ----------------------------------------------------------------------------
 
-test batch_ready_reentry_hwm_ratchet_gated_on_locked_epoch_y() {
+test batch_ready_reentry_hwm_ratchet_gated_on_locked_epoch_y_ok() {
   let terms = mk_terms(False, 0, 0, 100, False)
   let cfg_in = mk_cfg_input(terms)
   let sref = ref_out(#"1d", 0)
@@ -1529,7 +1529,7 @@ test batch_ready_reentry_hwm_ratchet_gated_on_locked_epoch_y() {
   }
 }
 
-test batch_ready_closing_waives_exit_fee_resets_mgmt_rem_and_clears_pause() {
+test batch_ready_closing_waives_exit_fee_resets_mgmt_rem_and_clears_pause_ok() {
   let terms = mk_terms(False, 0, 250, 100, False)
   let cfg_in = mk_cfg_input(terms)
   let sref = ref_out(#"1e", 0)
@@ -1876,11 +1876,11 @@ test epoch_batch_logic_rejects_publish() {
 }
 
 // ----------------------------------------------------------------------------
-// 7. Round-1 Audit Remediation Regressions ([M-1]: Malformed Receiver Credentials)
+// 7. Receiver Credential & Address Validation Regressions
 // ----------------------------------------------------------------------------
 
-test batch_ready_rejects_malformed_receiver_pay_hash_funded_claim_m1() fail {
-  // [M-1]: FundedClaim with non-28-byte payment credential hash MUST reject!
+test batch_ready_rejects_malformed_receiver_pay_hash_funded_claim() fail {
+  // FundedClaim with non-28-byte payment credential hash MUST reject.
   let terms = mk_terms(False, 0, 0, 100, False)
   let cfg_in = mk_cfg_input(terms)
   let sref = ref_out(#"40", 0)
@@ -1945,8 +1945,8 @@ test batch_ready_rejects_malformed_receiver_pay_hash_funded_claim_m1() fail {
   epoch_batch_logic.epoch_batch_logic.withdraw(red, Script(h_ebatch), tx)
 }
 
-test batch_ready_rejects_malformed_receiver_stake_hash_funded_claim_m1() fail {
-  // [M-1]: FundedClaim with valid 28-byte payment hash but short inline stake hash MUST reject!
+test batch_ready_rejects_malformed_receiver_stake_hash_funded_claim() fail {
+  // FundedClaim with valid 28-byte payment hash but short inline stake hash MUST reject.
   let terms = mk_terms(False, 0, 0, 100, False)
   let cfg_in = mk_cfg_input(terms)
   let sref = ref_out(#"42", 0)
@@ -2014,8 +2014,8 @@ test batch_ready_rejects_malformed_receiver_stake_hash_funded_claim_m1() fail {
   epoch_batch_logic.epoch_batch_logic.withdraw(red, Script(h_ebatch), tx)
 }
 
-test batch_ready_rejects_invalid_receiver_cred_tag_funded_claim_m1() fail {
-  // [M-1]: Raw RequestBody with invalid Credential Constr tag 2 in FundedClaim MUST reject!
+test batch_ready_rejects_invalid_receiver_cred_tag_funded_claim() fail {
+  // Raw RequestBody with invalid Credential Constr tag 2 in FundedClaim MUST reject.
   let terms = mk_terms(False, 0, 0, 100, False)
   let cfg_in = mk_cfg_input(terms)
   let sref = ref_out(#"44", 0)
@@ -2109,7 +2109,7 @@ test batch_ready_rejects_invalid_receiver_cred_tag_funded_claim_m1() fail {
   epoch_batch_logic.epoch_batch_logic.withdraw(red, Script(h_ebatch), tx)
 }
 
-test epoch_helpers_valid_cred_cvs_and_plb_address_m1() {
+test epoch_helpers_valid_cred_cvs_and_plb_address() {
   let good_vk_d: Data = VerificationKey(vkh_user)
   let good_sc_d: Data = Script(h_claim)
   let short_vk_d: Data = VerificationKey(#"deadbeef")

@@ -29,7 +29,7 @@ import {
   SUNDAESWAP_V4_PREVIEW_PRESETS,
   buildSundaeV4BuyOrderTx,
   buildSundaeV4CancelBuyTx,
-} from "../../src/index.ts";
+} from "@cvs/adapter-sundaeswap-v4";
 
 const { adapterConfig: PREVIEW_USDR_V4_ADAPTER_CONFIG } = SUNDAESWAP_V4_PREVIEW_PRESETS.usdrAda;
 
@@ -124,7 +124,7 @@ describe(
       if (ctx) await ctx.cleanup();
     });
 
-    it("executes Manager Cancel co-executing real Preview order.spend (8a7ecdaf...)", async () => {
+    it("cancels an open buy order as manager against the live Preview order validator", async () => {
       const { client, operator } = ctx;
       const extraRefs = vaultMintRef ? { vaultMint: vaultMintRef } : {};
       const baseline = await reconcileVaultOnChain(ctx, vaultId, "SundaeV4.ManagerCancel.Base", {

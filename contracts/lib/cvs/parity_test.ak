@@ -318,7 +318,7 @@ test parity_state_datum_tag1() {
   dec_slot == expected_slot && dec_ep == expected_ep
 }
 
-test parity_request_and_escrow_datums_tags2_3_4_5_6_7() {
+test parity_request_claim_and_escrow_datums() {
   // Tag 2: RequestDatum
   let expected_body =
     RequestBody {
@@ -685,7 +685,7 @@ test parity_valuation_envelope_and_logic_redeemers() {
   ep_dec == ep_r
 }
 
-test parity_remaining_10_redeemers() {
+test parity_async_admin_governance_and_factory_redeemers() {
   // 1. GuardRedeemer (all 3 variants)
   let g0 = DelegateToLogic { logic_script: h_scr }
   let g0_cbor = #"d8799f581c0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0bff"

@@ -1,4 +1,4 @@
-/// Comprehensive positive & adversarial tests for Milestone 6 Track 2 (`C2`):
+/// Comprehensive positive & adversarial tests for `pull_oracle_valuation` and `cvs_vault_pricer`:
 /// - `lib/cvs/oracle_preimage.ak` (network domain, asset preimage, u64/u128/s128, Mode 2 & Mode 3 digests)
 /// - `validators/pull_oracle_valuation.ak` (RFC 8032 Ed25519 1-of-1, 2-of-3, multi-claim, Mode 2 & Mode 3,
 ///   bad sig, duplicate/unsorted signer indices, wrong network_domain, missing/dual CONFIG beacon, OnChainSnapshot, publish)

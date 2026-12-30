@@ -4,6 +4,7 @@ import { after, describe, it } from "node:test";
 import {
   TOKEN_CONFIG_HEX,
   TOKEN_STATE_HEX,
+  bech32Decode,
   bytesToHex,
   decodePlutusDataHex,
   hexToBytes,
@@ -130,23 +131,8 @@ const FIXTURE = JSON.parse(
   readFileSync(new URL("./fixtures/preview-v4-usdr.json", import.meta.url), "utf8"),
 ) as PreviewFixture;
 
-const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 function decodePreviewBech32(bech32: string): Address {
-  const data = bech32.slice(bech32.lastIndexOf("1") + 1, -6);
-  let acc = 0;
-  let bits = 0;
-  const out: number[] = [];
-  for (const ch of data) {
-    const idx = BECH32_CHARSET.indexOf(ch);
-    assert.ok(idx >= 0);
-    acc = (acc << 5) | idx;
-    bits += 5;
-    while (bits >= 8) {
-      bits -= 8;
-      out.push((acc >>> bits) & 0xff);
-    }
-  }
-  const decoded = decodeCardanoAddressHex(bytesToHex(new Uint8Array(out)));
+  const decoded = decodeCardanoAddressHex(bytesToHex(bech32Decode(bech32).bytes));
   assert.equal(decoded.networkId, 0);
   return decoded.address;
 }
@@ -544,12 +530,12 @@ function simulateScoopReceiptUtxo(params: {
   return receipt;
 }
 
-describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 1: Full 2-Hop Buy -> Live Valuation -> Reconcile -> Sell -> Permissionless Sweep", () => {
-  it("executes Genesis -> SyncDeposit -> Buy Hop 1 -> Live Slot Valuations -> Reconcile Buy -> CheckpointNAV -> Sell Hop 1 -> Permissionless Sell Sweep in real UPLC", async () => {
+describe("SundaeSwap V4 and CVS-3 Plutus V3 co-execution: full two-hop buy, valuation, reconcile, sell, and sweep lifecycle", () => {
+  it("executes vault genesis, deposit, buy order allocation, live slot valuations, buy reconciliation, NAV checkpoint, sell order, and permissionless sell sweep", async () => {
     const env = await bootstrapManagedVault(0x10);
     const { adapter, config, configUtxo, colMgr, colUser, colStranger, shareKey } = env;
 
-    // 1. Buy Hop 1 (`Allocate`): Lock 10 ADA into real Preview SundaeSwap V4 `order.spend` (`8a7ecdaf...`)
+    // 1. Buy Hop 1 (`Allocate`): Lock 10 ADA into the Preview SundaeSwap V4 `order.spend` validator
     const buyDeadline = BASE_TIME + 300_000n;
     const { plan: buyPlan, slotId: buySlotId } = buildSundaeV4BuyOrderTx({
       config,
@@ -590,7 +576,7 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 1: Full 2-Hop Buy
     assert.equal(buyOrderUtxo.value.lovelace, 10_000_000n + ORDER_DEPOSIT + SCOOPER_FEE);
     assert.equal(buyOrderUtxo.value.assets[assetKey(SUNDAE_ADAPTER.hash, buySlotId)], 1n);
 
-    // 2. Live SyncDeposit while Buy order is UNSCOPED (Mode 1 prices pending Buy order at `order.spend`)
+    // 2. Live SyncDeposit while Buy order is UNSCOOPED (Mode 1 prices pending Buy order at `order.spend`)
     const { valuationInput: valPendingBuy, grossAssetsByVault: grossPending } =
       buildSundaeV4Mode1ValuationEnvelope({
         poolConfig: PREVIEW_POOL_CONFIG,
@@ -643,7 +629,7 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 1: Full 2-Hop Buy
     const state3 = decodeStateDatum(stateUtxo3.datum!);
     assert.equal(state3.idleAssets, 55_000_000n);
 
-    // 3. Simulate Preview Scooper filling the Buy order -> Griefed receipt (dust token, C-3!)
+    // 3. Simulate Preview Scooper filling the Buy order into a dust-griefed receipt
     const buyReceiptUtxo = simulateScoopReceiptUtxo({
       adapter,
       txTag: 0xa1,
@@ -828,7 +814,7 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 1: Full 2-Hop Buy
     assert.equal(state6.managed?.positionSlots[0]?.slotId, sellSlotId);
     assert.equal(sellOrderUtxo.value.assets[USDR_KEY], 24_162_192n);
 
-    // 6b. CheckpointNAV pricing live UNSCOPED SELL ORDER (Slot State #3)
+    // 6b. CheckpointNAV pricing live UNSCOOPED SELL ORDER (Slot State #3)
     const { valuationInput: valPendingSell } = buildSundaeV4Mode1ValuationEnvelope({
       poolConfig: PREVIEW_POOL_CONFIG,
       valuationRefScript: SUNDAE_VALUATION_REF,
@@ -966,12 +952,12 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 1: Full 2-Hop Buy
   });
 });
 
-describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 2: Real Preview order.spend (8a7ecdaf...) Cancel & Permissionless Post-Deadline Recovery", () => {
-  it("co-executes real Preview order.spend Constr 0 [] on Manager Cancel, Permissionless Paused Post-Deadline Cancel, Healthy Sell Cancel, and Impaired Sell Re-Post", async () => {
+describe("SundaeSwap V4 and CVS-3 Plutus V3 co-execution: Preview order cancellation and permissionless post-deadline recovery", () => {
+  it("co-executes the Preview order validator across manager cancel, permissionless post-deadline cancel under pause, healthy sell cancel, impaired sell repost, and impaired buy receipt liquidation", async () => {
     const env = await bootstrapManagedVault(0x20);
     const { adapter, config, configUtxo, colAdmin, colMgr, colStranger } = env;
 
-    // A. Buy Hop 1 -> Manager Cancel co-executing REAL Preview `order.spend` (`8a7ecdaf...`)
+    // A. Buy Hop 1 followed by manager cancel co-executing the Preview `order.spend` validator
     const dl1 = BASE_TIME + 300_000n;
     const buy1 = buildSundaeV4BuyOrderTx({
       config,
@@ -1371,14 +1357,14 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 2: Real Preview o
     assert.equal(stRepost.managed?.positionSlots[0]?.slotId, repost.newSlotId);
     assert.equal(stRepost.managed?.positionSlots[0]?.deployedPrincipal, 9_100_000n);
 
-    // E. Flow 7b (C-2 regression): Scooped Buy Receipt Liquidated Directly to Sell Order while `Impaired`!
-    // First sweep reposted Sell order, restore Healthy, open Buy order, set Impaired, scoop Buy, then liquidate!
-    const envC2 = await bootstrapManagedVault(0x21);
-    const c2Buy = buildSundaeV4BuyOrderTx({
-      config: envC2.config,
-      configRef: envC2.configUtxo.ref,
-      stateUtxo: envC2.stateUtxo,
-      state: envC2.state,
+    // E. Scooped Buy receipt liquidated directly to a Sell order while `Impaired`
+    // Bootstraps a fresh vault, opens a Buy order, marks the vault Impaired, scoops the Buy receipt, and liquidates directly to a Sell order.
+    const liqEnv = await bootstrapManagedVault(0x21);
+    const liqBuy = buildSundaeV4BuyOrderTx({
+      config: liqEnv.config,
+      configRef: liqEnv.configUtxo.ref,
+      stateUtxo: liqEnv.stateUtxo,
+      state: liqEnv.state,
       adapterConfig: PREVIEW_USDR_V4_ADAPTER_CONFIG,
       adapterHash: SUNDAE_ADAPTER.hash,
       adapterRefScript: SUNDAE_ADAPTER_REF,
@@ -1394,28 +1380,28 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 2: Real Preview o
       auth: { kind: "Key", vkh: KP_MANAGER!.vkh },
       signers: [KP_MANAGER!.vkh],
     });
-    const c2BuyRes = await verifyAndExec(
-      envC2.adapter,
-      "SundaeV4.BuyHop1(C2LiquidateSetup)",
-      c2Buy.plan,
-      envC2.colMgr,
+    const liqBuyRes = await verifyAndExec(
+      liqEnv.adapter,
+      "SundaeV4.BuyHop1(LiquidateSetup)",
+      liqBuy.plan,
+      liqEnv.colMgr,
       {
         userCredentials: [VK_MANAGER.paymentCredential],
         allowedWithdrawZeroScripts: [MANAGED_LOGIC_HASH, SUNDAE_ADAPTER.hash],
         managedLogicScriptHash: MANAGED_LOGIC_HASH,
         allowedAdapterScriptHashes: [SUNDAE_ADAPTER.hash],
-        expectedMint: { [assetKey(SUNDAE_ADAPTER.hash, c2Buy.slotId)]: 1n },
+        expectedMint: { [assetKey(SUNDAE_ADAPTER.hash, liqBuy.slotId)]: 1n },
         allowedSigners: [KP_MANAGER!.vkh],
       },
     );
-    const c2ImpairRes = await verifyAndExec(
-      envC2.adapter,
-      "SundaeV4.SetHealth(ImpairedC2)",
+    const liqImpairRes = await verifyAndExec(
+      liqEnv.adapter,
+      "SundaeV4.SetHealth(ImpairedLiquidate)",
       buildSetHealthTx({
-        config: envC2.config,
-        configRef: envC2.configUtxo.ref,
-        stateUtxo: c2BuyRes.produced[0]!,
-        state: decodeStateDatum(c2BuyRes.produced[0]!.datum!),
+        config: liqEnv.config,
+        configRef: liqEnv.configUtxo.ref,
+        stateUtxo: liqBuyRes.produced[0]!,
+        state: decodeStateDatum(liqBuyRes.produced[0]!.datum!),
         newHealth: { kind: "Impaired" },
         globalRefs: GLOBAL_REFS,
         slotConfig: SLOT_CFG,
@@ -1423,7 +1409,7 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 2: Real Preview o
         txUpper: BASE_TIME + 170_000n,
         auth: { kind: "Key", vkh: KP_ADMIN!.vkh },
       }),
-      envC2.colAdmin,
+      liqEnv.colAdmin,
       {
         userCredentials: [VK_ADMIN.paymentCredential],
         allowedWithdrawZeroScripts: [RIG.modules.adminLogic!],
@@ -1431,24 +1417,24 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 2: Real Preview o
         allowedSigners: [KP_ADMIN!.vkh],
       },
     );
-    const c2BuyReceipt = simulateScoopReceiptUtxo({
-      adapter: envC2.adapter,
+    const liqBuyReceipt = simulateScoopReceiptUtxo({
+      adapter: liqEnv.adapter,
       txTag: 0xa6,
-      orderUtxo: c2BuyRes.produced[1]!,
+      orderUtxo: liqBuyRes.produced[1]!,
       filledAsset: "USDr",
       filledQty: 24_162_192n,
       griefDust: true,
       griefRefScript: { hash: SUNDAE_ADAPTER.hash, cborHex: SUNDAE_ADAPTER.compiledCodeHex },
     });
-    const c2Liq = buildSundaeV4LiquidateBuyReceiptTx({
-      config: envC2.config,
-      configRef: envC2.configUtxo.ref,
-      stateUtxo: c2ImpairRes.produced[0]!,
-      state: decodeStateDatum(c2ImpairRes.produced[0]!.datum!),
+    const liqTx = buildSundaeV4LiquidateBuyReceiptTx({
+      config: liqEnv.config,
+      configRef: liqEnv.configUtxo.ref,
+      stateUtxo: liqImpairRes.produced[0]!,
+      state: decodeStateDatum(liqImpairRes.produced[0]!.datum!),
       adapterConfig: PREVIEW_USDR_V4_ADAPTER_CONFIG,
       adapterHash: SUNDAE_ADAPTER.hash,
       adapterRefScript: SUNDAE_ADAPTER_REF,
-      receiptUtxo: c2BuyReceipt,
+      receiptUtxo: liqBuyReceipt,
       minUnderlyingOut: 9_500_000n,
       deadlinePosixMs: BASE_TIME + 500_000n,
       globalRefs: GLOBAL_REFS,
@@ -1458,32 +1444,32 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 2: Real Preview o
       auth: { kind: "Key", vkh: KP_MANAGER!.vkh },
       signers: [KP_MANAGER!.vkh],
     });
-    const c2LiqRes = await verifyAndExec(
-      envC2.adapter,
+    const liqTxRes = await verifyAndExec(
+      liqEnv.adapter,
       "SundaeV4.ImpairedBuyReceiptLiquidateToSell",
-      c2Liq.plan,
-      envC2.colMgr,
+      liqTx.plan,
+      liqEnv.colMgr,
       {
         userCredentials: [VK_MANAGER.paymentCredential],
         allowedWithdrawZeroScripts: [MANAGED_LOGIC_HASH, SUNDAE_ADAPTER.hash],
         managedLogicScriptHash: MANAGED_LOGIC_HASH,
         allowedAdapterScriptHashes: [SUNDAE_ADAPTER.hash],
         expectedMint: {
-          [assetKey(SUNDAE_ADAPTER.hash, c2Buy.slotId)]: -1n,
-          [assetKey(SUNDAE_ADAPTER.hash, c2Liq.newSlotId)]: 1n,
+          [assetKey(SUNDAE_ADAPTER.hash, liqBuy.slotId)]: -1n,
+          [assetKey(SUNDAE_ADAPTER.hash, liqTx.newSlotId)]: 1n,
         },
         allowedSigners: [KP_MANAGER!.vkh],
       },
     );
-    const stC2 = decodeStateDatum(c2LiqRes.produced[0]!.datum!);
-    assert.equal(stC2.health.kind, "Impaired");
-    assert.equal(stC2.managed?.positionSlots[0]?.slotId, c2Liq.newSlotId);
-    assert.equal(stC2.managed?.positionSlots[0]?.deployedPrincipal, 9_500_000n);
+    const stLiq = decodeStateDatum(liqTxRes.produced[0]!.datum!);
+    assert.equal(stLiq.health.kind, "Impaired");
+    assert.equal(stLiq.managed?.positionSlots[0]?.slotId, liqTx.newSlotId);
+    assert.equal(stLiq.managed?.positionSlots[0]?.deployedPrincipal, 9_500_000n);
   });
 });
 
-describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 3: Adversarial Negative Invariants", () => {
-  it("rejects pre-deadline permissionless cancel, skimmed refund, tampered owner, decoy managed_logic, sibling escrow drain, and missing beacon ref in real UPLC", async () => {
+describe("SundaeSwap V4 and CVS-3 Plutus V3 co-execution: adversarial negative invariants", () => {
+  it("rejects pre-deadline permissionless cancels, skimmed refunds, tampered order owners, decoy managed logic, sibling escrow drains, and missing beacon references", async () => {
     const env = await bootstrapManagedVault(0x30);
     const { adapter, config, configUtxo, colMgr, colUser, colStranger } = env;
 
@@ -1793,8 +1779,8 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 3: Adversarial Ne
   });
 });
 
-describe("SundaeSwap V4 Adapter Unit Tests — Suite 4: Preview Fixture Parity, CLMM Math & NativeAsset Codecs", () => {
-  it("normalizes single-CBOR & double-CBOR Preview order.spend bytes, verifies hash 8a7ecdaf..., and fails closed on tampering", () => {
+describe("SundaeSwap V4 adapter unit tests: Preview fixture parity, CLMM math, and NativeAsset codecs", () => {
+  it("normalizes single-CBOR and double-CBOR Preview order validator bytes, verifies the expected script hash, and fails closed on tampering", () => {
     const single = normalizeSundaeV4PlutusV3Script(
       FIXTURE.orderScriptSingleCborHex,
       FIXTURE.protocol.orderScriptHash,
@@ -1816,7 +1802,7 @@ describe("SundaeSwap V4 Adapter Unit Tests — Suite 4: Preview Fixture Parity, 
     assert.throws(() => normalizeSundaeV4PlutusV3Script(tripleHex), /triple-or-more/i);
   });
 
-  it("decodes real Preview Pool datum (edf8c9ca...), solves exact CLMM counter 17570157132, and matches 24,162,192 USDr -> 9,801,185 lovelace", () => {
+  it("decodes the Preview pool datum, solves the exact CLMM counter, and reproduces the historical USDr-to-ADA swap quote", () => {
     const pool = decodeSundaeV4PoolDatum(PREVIEW_POOL_UTXO.datum!);
     assert.equal(pool.id, FIXTURE.protocol.poolId);
     assert.equal(pool.balances.length, 2);
@@ -1844,7 +1830,7 @@ describe("SundaeSwap V4 Adapter Unit Tests — Suite 4: Preview Fixture Parity, 
     assert.equal(lovelaceOut, BigInt(FIXTURE.band.equivalentLovelaceAtCheckedState));
   });
 
-  it("round-trips NativeAsset (USDM -> USDr) codecs and enforces strict decodeSundaeV4BasicOrder invariants", () => {
+  it("round-trips NativeAsset USDM-to-USDr codecs and enforces strict basic order invariants", () => {
     const nativeCfg: SundaeV4Config = normalizeSundaeV4Config({
       ...PREVIEW_USDR_V4_ADAPTER_CONFIG,
       underlying: {
@@ -1897,8 +1883,8 @@ describe("SundaeSwap V4 Adapter Unit Tests — Suite 4: Preview Fixture Parity, 
   });
 });
 
-describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 5: NativeAsset Underlying & Reversed Pool Orientation (C-1)", () => {
-  it("executes NativeAsset (USDM) Genesis -> SyncDeposit -> Buy Hop 1 -> Reversed-Pool Mode 1 Valuation -> Real Preview order.spend Cancel in real UPLC", async () => {
+describe("SundaeSwap V4 and CVS-3 Plutus V3 co-execution: NativeAsset underlying and reversed pool orientation", () => {
+  it("executes NativeAsset USDM vault genesis, deposit, buy order allocation, reversed-pool Mode 1 valuation, and Preview order cancellation", async () => {
     const USDM_POLICY = "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad";
     const USDM_NAME = "5553444d";
     const USDM_ASSET = { kind: "NativeAsset" as const, policy: USDM_POLICY, name: USDM_NAME };
@@ -2124,7 +2110,7 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 5: NativeAsset Un
     const st2 = decodeStateDatum(st2Utxo.datum!);
     const natOrderUtxo = natBuyRes.produced[1]!;
 
-    // Live Mode 1 CheckpointNAV on Reversed Pool Orientation (C-1!)
+    // Live Mode 1 CheckpointNAV on reversed pool orientation
     const { valuationInput: vRev } = buildSundaeV4Mode1ValuationEnvelope({
       poolConfig: nativePoolCfg,
       valuationRefScript: nativeValRef,
@@ -2205,7 +2191,7 @@ describe("SundaeSwap V4 + CVS-3 V3 UPLC Co-Execution — Suite 5: NativeAsset Un
 });
 
 after(() => {
-  if (BENCHMARKS.size > 0) {
+  if (process.env["BENCH_DUMP"] === "1" && BENCHMARKS.size > 0) {
     console.log("\n=== SundaeSwap V4 + CVS-3 V3 Real UPLC Co-Execution Benchmarks ===");
     for (const [name, r] of BENCHMARKS.entries()) {
       console.log(

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, describe, it } from "node:test";
 import {
-  TOKEN_CONFIG_HEX, TOKEN_STATE_HEX, bytesToHex, decodePlutusDataHex, encodePlutusDataHex,
-  hexToBytes, pdInt, pdList,
+  TOKEN_CONFIG_HEX, TOKEN_STATE_HEX, bech32Decode, bytesToHex, decodePlutusDataHex,
+  encodePlutusDataHex, hexToBytes, pdInt, pdList,
   type Address, type ConfigDatum, type Hash28, type StateDatum, type ValuationEnvelope,
 } from "@cvs/core";
 import {
@@ -56,23 +56,8 @@ const REF_SCRIPTS = JSON.parse(
   readFileSync(new URL("./fixtures/liqwid-reference-scripts.json", import.meta.url), "utf8"),
 ) as Record<string, { readonly ref_script: string; readonly ref_script_type: string }>;
 
-const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 function decodeMainnetBech32(bech32: string): Address {
-  const data = bech32.slice(bech32.lastIndexOf("1") + 1, -6);
-  let acc = 0;
-  let bits = 0;
-  const out: number[] = [];
-  for (const ch of data) {
-    const idx = BECH32_CHARSET.indexOf(ch);
-    assert.ok(idx >= 0);
-    acc = (acc << 5) | idx;
-    bits += 5;
-    while (bits >= 8) {
-      bits -= 8;
-      out.push((acc >>> bits) & 0xff);
-    }
-  }
-  const decoded = decodeCardanoAddressHex(bytesToHex(new Uint8Array(out)));
+  const decoded = decodeCardanoAddressHex(bytesToHex(bech32Decode(bech32).bytes));
   assert.equal(decoded.networkId, 1);
   return decoded.address;
 }
@@ -280,11 +265,11 @@ after(() => {
 });
 
 // ----------------------------------------------------------------------------
-// Suite 1: Full Lifecycle Real Mainnet Plutus V2 + CVS-3 Plutus V3 Co-Execution
+// Full Lifecycle: Mainnet Plutus V2 + CVS-3 Plutus V3 Co-Execution
 // ----------------------------------------------------------------------------
 
-describe("Liqwid V2 + CVS-3 V3 UPLC Co-Execution — Suite 1: Full ADA/qADA Lifecycle", () => {
-  it("executes Genesis -> SyncDeposit -> Allocate (V2+V3) -> SyncDeposit (qADA priced) -> CheckpointNAV -> Unwind (V2+V3)", async () => {
+describe("Liqwid Plutus V2 and CVS-3 Plutus V3 co-execution: full ADA/qADA lifecycle", () => {
+  it("executes vault genesis, deposit, Liqwid allocation, qADA-priced deposit, live NAV checkpoint, and full unwind", async () => {
     const b = await bootstrapAllocatedVault(0x10, "Liqwid", 250_000_000n);
     assert.equal(b.state.idleAssets, 150_000_000n);
     assert.equal(b.stateUtxo.value.assets[QADA_KEY], b.qMinted);
@@ -357,11 +342,11 @@ describe("Liqwid V2 + CVS-3 V3 UPLC Co-Execution — Suite 1: Full ADA/qADA Life
 });
 
 // ----------------------------------------------------------------------------
-// Suite 2: Negative UPLC Co-Execution Tests (Real `aiken tx simulate`)
+// Negative UPLC Co-Execution Invariants (Real `aiken tx simulate`)
 // ----------------------------------------------------------------------------
 
-describe("Liqwid V2 + CVS-3 V3 UPLC Co-Execution — Suite 2: Negative Invariants", () => {
-  it("rejects sub-minValue drain, past-deadline ttl, tampered q_minted, short-changed unwind, foreign-receipt theft, stale market, and stray StateDatum token in real UPLC", async () => {
+describe("Liqwid Plutus V2 and CVS-3 Plutus V3 co-execution: negative invariants", () => {
+  it("rejects sub-minValue drains, expired deadlines, tampered qToken mints, short-changed unwinds, foreign-receipt theft, stale markets, stray tokens, decoy managed logic, non-zero liabilities, decoy actions, and invalid builder bounds", async () => {
     const b = await bootstrapAllocatedVault(0x20, "Neg", 200_000_000n);
     const { adapter, cfgUtxo, cfg, stateUtxo, state, actionUtxo, qMinted, colMgr, tNext } = b;
 
@@ -488,7 +473,7 @@ describe("Liqwid V2 + CVS-3 V3 UPLC Co-Execution — Suite 2: Negative Invariant
     await assertUplcRejected(() => adapter.buildAndEvaluate(addCollateral(strayCp, colMgr)), "stray unpriced token on StateDatum", `Withdraw[${withdrawIndexOf(strayCp, LIQWID_VALUATION.hash)}]`);
     assert.equal(encodeValuationEnvelope(strayEnv).kind, "constr");
 
-    // 8. [C-1] Decoy / mismatched expected_managed_logic rejected specifically by `liqwid_adapter`
+    // 8. Decoy / mismatched expected_managed_logic rejected specifically by `liqwid_adapter`
     //    All 5 canonical scripts pass, while WRONG_ML_ADAPTER (expected_managed_logic = 99..99 != cfg.managed_logic) fails!
     const decoyAdapterPlan: TxPlan = {
       ...validUnwind,
@@ -504,11 +489,11 @@ describe("Liqwid V2 + CVS-3 V3 UPLC Co-Execution — Suite 2: Negative Invariant
     };
     await assertUplcRejected(
       () => adapter.buildAndEvaluate(addCollateral(decoyAdapterPlan, colMgr)),
-      "[C-1] mismatched expected_managed_logic rejected by liqwid_adapter",
+      "mismatched expected_managed_logic rejected by liqwid_adapter",
       `Withdraw[${withdrawIndexOf(decoyAdapterPlan, WRONG_ML_ADAPTER.hash)}]`,
     );
 
-    // 9. [M-1] Non-zero ManagedState.liabilities rejected specifically by `liqwid_valuation`
+    // 9. Non-zero ManagedState.liabilities rejected specifically by `liqwid_valuation`
     const stateWithLiabDatum: StateDatum = {
       ...state,
       managed: { ...state.managed!, liabilities: 1_000_000n },
@@ -531,11 +516,11 @@ describe("Liqwid V2 + CVS-3 V3 UPLC Co-Execution — Suite 2: Negative Invariant
     });
     await assertUplcRejected(
       () => adapter.buildAndEvaluate(addCollateral(liabCp, colMgr)),
-      "[M-1] non-zero ManagedState.liabilities rejected by liqwid_valuation",
+      "non-zero ManagedState.liabilities rejected by liqwid_valuation",
       `Withdraw[${withdrawIndexOf(liabCp, LIQWID_VALUATION.hash)}]`,
     );
 
-    // 10. [H-1] Decoy UTxO at actionScript with higher balance is skipped cleanly by buildLiqwidUnwindTx(actionUtxos)
+    // 10. Decoy UTxO at actionScript with higher balance is skipped cleanly by buildLiqwidUnwindTx(actionUtxos)
     //     while explicit actionUtxo fails closed!
     const decoyActionUtxo: Utxo = {
       ref: { transactionId: "ee".repeat(32), outputIndex: 0 },
@@ -564,7 +549,7 @@ describe("Liqwid V2 + CVS-3 V3 UPLC Co-Execution — Suite 2: Negative Invariant
       /missing authentication token/i,
     );
 
-    // 11. [L-2] Bounds validation in builders (lastBatchMs, maxBatchMs, minValue, negative capped txUpper)
+    // 11. Bounds validation in builders (lastBatchMs, maxBatchMs, minValue, negative capped txUpper)
     assert.throws(
       () => buildLiqwidAllocateTx({
         config: cfg, configRef: cfgUtxo.ref, stateUtxo, state, marketConfig: ADA_MARKET_CONFIG,
@@ -609,10 +594,10 @@ describe("Liqwid V2 + CVS-3 V3 UPLC Co-Execution — Suite 2: Negative Invariant
 });
 
 // ----------------------------------------------------------------------------
-// Suite 3: Pure-TS Unit Tests (NativeAsset Codecs, v6 Registry, GraphQL, Liquidity)
+// Pure-TypeScript Unit Tests (Codecs, Registry Verification, GraphQL, Liquidity Planning)
 // ----------------------------------------------------------------------------
 
-describe("Liqwid Adapter Unit Tests — Suite 3: Codecs, v6 Registry, GraphQL & minValue Planning", () => {
+describe("Liqwid adapter unit tests: codecs, registry verification, GraphQL metadata, and liquidity planning", () => {
   it("round-trips NativeAsset (USDM/USDC) LiqwidMarketConfig, Action datums, and Mainnet supply/redeem PlutusData", () => {
     const usdmConfig: LiqwidMarketConfig = {
       underlying: { kind: "NativeAsset", policy: "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad", name: "0014df105553444d" },
@@ -631,10 +616,10 @@ describe("Liqwid Adapter Unit Tests — Suite 3: Codecs, v6 Registry, GraphQL & 
     assert.throws(() => decodeLiqwidMarketState(pdList([pdInt(1n)])), LiqwidDatumError);
     assert.throws(() => decodeLiqwidMarketParams(pdList([pdInt(1n)])), LiqwidDatumError);
 
-    // [C-1] applyLiqwidAdapter validates 56-hex expectedManagedLogicHash
+    // applyLiqwidAdapter validates 56-hex expectedManagedLogicHash
     assert.throws(() => applyLiqwidAdapter(LIQWID_BLUEPRINT, ADA_MARKET_CONFIG, "not-56-hex"));
 
-    // [L-4] underlying.name hex validation in normalizeLiqwidMarketConfig
+    // underlying.name hex validation in normalizeLiqwidMarketConfig
     const usdmPolicy = "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad";
     const normUpper = normalizeLiqwidMarketConfig({
       ...usdmConfig,
@@ -654,7 +639,7 @@ describe("Liqwid Adapter Unit Tests — Suite 3: Codecs, v6 Registry, GraphQL & 
       LiqwidDatumError,
     );
 
-    // [L-3] valuation.ts bounds & AssetPrice output UQty overflow checks
+    // valuation.ts bounds & AssetPrice output UQty overflow checks
     assert.throws(
       () => buildLiqwidMode1ValuationEnvelope({
         config: ADA_MARKET_CONFIG,
@@ -725,7 +710,7 @@ describe("Liqwid Adapter Unit Tests — Suite 3: Codecs, v6 Registry, GraphQL & 
       },
     };
     const fetched = await fetchLiqwidRegistry({ fetch: (async () => new Response(JSON.stringify(mockRegistry), { status: 200 })) as typeof fetch });
-    // [L-1] Verified parseLiqwidRegistry stores normalized single-CBOR cborHex back onto entries
+    // Verified parseLiqwidRegistry stores normalized single-CBOR cborHex back onto entries
     const storedAction = fetched.byMarket.get("ADA")!.get("action")!;
     assert.equal(storedAction.cborHex, ACTION_SCRIPT_CBOR);
     assert.equal(normalizePlutusV2CborHex(storedAction.cborHex, "stored").wasDoubleCbor, false);
@@ -738,7 +723,7 @@ describe("Liqwid Adapter Unit Tests — Suite 3: Codecs, v6 Registry, GraphQL & 
     assert.throws(() => verifyLiqwidRegistryEntry({ name: "tampered", scriptHash: "00".repeat(28), cborHex: doubleActionHex, plutusVersion: 2 }), LiqwidRegistryVerificationError);
     assert.throws(() => parseLiqwidRegistry({}), LiqwidRegistryVerificationError);
 
-    // [L-1] Fail closed on malformed rawJson.scripts entries, bad plutusVersion, and invalid UPLC header
+    // Fail closed on malformed rawJson.scripts entries, bad plutusVersion, and invalid UPLC header
     assert.throws(
       () => parseLiqwidRegistry({
         scripts: [
@@ -796,7 +781,7 @@ describe("Liqwid Adapter Unit Tests — Suite 3: Codecs, v6 Registry, GraphQL & 
     assert.equal(topUp.availableHeadroom, 40_000_000n);
     assert.equal(topUp.requiredTopUp, 60_000_000n);
     assert.equal(topUp.maxSingleStepReturn, 40_000_000n);
-    // [M-2] Exact minimum qBurn achieving 40_000_000n at rate 1/50 (zero wasted qTokens: 2_000_000_000n, not 2_000_000_049n)
+    // Exact minimum qBurn achieving 40_000_000n at rate 1/50 (zero wasted qTokens: 2_000_000_000n, not 2_000_000_049n)
     assert.equal(topUp.maxSingleStepQBurn, 2_000_000_000n);
 
     const partial = planLiqwidFullUnwind({ qHeld: 5_000_000_000n, marketState: rateState, marketParams: params, underlying: { kind: "Ada" }, actionUtxos: [uMed], preferPartial: true });
@@ -808,7 +793,7 @@ describe("Liqwid Adapter Unit Tests — Suite 3: Codecs, v6 Registry, GraphQL & 
     assert.equal(calcUnderlyingForRedeem(partial.executableQBurn, rateState.rateNum, rateState.rateDen), 40_000_000n);
     assert.ok(calcUnderlyingForRedeem(partial.executableQBurn - 1n, rateState.rateNum, rateState.rateDen) < 40_000_000n);
 
-    // [H-1] Decoy UTxOs with higher balance are filtered out by filterValidActionUtxos, selectActionUtxoForRedeem, and planLiqwidFullUnwind
+    // Decoy UTxOs with higher balance are filtered out by filterValidActionUtxos, selectActionUtxoForRedeem, and planLiqwidFullUnwind
     const actionTokenKey = assetKey(ADA_MARKET_CONFIG.actionTokenPolicy, LIQWID_EMPTY_ASSET_NAME);
     const validAction = mkUtxo(0x34, 0, SUPPLY_ACTION_UTXO.address, mkValue(200_000_000n, { [actionTokenKey]: 1n }), SUPPLY_ACTION_UTXO.datum);
     const decoyNoToken = mkUtxo(0x35, 0, SUPPLY_ACTION_UTXO.address, mkValue(9_999_000_000n), SUPPLY_ACTION_UTXO.datum);

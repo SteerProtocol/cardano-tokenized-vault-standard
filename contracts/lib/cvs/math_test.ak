@@ -449,6 +449,10 @@ test prop_mint_then_withdraw_never_profits(
   w.shares >= shares
 }
 
+// ----------------------------------------------------------------------------
+// 4. CIP-68 Hex Encoding Helper (`cip68.to_lower_hex`)
+// ----------------------------------------------------------------------------
+
 test cip68_to_lower_hex_emits_strict_lowercase() {
   let expected_28 =
     bytearray.concat(
@@ -463,6 +467,10 @@ test cip68_to_lower_hex_emits_strict_lowercase() {
     ) == expected_28,
   }
 }
+
+// ----------------------------------------------------------------------------
+// 5. Fee Accrual Guard Branches & Fuzz Properties
+// ----------------------------------------------------------------------------
 
 test accrue_fees_guard_skip_branches() {
   let active_sched = dummy_schedule(0, 0, 200, 2000)
@@ -618,7 +626,7 @@ test prop_accrue_fees_never_bricks_even_after_100_years(
 }
 
 // ----------------------------------------------------------------------------
-// 4. Pro-Rata Epoch `calc_partial_fill` Parity & Fuzz Tests (`CVS-ASYNC §7.4`)
+// 6. Pro-Rata Epoch `calc_partial_fill` Parity & Fuzz Tests (`CVS-ASYNC §7.4`)
 // ----------------------------------------------------------------------------
 
 test partial_fill_full_ratio_ignores_allow_flag() {

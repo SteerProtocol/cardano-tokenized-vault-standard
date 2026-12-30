@@ -1,4 +1,4 @@
-/// Comprehensive transaction-level positive & adversarial security tests covering ALL 13 Milestone 1 validators:
+/// Comprehensive transaction-level positive & adversarial security tests covering all 13 core CVS-3 validators:
 /// - `vault_mint`, `state_guard`, `config_guard`, `metadata_guard`, `request_guard`, `claim_script`,
 ///   `cip113_issuance`, `factory_mint`, `registry_guard`, `sync_logic`, `batch_logic`, `admin_logic`, `lifecycle_logic`.
 
@@ -351,7 +351,7 @@ fn mk_cip68_datum(decimals: Int, name_val: ByteArray) -> Data {
   let k_ticker: Data = cip68.key_ticker
   let v_ticker: Data = "svADA"
   let k_desc: Data = cip68.key_description
-  let v_desc: Data = "Greenfield CVS-3 Vault"
+  let v_desc: Data = "CVS-3 Reference Vault"
   let k_logo: Data = cip68.key_logo
   let v_logo: Data = "ipfs://QmLogo"
   let k_dec: Data = cip68.key_decimals
@@ -1941,10 +1941,10 @@ test factory_init_register_and_burn_beacon() {
 }
 
 // ============================================================================
-// 9. Security Regression & Full-Coverage Tests (Findings #1–#19 + Coverage)
+// 9. Security Regression & Full-Coverage Tests
 // ============================================================================
 
-// --- Finding #1: CIP-113 companion custody Tier-1 receipt theft & non-CIP-113 withdraw ---
+// --- CIP-113 Companion Custody Receipt Protection & Non-CIP-113 Withdrawals ---
 
 test cip113_companion_rejects_tier1_receipt_theft() fail {
   let seed = ref_out(#"01", 0)
@@ -2208,7 +2208,7 @@ test cip113_companion_rejects_cross_pl_base_script_drain() fail {
   sync_logic.sync_logic.withdraw(sync_red, Script(h_sync), tx)
 }
 
-// --- Findings #2 & #3: Full CIP-113 Batch + SettlementConservation + RecoveryConservation + ExpiryRefund ---
+// --- Full CIP-113 Batch Settlement, SettlementConservation, RecoveryConservation & ExpiryRefund ---
 
 test batch_logic_full_cip113_request_and_claim_escrow_with_settlement_conservation() {
   let seed = ref_out(#"01", 0)
@@ -2412,13 +2412,13 @@ test batch_logic_full_cip113_request_and_claim_escrow_with_settlement_conservati
   }
 }
 
-test request_guard_settlement_rejects_branch_a_aliasing() fail {
+test request_guard_settlement_rejects_aliased_escrow_on_non_cip113_deposit() fail {
   let seed = ref_out(#"01", 0)
   let st_ref = ref_out(#"02", 0)
   let cfg_ref = ref_out(#"03", 0)
   let req_ref = ref_out(#"05", 0)
   let esc_ref = ref_out(#"05", 1)
-  // Non-CIP-113 ADA vault (Branch A!)
+  // Non-CIP-113 ADA vault (direct deposit without escrow)
   let terms = base_terms(0, 0, None, False, False)
   let cfg = mk_config(h_vault, seed, terms, None, 1)
   let rec =
@@ -2486,7 +2486,7 @@ test request_guard_settlement_rejects_branch_a_aliasing() fail {
             reference_script: None,
           },
         },
-        // Attack: piggyback CIP-113 RequestEscrowDatum onto a Branch-A Deposit!
+        // Attack: piggyback a CIP-113 RequestEscrowDatum onto a non-CIP-113 direct deposit!
         Input {
           output_reference: esc_ref,
           output: Output {
@@ -2746,7 +2746,7 @@ test request_guard_expiry_refund_succeeds() {
   request_guard.request_guard.spend(None, exp_red, req_ref, tx)
 }
 
-// --- Findings #4, #5, #6, #12: Closing dust burn, ManagedVault oracle, CollectFees health gates ---
+// --- Closing Dust Burn, ManagedVault Oracle Checks & CollectFees Health Gates ---
 
 test admin_logic_closing_dust_burn_preserves_owed_fees() {
   let seed = ref_out(#"01", 0)
@@ -2971,7 +2971,7 @@ test admin_logic_claim_underlying_rejects_insolvent() fail {
   admin_logic.admin_logic.withdraw(red, Script(h_admin), tx)
 }
 
-// --- Findings #7, #8, #9, #10, #11, #14: CIP-68 dup keys, policy collisions, PLB validation, cip113_issuance ---
+// --- CIP-68 Duplicate Keys, Policy Collisions, PLB Validation & cip113_issuance ---
 
 test metadata_guard_rejects_duplicate_cip68_key() fail {
   let seed = ref_out(#"01", 0)
@@ -3234,7 +3234,7 @@ test cip113_issuance_rejects_genesis_share_policy_mint() fail {
   )
 }
 
-// --- Findings #13, #15, #16, #18, #19: ExecuteUpdate perf crystallization, PV10 overlap, CIP-119 ref_script, FinalizeClose CIP-113 sweep, Valuation v1 ---
+// --- ExecuteUpdate Fee Crystallization, PV10 Overlap, CIP-119 Reference Scripts, FinalizeClose CIP-113 Sweep & Valuation ---
 
 test lifecycle_execute_update_crystallizes_perf_only_and_syncs_timestamp() {
   let seed = ref_out(#"01", 0)

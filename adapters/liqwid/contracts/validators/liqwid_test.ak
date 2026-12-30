@@ -1052,7 +1052,7 @@ test adapter_action_marker_tamper_fails() fail {
   )
 }
 
-test adapter_rejects_harvest_action_fails() fail {
+test adapter_rejects_harvest_action() fail {
   let state_in_val =
     assets.from_lovelace(503_000_000)
       |> assets.add(h_vault, token_state, 1)
@@ -1202,7 +1202,7 @@ test adapter_publish_returns_false() {
 }
 
 test adapter_decoy_wrong_managed_logic_fails() fail {
-  // [C-1] Decoy vault with cfg.managed_logic != expected_managed_logic MUST fail
+  // Decoy vault with cfg.managed_logic != expected_managed_logic MUST fail
   // even if the decoy managed_logic (and the canonical one) both appear in tx.withdrawals.
   let state_in_val =
     assets.from_lovelace(503_000_000)
@@ -1434,7 +1434,7 @@ test valuation_portfolio_nav_ada_passes() {
         reference_script: None,
       },
     }
-  // gross = 250_000_000 + 99_999_998 = 349_999_998
+  // gross = 250_000_000 + 99_999_999 = 349_999_999
   let claim =
     mk_portfolio_nav_claim(
       h_vault,
@@ -1655,7 +1655,7 @@ test valuation_portfolio_nav_nonempty_slots_fails() fail {
 }
 
 test valuation_portfolio_nav_nonzero_liabilities_fails() fail {
-  // [M-1] Non-zero ManagedState.liabilities MUST be rejected by liqwid_valuation
+  // Non-zero ManagedState.liabilities MUST be rejected by liqwid_valuation
   // so recorded off-chain liabilities can never be silently wiped to 0.
   let deadline = 1792611582000 + 15_000_000
   let state_ref = OutputReference { transaction_id: h_tx_a, output_index: 2 }
