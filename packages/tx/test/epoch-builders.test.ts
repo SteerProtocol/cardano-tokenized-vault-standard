@@ -305,7 +305,7 @@ function mkTier2Fixture(opts: {
 }
 
 describe("@cvs/tx Tier-2 Epoch Lifecycle Builders (5 actions)", () => {
-  it("runs DirectCustody Open -> Sealed -> Ready (exact full-drain exception) -> CompleteEpoch with pause auto-clear", async () => {
+  it("transitions a DirectCustody vault from EpochOpen through SealEpoch and LockEpochReady full-drain exception to CompleteEpoch with expired pause auto-clear", async () => {
     const manager = await createMockEd25519Keypair();
     const admin = await createMockEd25519Keypair();
     const settler = await createMockEd25519Keypair();
@@ -416,7 +416,7 @@ describe("@cvs/tx Tier-2 Epoch Lifecycle Builders (5 actions)", () => {
     await verifySignedWitnessBinding(approval, signed);
   });
 
-  it("runs ManagedVault SealEpoch -> BeginRealizing -> LockEpochReady (Mode 3 EpochAttested & Mode 1 OnChainSnapshot) with fee accrual", async () => {
+  it("transitions a ManagedVault through SealEpoch, BeginRealizing, and LockEpochReady using Mode 3 EpochAttested and Mode 1 OnChainSnapshot valuations with fee accrual", async () => {
     const manager = await createMockEd25519Keypair();
     const admin = await createMockEd25519Keypair();
     const settler = await createMockEd25519Keypair();
@@ -525,7 +525,7 @@ describe("@cvs/tx Tier-2 Epoch Lifecycle Builders (5 actions)", () => {
     assert.equal(readyState.managed!.strategyNonce, 3n); // preserved!
     assert.equal(readyState.managed!.positionSlots.length, 1); // preserved!
 
-    // Verify via Conway Verifier (Checks 13d + 13e!)
+    // Verify via Conway Verifier (valuation envelope and epoch logic redeemer checks)
     const adapter = new InMemoryMockTxAdapter({ keypairs: [manager] });
     const evalLock = await adapter.buildAndEvaluate(lockPlan);
     const approval = verifyWalletEffects(evalLock, {
@@ -1020,7 +1020,7 @@ describe("@cvs/tx Tier-2 SubmitRequest & SettleBatch (Pro-Rata, CIP-113 4-Output
     assert.ok(approval.verifiedChecks.includes("batch_logic_entries_ordered"));
   });
 
-  it("emits exact CIP-113 4-output partial-fill split (ClaimDatum + ClaimEscrow + RemRequest + RemEscrow)", async () => {
+  it("emits exact CIP-113 4-output partial-fill split (ClaimDatum, ClaimEscrowDatum, remainder RequestDatum, and remainder RequestEscrowDatum)", async () => {
     const manager = await createMockEd25519Keypair();
     const admin = await createMockEd25519Keypair();
     const settler = await createMockEd25519Keypair();
@@ -1153,7 +1153,7 @@ describe("@cvs/tx Tier-2 SubmitRequest & SettleBatch (Pro-Rata, CIP-113 4-Output
     assert.ok(plan.withdrawals.some((w) => w.credential.hash === H_PL_GLOBAL));
   });
 
-  it("applies re-entry HWM ratchet ONLY when ep.lockedEpochY === terms.virtualShares", async () => {
+  it("applies re-entry HWM ratchet only when ep.lockedEpochY === terms.virtualShares", async () => {
     const manager = await createMockEd25519Keypair();
     const settler = await createMockEd25519Keypair();
     const user = await createMockEd25519Keypair();
@@ -1283,8 +1283,8 @@ describe("@cvs/tx Tier-2 SubmitRequest & SettleBatch (Pro-Rata, CIP-113 4-Output
   });
 });
 
-describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder Output Tampering)", () => {
-  it("Check 13e rejects vault/share minting, missing stateInputRef, out-of-bounds stateOutput, and missing valuation on LockEpochReady", async () => {
+describe("@cvs/tx Conway Verifier: epoch logic and partial-fill remainder output checks", () => {
+  it("rejects vault/share minting, missing stateInputRef, out-of-bounds stateOutput, and missing valuation on LockEpochReady", async () => {
     const user = await createMockEd25519Keypair();
     const adapter = new InMemoryMockTxAdapter({ keypairs: [user] });
     const userIn: Utxo = {
@@ -1516,7 +1516,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
     );
   });
 
-  it("Check 13b rejects out-of-bounds, colliding, and duplicate remainderOutput indices", async () => {
+  it("rejects out-of-bounds, colliding, and duplicate remainderOutput indices in batch settlement", async () => {
     const user = await createMockEd25519Keypair();
     const adapter = new InMemoryMockTxAdapter({ keypairs: [user] });
     const origReqDatum: RequestDatum = {
@@ -1677,7 +1677,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
     assert.throws(() => verifyWalletEffects(dupRemEval, ctx), /duplicate batch_logic_redeemer\.entries\[1\]\.remainderOutput \(3\)/);
   });
 
-  it("rejects invalid stateOutput, beacon, phase, sequence, window, fillNum, and Mode-2 valuation in Check 13e", async () => {
+  it("rejects invalid stateOutput, beacon, phase, sequence, window, fillNum, and Mode-2 valuation on epoch transitions", async () => {
     const user = await createMockEd25519Keypair();
     const attacker = await createMockEd25519Keypair();
     const oracle0 = await createMockEd25519Keypair();
@@ -2088,7 +2088,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
       /LockEpochReady on ManagedVault requires valuationValidatorScriptHash/,
     );
 
-    // LockEpochReady with Mode 2 (StrategyNonceExternal) ValuationEnvelope rejected in Check 13e!
+    // LockEpochReady with Mode 2 (StrategyNonceExternal) ValuationEnvelope must be rejected by epoch verifier
     const mode2Env = await assembleSignedValuationEnvelope({
       networkDomain: NET_DOMAIN,
       claims: [
@@ -2146,7 +2146,7 @@ describe("@cvs/tx Conway Verifier Check 13e (Epoch Logic) & Check 13b (Remainder
     );
   });
 
-  it("rejects non-zero batch withdrawal, missing stateInputRef, colliding outputs, and tampered remainder RequestDatum in Check 13b", async () => {
+  it("rejects non-zero batch withdrawal, missing stateInputRef, colliding outputs, and tampered remainder RequestDatum", async () => {
     const user = await createMockEd25519Keypair();
     const attacker = await createMockEd25519Keypair();
     const adapter = new InMemoryMockTxAdapter({ keypairs: [user] });

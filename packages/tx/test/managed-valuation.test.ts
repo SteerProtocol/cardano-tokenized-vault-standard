@@ -304,10 +304,10 @@ describe("@cvs/schemas blueprint & pull_oracle_valuation applier", () => {
 });
 
 // ============================================================================
-// 2. Valuation v1 Preimages, WebCrypto Ed25519 & Mode 1 VoV Helpers
+// 2. Valuation v1 Preimages, WebCrypto Ed25519 & Mode 1 Vault-of-Vaults Helpers
 // ============================================================================
 
-describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () => {
+describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 Vault-of-Vaults", () => {
   it("computes exact networkDomain, Mode 2 (157B Ada) and Mode 3 (191B Ada) preimages", () => {
     const expected = blake2b256Hex(concatBytes([utf8ToBytes("CVS/NET/v3\0"), new Uint8Array([0, 0, 0, 1])]));
     assert.equal(computeNetworkDomain(1), expected);
@@ -454,7 +454,7 @@ describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () =>
       /Duplicate committeePubKeys/i,
     );
 
-    // Mode 1 AssetPrice + VoV envelopes (strict validation)
+    // Mode 1 AssetPrice + Vault-of-Vaults envelopes (strict validation)
     const validApClaim = {
       kind: "AssetPrice" as const,
       marketId: { kind: "NativeAsset" as const, policy: H_VAULT, name: TOKEN_STATE_HEX },
@@ -504,7 +504,7 @@ describe("Valuation v1 preimages, Ed25519 committee signing & Mode 1 VoV", () =>
     });
     assert.equal(vovEnv.evidence.kind, "list");
 
-    // Mode 1 VoV validation failures
+    // Mode 1 Vault-of-Vaults validation failures
     assert.throws(
       () => buildMode1VovValuationEnvelope({ claims: [claimM2], childVaultIdsPerClaim: [[H_QTOKEN_POL]] }),
       /OnChainSnapshot/,
@@ -1210,7 +1210,7 @@ describe("Conway verifier defense-in-depth (managed_logic & ValuationEnvelope)",
     assert.throws(() => verifyWalletEffects(badWindowTx, baseCtx), /validFrom|ValidityWindow/);
   });
 
-  it("enforces fail-closed guards, zero lovelace, withdraw redeemers, and slot, no-op, feeClaim, OnChainSnapshot, and AssetPrice checks in Checks 13c and 13d", async () => {
+  it("enforces fail-closed guards, zero lovelace, withdraw redeemers, and slot, no-op, feeClaim, OnChainSnapshot, and AssetPrice checks for managed and valuation validators", async () => {
     const mgr = await createMockEd25519Keypair();
     const adm = await createMockEd25519Keypair();
     const feeRec = await createMockEd25519Keypair();
@@ -1418,7 +1418,7 @@ describe("Conway verifier defense-in-depth (managed_logic & ValuationEnvelope)",
     });
     assert.throws(() => verifyWalletEffects(cpNoValWdTx, baseCtx), /CheckpointNAV requires valuation_validator/);
 
-    // 8. Check 13d: non-zero valuation_validator withdrawal lovelace
+    // 8. Valuation verifier: non-zero valuation_validator withdrawal lovelace
     const nonZeroValTx = tamperRedeemer(cpEval, (_redeemers, body) => {
       body.withdrawals = body.withdrawals.map((w: any) =>
         w.credential.hash.toLowerCase() === H_VALUATION ? { ...w, lovelace: 50n } : w,
@@ -1433,7 +1433,7 @@ describe("Conway verifier defense-in-depth (managed_logic & ValuationEnvelope)",
       /valuation_validator .* withdrawn at 0 lovelace/,
     );
 
-    // 9. Check 13d: AssetPrice duplicate (kind, firstInput) assertions rejected
+    // 9. Valuation verifier: AssetPrice duplicate (kind, firstInput) assertions rejected
     const dupApTx = tamperRedeemer(cpEval, (redeemers) => {
       for (const r of redeemers) {
         if (r.tag === "withdraw" && r.data.kind === "constr" && r.data.fields.length === 4) {
@@ -1458,7 +1458,7 @@ describe("Conway verifier defense-in-depth (managed_logic & ValuationEnvelope)",
     });
     assert.throws(() => verifyWalletEffects(dupApTx, baseCtx), /duplicate PriceAssertion key/);
 
-    // 10. Check 13d: OnChainSnapshot stateRef not in tx.body.inputs or tx.body.referenceInputs rejected
+    // 10. Valuation verifier: OnChainSnapshot stateRef not in tx.body.inputs or tx.body.referenceInputs rejected
     const bogusSnapshotRefTx = tamperRedeemer(cpEval, (redeemers) => {
       for (const r of redeemers) {
         if (r.tag === "withdraw" && r.data.kind === "constr" && r.data.fields.length === 4) {

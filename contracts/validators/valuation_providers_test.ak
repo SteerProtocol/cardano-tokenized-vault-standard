@@ -3,7 +3,7 @@
 /// - `validators/pull_oracle_valuation.ak` (RFC 8032 Ed25519 1-of-1, 2-of-3, multi-claim, Mode 2 & Mode 3,
 ///   bad sig, duplicate/unsorted signer indices, wrong network_domain, missing/dual CONFIG beacon, OnChainSnapshot, publish)
 /// - `validators/cvs_vault_pricer.ak` (AssetPrice across Healthy+accrual, Impaired, Insolvent, Closing waiver &
-///   solvent post-close dust burn, duplicate assertion key, 1-tx Mode 1 VoV PortfolioNAV, managed child CB/TTL/window
+///   solvent post-close dust burn, duplicate assertion key, 1-tx Mode 1 Vault-of-Vaults PortfolioNAV, managed child circuit-breaker/TTL/window
 ///   propagation, stray token rejection, self-cycle rejection, publish)
 
 use aiken/interval
@@ -510,7 +510,7 @@ test pull_oracle_rejects_publish() {
 }
 
 // ----------------------------------------------------------------------------
-// 3. `cvs_vault_pricer` Tests (AssetPrice 4 Health States + Mode 1 VoV)
+// 3. `cvs_vault_pricer` Tests (AssetPrice 4 Health States + Mode 1 Vault-of-Vaults)
 // ----------------------------------------------------------------------------
 
 test pricer_asset_price_healthy_with_fee_accrual_all_6_assertions() {

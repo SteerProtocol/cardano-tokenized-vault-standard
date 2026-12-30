@@ -406,7 +406,7 @@ export async function runUplcE2eScenario(opts: RunUplcE2eScenarioOptions = {}): 
     );
 
     // ------------------------------------------------------------------------
-    // Step 1: 4-Phase Deployment (`CvsDeployer`)
+    // Step 1: Full Deployment Pipeline (`CvsDeployer`)
     // ------------------------------------------------------------------------
     const deployer = new CvsDeployer({
       adapter,
@@ -422,40 +422,40 @@ export async function runUplcE2eScenario(opts: RunUplcE2eScenarioOptions = {}): 
       ...(opts.manifestPath ? { manifestPath: opts.manifestPath } : {}),
     });
 
-    // Phase 0: Dry-run plan
+    // planDeployment: Dry-run deployment plan
     const plan0 = await deployer.planDeployment();
     if (plan0.pendingRefScriptCount !== 14 || plan0.pendingWithdrawScripts.length !== 11) {
       throw new Error(
-        `Phase 0 plan unexpected counts: refs=${plan0.pendingRefScriptCount}, withdraw=${plan0.pendingWithdrawScripts.length}`,
+        `planDeployment unexpected counts: refs=${plan0.pendingRefScriptCount}, withdraw=${plan0.pendingWithdrawScripts.length}`,
       );
     }
 
-    // Phase 1: Publish all 14 global unparameterized reference scripts
+    // publishGlobalRefScripts: Publish all 14 global unparameterized reference scripts
     const pub1 = await deployer.publishGlobalRefScripts();
     if (pub1.published.length !== 14 || pub1.skipped.length !== 0) {
-      throw new Error(`Phase 1 expected 14 published, got ${pub1.published.length}`);
+      throw new Error(`publishGlobalRefScripts expected 14 published, got ${pub1.published.length}`);
     }
     await collectAndPushBlock("deploy.publish_refs");
 
-    // Step 1b: Register all 11 global withdraw-zero scripts
+    // registerGlobalWithdrawScripts: Register all 11 global withdraw-zero scripts
     const reg1 = await deployer.registerGlobalWithdrawScripts();
     if (reg1.registered.length !== 11 || reg1.txHash === null) {
       throw new Error(`registerGlobalWithdrawScripts expected 11 registered, got ${reg1.registered.length}`);
     }
     await collectAndPushBlock("deploy.register_scripts");
 
-    // Phase 3: Bootstrap Factory Registry
+    // bootstrapFactory: Bootstrap Factory Registry
     const fac1 = await deployer.bootstrapFactory({
       admin: { kind: "Key", vkh: kpDeployer.vkh },
       deployer: { kind: "Key", vkh: kpDeployer.vkh },
       metadataUri: "ipfs://cvs-e2e-factory-v1",
     });
     if (fac1.skipped) {
-      throw new Error("Phase 3 expected fresh factory bootstrap");
+      throw new Error("bootstrapFactory expected fresh factory bootstrap");
     }
     await collectAndPushBlock("deploy.bootstrap_factory");
 
-    // Idempotent resume check: re-running Phases 1–3 MUST skip 100% of already-deployed steps!
+    // Idempotent resume check: re-running publishGlobalRefScripts, registerGlobalWithdrawScripts, and bootstrapFactory must skip 100% of already-deployed steps
     const pubResume = await deployer.publishGlobalRefScripts();
     const regResume = await deployer.registerGlobalWithdrawScripts();
     const facResume = await deployer.bootstrapFactory();
@@ -471,7 +471,7 @@ export async function runUplcE2eScenario(opts: RunUplcE2eScenarioOptions = {}): 
       throw new Error("Idempotent deployment resume check failed");
     }
 
-    // Phase 4a: Deploy factory-registered CIP-68 hybrid ADA vault
+    // deployVault (CIP-68): Deploy factory-registered CIP-68 hybrid ADA vault
     const cip68Deploy = await deployer.deployVault({
       shareMode: "Cip68Default",
       vaultKind: "hybrid",
@@ -484,7 +484,7 @@ export async function runUplcE2eScenario(opts: RunUplcE2eScenarioOptions = {}): 
     });
     await collectAndPushBlock("deploy.vault_cip68");
 
-    // Phase 4b: Deploy factory-registered CIP-113 hybrid USDM vault
+    // deployVault (CIP-113): Deploy factory-registered CIP-113 hybrid USDM vault
     // Pre-select seed UTxO so we can register parameterized cip113_issuance script on UplcTxAdapter
     const deployerUtxosBefore113 = await adapter.getUtxosAt(deployerAddr);
     const seed113 = deployerUtxosBefore113.find(

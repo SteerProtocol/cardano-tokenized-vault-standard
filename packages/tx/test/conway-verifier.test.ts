@@ -689,7 +689,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
     });
     assert.equal(attackerPlbApproval.userNetDeltas[usdmKey], -1_000n); // exposed as stolen!
 
-    // Check 6: Unconditional collateral bounds (even when totalCollateral === null!)
+    // Unconditional collateral bounds verification (even when totalCollateral === null)
     const hugeCol = mkUtxo("04", 0, userBase, 100_000_000n);
     const drainColEval = await adapter.buildAndEvaluate({
       ...basePlan,
@@ -871,7 +871,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
       /scripts embedded inside auxiliary_data/,
     );
 
-    // Check 13a: 1-to-1 Script-input <-> Spend-redeemer binding
+    // 1-to-1 script-input to Spend-redeemer binding check
     const stateIn = mkUtxo("05", 0, { paymentCredential: { type: "Script", hash: H_STATE_GUARD }, stakeCredential: null }, 3_000_000n);
     const missingSpendRedEval = await adapter.buildAndEvaluate(
       emptyPlan({
@@ -893,7 +893,7 @@ describe("verifyWalletEffects — all 13 normative Conway checks", () => {
     );
     assert.throws(() => verifyWalletEffects(vkSpendRedEval, baseCtx), /Spend redeemer attached to non-Plutus/);
 
-    // Check 13b: batch_logic_redeemer.entries ascending OutRef check
+    // batch_logic_redeemer.entries strictly ascending OutRef check
     const reqA = mkUtxo("10", 0, { paymentCredential: { type: "Script", hash: H_STATE_GUARD }, stakeCredential: null }, 2_000_000n);
     const reqB = mkUtxo("20", 0, { paymentCredential: { type: "Script", hash: H_STATE_GUARD }, stakeCredential: null }, 2_000_000n);
     const makeBatchEval = (reversed: boolean) =>
@@ -1526,7 +1526,7 @@ describe("Conway CBOR and verifier security regressions", () => {
     assert.equal(wdRedeemers.length, 1);
     assert.equal(wdRedeemers[0]!.index, 0);
 
-    // Verifier Check 13b locates batch_logic at index 0 and validates strictly ascending entries!
+    // Batch verifier locates batch_logic at index 0 and validates strictly ascending entries
     const approval = verifyWalletEffects(evalTx, {
       userCredentials: [userCred],
       allowedWithdrawZeroScripts: [H_BATCH],

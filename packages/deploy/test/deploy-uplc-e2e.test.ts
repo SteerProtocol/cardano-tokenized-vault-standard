@@ -673,11 +673,11 @@ describe("zod Manifest Schema, Atomic Persistence & Verification", () => {
 });
 
 // ============================================================================
-// Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Live `ws` Ogmios v6 E2E + Reorg
+// Full Real-UPLC Deployment, Idempotent Resume & Live `ws` Ogmios v6 E2E + Reorg
 // ============================================================================
 
-describe("Full 4-Phase Real-UPLC Deployment, Idempotent Resume & Live ws Ogmios v6 E2E + Reorg", () => {
-  it("runs full 4-phase UPLC deployment, CIP-68 + CIP-113 lifecycle, keeper ticks, Ogmios ws reorg, and persists verified manifest", async () => {
+describe("Full Real-UPLC Deployment, Idempotent Resume & Live ws Ogmios v6 E2E + Reorg", () => {
+  it("runs full UPLC deployment (publishGlobalRefScripts, registerGlobalWithdrawScripts, bootstrapFactory, deployVault), CIP-68 + CIP-113 lifecycle, keeper ticks, Ogmios ws reorg, and persists verified manifest", async () => {
     const report = await runUplcE2eScenario({
       manifestPath: SHARED_E2E_MANIFEST_PATH,
     });
@@ -1024,7 +1024,7 @@ describe("Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
     );
   });
 
-  it("rejects compromised adapter drain BEFORE signTx is ever called in Phases 1, 2, and 3", async () => {
+  it("rejects compromised adapter drain before signTx is ever called across publishGlobalRefScripts, registerGlobalWithdrawScripts, and bootstrapFactory", async () => {
     const payerVkh: Hash28 = "33".repeat(28);
     const holderVkh: Hash28 = "44".repeat(28);
     const attackerVkh: Hash28 = "ee".repeat(28);
@@ -1110,7 +1110,7 @@ describe("Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
       },
     ];
 
-    // Phase 1: publishGlobalRefScripts must reject drain before signing
+    // publishGlobalRefScripts must reject drain before signing
     {
       const { adapter, getSignCalls } = createCompromisedAdapter(fundingUtxos);
       const deployer = new CvsDeployer({
@@ -1124,7 +1124,7 @@ describe("Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
         holderAddress: holderAddr,
       });
       await assert.rejects(() => deployer.publishGlobalRefScripts(), /expected exact payer net/i);
-      assert.equal(getSignCalls(), 0, "Phase 1 MUST NOT call signTx when attacker drains ADA");
+      assert.equal(getSignCalls(), 0, "publishGlobalRefScripts must not call signTx when attacker drains ADA");
     }
 
     // Withdraw registration step: registerGlobalWithdrawScripts must reject drain before signing
@@ -1144,7 +1144,7 @@ describe("Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
       assert.equal(getSignCalls(), 0, "registerGlobalWithdrawScripts must not call signTx when attacker drains ADA");
     }
 
-    // Phase 3: bootstrapFactory must reject drain before signing
+    // bootstrapFactory must reject drain before signing
     {
       const { adapter, getSignCalls } = createCompromisedAdapter(fundingUtxos);
       const deployer = new CvsDeployer({
@@ -1158,7 +1158,7 @@ describe("Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
         holderAddress: holderAddr,
       });
       await assert.rejects(() => deployer.bootstrapFactory(), /below floor/i);
-      assert.equal(getSignCalls(), 0, "Phase 3 MUST NOT call signTx when attacker drains ADA");
+      assert.equal(getSignCalls(), 0, "bootstrapFactory must not call signTx when attacker drains ADA");
     }
   });
 
@@ -1398,7 +1398,7 @@ describe("Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
       getUtxosAt: (addr) => inner.getUtxosAt(addr),
       async buildAndEvaluate(plan: TxPlan): Promise<EvaluatedTx> {
         const refOut = plan.outputs.find((o) => o.referenceScriptHash !== null);
-        assert.ok(refOut, "Expected a reference-script output in Phase 1 plan");
+        assert.ok(refOut, "Expected a reference-script output in publishGlobalRefScripts plan");
         const stolenLovelace = refOut.value.lovelace;
         const tamperedOutputs: PlannedOutput[] = plan.outputs.map((o) => {
           if (o.referenceScriptHash === null && o.value.lovelace > stolenLovelace + 2_000_000n) {
@@ -1439,7 +1439,7 @@ describe("Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
     assert.equal(signCalls, 0, "MUST reject Base-payer/Enterprise-holder diversion BEFORE signTx");
   });
 
-  it("passes pure-ADA collateral inputs of at least 5 ADA on blaze-cardano in Phases 3 and 4", async () => {
+  it("passes pure-ADA collateral inputs of at least 5 ADA on blaze-cardano during bootstrapFactory and deployVault", async () => {
     const kp = await createMockEd25519Keypair();
     const payerVkh: Hash28 = kp.vkh;
     const payerAddr: Address = {
@@ -2012,11 +2012,11 @@ describe("Live Wiring Unit Tests & Adversarial Pre-Sign Drain Defenses", () => {
 });
 
 // ============================================================================
-// configCbor, vaultMintRef, ManagedVault & publishAndRegisterScript
+// Vault deployment manifest fields, ManagedVault genesis, and script registration
 // ============================================================================
 
-describe("configCbor, vaultMintRef, ManagedVault & publishAndRegisterScript", () => {
-  it("deployVault({ publishVaultMintRef: true }) persists configCbor + vaultMintRef in manifest.json and verifies backwards compatibility with preview.manifest.json", async () => {
+describe("Vault deployment manifest persistence, ManagedVault genesis, and script publication", () => {
+  it("persists configCbor and vaultMintRef in manifest.json when publishVaultMintRef is enabled and remains backwards compatible with preview.manifest.json", async () => {
     const kp = await createMockEd25519Keypair();
     const payerAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: kp.vkh },
@@ -2103,7 +2103,7 @@ describe("configCbor, vaultMintRef, ManagedVault & publishAndRegisterScript", ()
     }
   });
 
-  it("deployVault({ managed }) deploys ManagedVault with managedLogic + >= 6 ADA storageLovelace and publishAndRegisterScript publishes + registers Plutus V3 scripts", async () => {
+  it("deploys a ManagedVault with managedLogic and at least 6 ADA storageLovelace and publishes and registers Plutus V3 scripts via publishAndRegisterScript", async () => {
     const kp = await createMockEd25519Keypair();
     const payerAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: kp.vkh },

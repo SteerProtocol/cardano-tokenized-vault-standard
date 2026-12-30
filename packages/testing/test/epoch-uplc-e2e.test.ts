@@ -245,11 +245,11 @@ after(() => {
 });
 
 // ============================================================================
-// Suite 1: ManagedVault + CIP-68 Full Tier-2 Pro-Rata Epoch Lifecycle
+// ManagedVault + CIP-68 Full Pro-Rata Epoch Lifecycle
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 1: ManagedVault + CIP-68 Full Tier-2 Pro-Rata Lifecycle", () => {
-  it("executes the full Tier-2 pro-rata epoch lifecycle from vault genesis through allocation, sealing, unwinding, partial-fill settlement, epoch completion, and claim delivery", async () => {
+describe("Real Plutus V3 UPLC E2E — ManagedVault + CIP-68 Full Pro-Rata Epoch Lifecycle", () => {
+  it("executes the full pro-rata epoch lifecycle from vault genesis through allocation, sealing, unwinding, partial-fill settlement, epoch completion, and claim delivery", async () => {
     const [seed, colAdmin, colMgr, colSettler, colUser, colKeeper, uSyncFunds, uDepFunds] = [
       mkUtxo(0x80, 0, VK_ADMIN, mkValue(20_000_000n)),
       mkUtxo(0x80, 1, VK_ADMIN, mkValue(5_000_000n)),
@@ -495,10 +495,10 @@ describe("Real Plutus V3 UPLC E2E — Suite 1: ManagedVault + CIP-68 Full Tier-2
 });
 
 // ============================================================================
-// Suite 2: CIP-113 Regulated Share Tier-2 4-Output Partial-Fill Split
+// CIP-113 Regulated Share Pro-Rata Epoch 4-Output Partial-Fill Split
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 2: CIP-113 Regulated Share Tier-2 4-Output Partial-Fill Split", () => {
+describe("Real Plutus V3 UPLC E2E — CIP-113 Regulated Share Pro-Rata Epoch 4-Output Partial-Fill Split", () => {
   it("executes a CIP-113 regulated-share partial redemption emitting Claim, ClaimEscrow, remainder Request, and remainder RequestEscrow with settlement conservation", async () => {
     const [seed, colAdmin, colSettler, colUser, colKeeper, uSyncFunds] = [
       mkUtxo(0x90, 0, VK_ADMIN, mkValue(25_000_000n)),
@@ -687,10 +687,10 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: CIP-113 Regulated Share Tier-2 4-
 });
 
 // ============================================================================
-// Suite 3: Recovery, Timeouts & Negative Real-UPLC Rejections
+// Recovery, Timeouts & Negative Real-UPLC Rejections
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 3: Recovery, Timeouts & Negative UPLC Rejections", () => {
+describe("Real Plutus V3 UPLC E2E — Recovery, Timeouts & Negative UPLC Rejections", () => {
   it("executes AbortEpoch (Impaired authorized, post-TTL permissionless, Insolvent permissionless) and CompleteEpoch timeouts (drain-timeout authorized, post-TTL permissionless)", async () => {
     const [seed, colAdmin, colMgr, colUser, colKeeper, uFunds] = [
       mkUtxo(0xa0, 0, VK_ADMIN, mkValue(20_000_000n)),
@@ -1038,10 +1038,10 @@ describe("Real Plutus V3 UPLC E2E — Suite 3: Recovery, Timeouts & Negative UPL
 });
 
 // ============================================================================
-// Suite 4: ExUnits Benchmarking — CIP-68 & CIP-113 Partial-Fill Batch Scaling
+// ExUnits Benchmarking — CIP-68 & CIP-113 Partial-Fill Batch Scaling
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 4: Tier-2 Partial-Fill Batch ExUnits Benchmarking", () => {
+describe("Real Plutus V3 UPLC E2E — Pro-Rata Epoch Partial-Fill Batch ExUnits Benchmarking", () => {
   it("benchmarks CIP-68 partial-fill batches (1, 4, 6, 8, 10, 12) and identifies mainnet 14M mem ceiling", async () => {
     const [seed, colAdmin, colSettler, colUser, uSyncFunds] = [
       mkUtxo(0xc0, 0, VK_ADMIN, mkValue(20_000_000n)),

@@ -1044,7 +1044,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
     }
   });
 
-  it("serves all 10 CvsClient endpoints including verifiedSyncQuote, 409 basis-mismatch retries, 400 CIP-113 owner validation, 503 readiness lag, pagination, and discovery", async () => {
+  it("serves all 10 public OpenAPI v1 endpoints including verifiedSyncQuote, 409 basis-mismatch retries, 400 CIP-113 owner validation, 503 readiness lag, pagination, and discovery", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({

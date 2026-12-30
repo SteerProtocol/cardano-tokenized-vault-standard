@@ -1166,7 +1166,7 @@ describe("@cvs/keeper", () => {
     assert.equal(ev.vaultIds.length, 2);
   });
 
-  it("ExpiryRecoveryWorker recovers expired malformed (bodyValid: false) requests AND standalone orphaned CIP-113 RequestEscrowDatum UTxOs", async () => {
+  it("ExpiryRecoveryWorker recovers expired malformed (bodyValid: false) requests and standalone orphaned CIP-113 RequestEscrowDatum UTxOs", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },

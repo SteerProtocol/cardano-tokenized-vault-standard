@@ -351,10 +351,10 @@ async function execAndRecord(
 }
 
 // ============================================================================
-// Suite 1: Factory & Registry + CIP-68 & CIP-113 Vault Genesis
+// Factory & Registry + CIP-68 & CIP-113 Vault Genesis
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 1: Factory, Registry & Genesis", () => {
+describe("Real Plutus V3 UPLC E2E — Factory, Registry & Genesis", () => {
   it("executes InitRegistry, UpdateTemplates, RotateAdmin, and factory-registered CIP-68 & CIP-113 Vault Genesis", async () => {
     const adapter = makeAdapter();
     const factorySeed = mkUtxo(0x10, 0, VK_ADMIN_ADDR, mkValue(20_000_000n));
@@ -618,11 +618,11 @@ describe("Real Plutus V3 UPLC E2E — Suite 1: Factory, Registry & Genesis", () 
 });
 
 // ============================================================================
-// Suite 2: Sync Vault (4626) — ADA, NativeAsset (CIP-68), and CIP-113
+// Sync Vault (4626) — ADA, NativeAsset (CIP-68), and CIP-113
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 2: Sync Vault (4626)", () => {
-  it("executes ADA Sync Deposit -> Mint -> Withdraw -> Redeem through real sync_logic + state_guard + vault_mint", async () => {
+describe("Real Plutus V3 UPLC E2E — Sync Vault (4626)", () => {
+  it("executes synchronous ADA deposit, mint, withdraw, and redeem operations through real sync_logic, state_guard, and vault_mint validators", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x20, 0, VK_ADMIN_ADDR, mkValue(20_000_000n));
     const colUser = mkUtxo(0x20, 1, VK_USER_ADDR, mkValue(5_000_000n));
@@ -1123,10 +1123,10 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: Sync Vault (4626)", () => {
 });
 
 // ============================================================================
-// Suite 3: Async Tier-1 (7540) — Submit, SettleBatch (1/4/8), DeliverClaims, Recovery
+// Async Full-Fill (7540) — Submit, SettleBatch (1/4/8), DeliverClaims, Recovery
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 3: Async Tier-1 (7540) & Recovery", () => {
+describe("Real Plutus V3 UPLC E2E — Async Full-Fill (7540) & Recovery", () => {
   it("executes CIP-68 SubmitRequest, SettleBatch (1, 4, and 8 mixed Deposit/Redeem), DeliverClaims (1 & 8), Cancel, Expired, and Malformed Opaque-Body Recovery", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x30, 0, VK_ADMIN_ADDR, mkValue(20_000_000n));
@@ -1883,10 +1883,10 @@ describe("Real Plutus V3 UPLC E2E — Suite 3: Async Tier-1 (7540) & Recovery", 
 });
 
 // ============================================================================
-// Suite 4: Admin & Lifecycle — Fees, Reserve, Pause, Health, Insolvency, Config Timelock, Metadata, Close
+// Admin & Lifecycle — Fees, Reserve, Pause, Health, Insolvency, Config Timelock, Metadata, Close
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 4: Admin, Governance & Lifecycle", () => {
+describe("Real Plutus V3 UPLC E2E — Admin, Governance & Lifecycle", () => {
   it("executes CollectFees (underlying and fee shares), TopUpReserve, SetPause, governance updates, UpdateMetadata, SetHealth, Recapitalize, InsolventWipeoutRedeem, and FinalizeClose", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x60, 0, VK_ADMIN_ADDR, mkValue(25_000_000n));
@@ -2681,10 +2681,10 @@ describe("Real Plutus V3 UPLC E2E — Suite 4: Admin, Governance & Lifecycle", (
 });
 
 // ============================================================================
-// Suite 5: Negative UPLC Tamper Tests (Real Plutus V3 Rejection!)
+// Negative UPLC Tamper Tests (Real Plutus V3 Rejection)
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 5: Negative UPLC Tamper Tests", () => {
+describe("Real Plutus V3 UPLC E2E — Negative UPLC Tamper Tests", () => {
   it("rejects tampered state value, stolen fees, wrong rounding, wrong claimOutputIndex, missing withdraw-zero, unburned beacons, unauthorized cip113_issuance mints, and timelock bypasses in real Plutus V3", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x70, 0, VK_ADMIN_ADDR, mkValue(25_000_000n));
@@ -3198,10 +3198,10 @@ describe("Real Plutus V3 UPLC E2E — Suite 5: Negative UPLC Tamper Tests", () =
 });
 
 // ============================================================================
-// Suite 6: Real-UPLC Closed-Loop Keeper E2E (@cvs/indexer + @cvs/client + @cvs/keeper + UplcTxAdapter)
+// Real-UPLC Closed-Loop Keeper E2E (@cvs/indexer + @cvs/client + @cvs/keeper + UplcTxAdapter)
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 6: Closed-Loop Keeper Pipeline", () => {
+describe("Real Plutus V3 UPLC E2E — Closed-Loop Keeper Pipeline", () => {
   it("runs @cvs/indexer + @cvs/client + KeeperRunner (SettleBatchWorker + ClaimDeliveryWorker + ExpiryRecoveryWorker) backed by real Plutus V3 UPLC", async () => {
     const adapter = makeAdapter();
     const db = new CvsIndexerDb(":memory:");

@@ -197,10 +197,10 @@ after(() => {
 });
 
 // ============================================================================
-// Suite 1: ManagedVault + Real pull_oracle_valuation (2-of-3) + managed_logic
+// ManagedVault + Real pull_oracle_valuation (2-of-3) + managed_logic
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 1: ManagedVault + Pull-Oracle Full Lifecycle", () => {
+describe("Real Plutus V3 UPLC E2E — ManagedVault + Pull-Oracle Full Lifecycle", () => {
   it("executes full ManagedVault lifecycle through real managed_logic + pull_oracle_valuation + admin_logic", async () => {
     const [seed, colAdmin, colMgr, colUser, colKeeper, userFunds] = [
       mkUtxo(0x40, 0, VK_ADMIN, mkValue(20_000_000n)), mkUtxo(0x40, 1, VK_ADMIN, mkValue(5_000_000n)),
@@ -315,10 +315,10 @@ describe("Real Plutus V3 UPLC E2E — Suite 1: ManagedVault + Pull-Oracle Full L
 });
 
 // ============================================================================
-// Suite 2: 1-tx Vault-of-Vaults (`cvs_vault_pricer.ak` Mode 1 AssetPrice + VoV)
+// 1-tx Vault-of-Vaults (`cvs_vault_pricer.ak` Mode 1 AssetPrice + Vault-of-Vaults)
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 2: 1-tx Vault-of-Vaults (cvs_vault_pricer)", () => {
+describe("Real Plutus V3 UPLC E2E — 1-tx Vault-of-Vaults (cvs_vault_pricer)", () => {
   it("prices Parent ManagedVault B holding Child DirectCustody Vault A shares across Healthy, Impaired, Closing, and Insolvent", async () => {
     const [seedC, seedP, colAdmin, colMgr, colUser] = [
       mkUtxo(0x60, 0, VK_ADMIN, mkValue(20_000_000n)), mkUtxo(0x60, 1, VK_ADMIN, mkValue(20_000_000n)),
@@ -328,16 +328,16 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: 1-tx Vault-of-Vaults (cvs_vault_p
     const adapter = makeAdapter([seedC, seedP, colAdmin, colMgr, colUser, ...uFunds]);
 
     // 1. Deploy Child A (exitBps = 50 so Closing exit-fee waiver is proven on-chain!) & deposit 100 ADA
-    const c = await deployVault(adapter, "VoV.ChildGenesis", seedC, colAdmin, cvsPresets.syncVault({
+    const c = await deployVault(adapter, "VaultOfVaults.ChildGenesis", seedC, colAdmin, cvsPresets.syncVault({
       networkDomain: NET_DOMAIN, underlying: { kind: "Ada" }, shareLabel: "cvADA", modules: MODS,
       admin: { kind: "Key", vkh: KP_ADMIN!.vkh }, feeRecipient: VK_FEE, exitBps: 50n,
     }));
-    const cDep = await runSyncDeposit(adapter, "VoV.ChildDeposit", c.cfg, c.cfgUtxo.ref, c.stateUtxo, c.state, c.shareKey, 100_000_000n, uFunds[0]!, colUser, NOW_MS + 10_000n);
+    const cDep = await runSyncDeposit(adapter, "VaultOfVaults.ChildDeposit", c.cfg, c.cfgUtxo.ref, c.stateUtxo, c.state, c.shareKey, 100_000_000n, uFunds[0]!, colUser, NOW_MS + 10_000n);
     let cStUtxo = cDep.stateUtxo;
     let cSt = cDep.state;
 
     // 2. Deploy Parent B (valuationValidator = cvs_vault_pricer), seed 100 ADA, Allocate 50 ADA -> 50B Child A shares
-    const p = await deployVault(adapter, "VoV.ParentGenesis", seedP, colAdmin, cvsPresets.managedVault({
+    const p = await deployVault(adapter, "VaultOfVaults.ParentGenesis", seedP, colAdmin, cvsPresets.managedVault({
       networkDomain: NET_DOMAIN, underlying: { kind: "Ada" }, shareLabel: "pvADA", modules: MANAGED_MODS,
       admin: { kind: "Key", vkh: KP_ADMIN!.vkh }, manager: { kind: "Key", vkh: KP_MANAGER!.vkh }, feeRecipient: VK_FEE,
       valuationValidator: VOV_PRICER_HASH, allowedAdapters: [ADAPTER_A.hash], maxValuationAgeMs: 120_000n,
@@ -349,11 +349,11 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: 1-tx Vault-of-Vaults (cvs_vault_p
       childVaultIdsPerClaim: [[]],
     });
     const pInit = await runSyncDeposit(
-      adapter, "VoV.ParentInitDeposit", p.cfg, p.cfgUtxo.ref, p.stateUtxo, p.state, p.shareKey, 100_000_000n,
+      adapter, "VaultOfVaults.ParentInitDeposit", p.cfg, p.cfgUtxo.ref, p.stateUtxo, p.state, p.shareKey, 100_000_000n,
       uFunds[1]!, colUser, t1, { hash: VOV_PRICER_HASH, input: { envelope: initVovEnv, refScript: VOV_PRICER_REF } },
     );
     const heldShares = 50_000_000_000n;
-    let pCur = await execStrat(adapter, "VoV.ParentAllocateChildShares", buildAllocateTx({
+    let pCur = await execStrat(adapter, "VaultOfVaults.ParentAllocateChildShares", buildAllocateTx({
       config: p.cfg, configRef: p.cfgUtxo.ref, stateUtxo: pInit.stateUtxo, state: pInit.state,
       adapterHash: ADAPTER_A.hash, adapterRefScript: ADAPTER_A_REF, amount: 50_000_000n, newSlot: null,
       adapterOutputAddress: ADAPTER_A_ADDR, stateReceiptDelta: { [c.shareKey]: heldShares },
@@ -386,26 +386,26 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: 1-tx Vault-of-Vaults (cvs_vault_p
     const vAHealthy = quoteRedeem(cSt.idleAssets, cSt.economicSupply, 1n, 1_000n, 50n, heldShares).net;
     assert.equal(vAHealthy, 49_751_243n);
     const t3 = NOW_MS + 40_000n;
-    pCur = await runSyncDeposit(adapter, "VoV.ParentSyncDeposit(1tx)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, p.shareKey, 20_000_000n,
+    pCur = await runSyncDeposit(adapter, "VaultOfVaults.ParentSyncDeposit(1tx)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, p.shareKey, 20_000_000n,
       uFunds[2]!, colUser, t3, { hash: VOV_PRICER_HASH, input: mkVovVal(t3, vAHealthy, convHealthy, cStUtxo.ref) });
 
     const t4 = NOW_MS + 50_000n;
-    pCur = await runCheckpoint(adapter, "VoV.ParentCheckpointNAV(Healthy)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, VOV_PRICER_HASH,
+    pCur = await runCheckpoint(adapter, "VaultOfVaults.ParentCheckpointNAV(Healthy)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, VOV_PRICER_HASH,
       mkVovVal(t4, vAHealthy, convHealthy, cStUtxo.ref), t4, colMgr, { signer: KP_MANAGER!.vkh });
     assert.equal(pCur.state.managed!.deployedValue, vAHealthy);
 
     // 5a. Child A Impaired -> priced via cvs_vault_pricer
     const t5 = NOW_MS + 60_000n;
-    ({ stateUtxo: cStUtxo, state: cSt } = await runSetHealth(adapter, "VoV.ChildSetImpaired", c.cfg, c.cfgUtxo.ref, cStUtxo, cSt, { kind: "Impaired" }, t5, colAdmin));
-    pCur = await runCheckpoint(adapter, "VoV.ParentCheckpointNAV(ChildImpaired)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, VOV_PRICER_HASH,
+    ({ stateUtxo: cStUtxo, state: cSt } = await runSetHealth(adapter, "VaultOfVaults.ChildSetImpaired", c.cfg, c.cfgUtxo.ref, cStUtxo, cSt, { kind: "Impaired" }, t5, colAdmin));
+    pCur = await runCheckpoint(adapter, "VaultOfVaults.ParentCheckpointNAV(ChildImpaired)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, VOV_PRICER_HASH,
       mkVovVal(t5, vAHealthy, convHealthy, cStUtxo.ref), t5, colMgr, { signer: KP_MANAGER!.vkh });
 
     // 5b. Child A Closing(insolvent: false) -> exit fee waived (exitBps = 0 => 50_000_000n!)
     const t6 = NOW_MS + 70_000n;
-    ({ stateUtxo: cStUtxo, state: cSt } = await runSetHealth(adapter, "VoV.ChildSetClosing", c.cfg, c.cfgUtxo.ref, cStUtxo, cSt, { kind: "Closing", closeAfter: t6 + 100_000_000n, insolvent: false }, t6, colAdmin));
+    ({ stateUtxo: cStUtxo, state: cSt } = await runSetHealth(adapter, "VaultOfVaults.ChildSetClosing", c.cfg, c.cfgUtxo.ref, cStUtxo, cSt, { kind: "Closing", closeAfter: t6 + 100_000_000n, insolvent: false }, t6, colAdmin));
     const vAClosing = quoteRedeem(cSt.idleAssets, cSt.economicSupply, 1n, 1_000n, 0n, heldShares).net;
     assert.equal(vAClosing, 50_000_000n);
-    pCur = await runCheckpoint(adapter, "VoV.ParentCheckpointNAV(ChildClosing)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, VOV_PRICER_HASH,
+    pCur = await runCheckpoint(adapter, "VaultOfVaults.ParentCheckpointNAV(ChildClosing)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, VOV_PRICER_HASH,
       mkVovVal(t6, vAClosing, convHealthy, cStUtxo.ref), t6, colMgr, { signer: KP_MANAGER!.vkh });
     assert.equal(pCur.state.managed!.deployedValue, 50_000_000n);
 
@@ -413,17 +413,17 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: 1-tx Vault-of-Vaults (cvs_vault_p
     const t7 = NOW_MS + 80_000n;
     const childInsUtxo = mkUtxo(0x69, 0, cStUtxo.address, mkValue(42_000_000n, { [assetKey(c.cfg.vaultId, TOKEN_STATE_HEX)]: 1n }), encodeStateDatum({ ...cSt, idleAssets: 40_000_000n, health: { kind: "Insolvent" } }));
     adapter.registerUtxo(childInsUtxo);
-    pCur = await runCheckpoint(adapter, "VoV.ParentCheckpointNAV(ChildInsolvent)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, VOV_PRICER_HASH,
+    pCur = await runCheckpoint(adapter, "VaultOfVaults.ParentCheckpointNAV(ChildInsolvent)", p.cfg, p.cfgUtxo.ref, pCur.stateUtxo, pCur.state, VOV_PRICER_HASH,
       mkVovVal(t7, 20_000_000n, 20_000_000n, childInsUtxo.ref), t7, colAdmin, { signer: KP_ADMIN!.vkh });
     assert.equal(pCur.state.managed!.deployedValue, 20_000_000n);
   });
 });
 
 // ============================================================================
-// Suite 3: Negative Tamper Real-UPLC Rejection Tests
+// Negative Tamper Real-UPLC Rejection Tests
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 3: Negative Tamper Real-UPLC Rejections", () => {
+describe("Real Plutus V3 UPLC E2E — Negative Tamper Real-UPLC Rejections", () => {
   it("rejects tampered signatures, duplicate signers, wrong network domains, non-allowlisted adapters, circuit-breaker breaches keeping Healthy status, impaired manager circuit-breaker bypasses, and duplicate committee public keys", async () => {
     const [seed, seedDup, colAdmin, colMgr, colUser, userFunds] = [
       mkUtxo(0x70, 0, VK_ADMIN, mkValue(20_000_000n)), mkUtxo(0x70, 5, VK_ADMIN, mkValue(20_000_000n)),

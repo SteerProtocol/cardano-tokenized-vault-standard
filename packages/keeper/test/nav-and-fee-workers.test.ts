@@ -560,7 +560,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     }
   });
 
-  it("FeeCollectorWorker handles DirectCustody ClaimUnderlying/ClaimFeeShares, ManagedVault permissionless CB & Insolvency downgrades, and zero-oracle ClaimUnderlying", async () => {
+  it("FeeCollectorWorker handles DirectCustody ClaimUnderlying/ClaimFeeShares, ManagedVault permissionless circuit-breaker and Insolvency downgrades, and zero-oracle ClaimUnderlying", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -660,7 +660,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.equal(insNext.fees?.owedFees, 0n);
   });
 
-  it("FeeCollectorWorker rejects tampered feeRecipient address or stripped anti-double-satisfaction datum tag in Conway CBOR BEFORE signTx", async () => {
+  it("FeeCollectorWorker rejects tampered feeRecipient address or stripped anti-double-satisfaction datum tag in Conway CBOR before signTx", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {

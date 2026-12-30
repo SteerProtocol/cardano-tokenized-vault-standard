@@ -250,7 +250,7 @@ describe("@cvs/core fuzz harness: resolveFuzzSeed & fast-check bigInt span", () 
 describe("@cvs/core fuzz: ERC-4626 no-arbitrage round-trips & conversions", () => {
   const TRIALS = 1_000;
 
-  it(`enforces zero-profit deposit->redeem & mint->withdraw round-trips across ${TRIALS} runs + boundary vectors`, () => {
+  it(`enforces zero-profit deposit-to-redeem and mint-to-withdraw round-trips across ${TRIALS} runs + boundary vectors`, () => {
     const MAX_VA_VS = 1_000_000_000n;
     const MAX_FEE_BPS = 5_000n;
 

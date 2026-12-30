@@ -1482,7 +1482,7 @@ test admin_logic_collect_fees_underlying_and_fee_shares() {
       ],
       withdrawals: [Pair(Script(h_admin), 0)],
     }
-  // Test B: ClaimFeeShares (Option B virtual-offset: 38_781_022 shares, owed -> 0, S -> 1_038_781_022, HWM ratcheted!)
+  // Test B: ClaimFeeShares (virtual-offset share-based: 38_781_022 shares, owed -> 0, S -> 1_038_781_022, HWM ratcheted!)
   let st_out_sh =
     mk_state_datum(
       h_vault,

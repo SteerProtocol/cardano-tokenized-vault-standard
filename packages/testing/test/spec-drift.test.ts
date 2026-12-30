@@ -900,7 +900,7 @@ describe("Wire CDDL parity against @cvs/core, schema.json, @cvs/schemas, and Aik
     }
   });
 
-  it("matches ALL 25 union types and live @cvs/schemas encoder Constr tags & arities across wire.cddl, types.ak, and @cvs/schemas", () => {
+  it("matches all 25 union types and live @cvs/schemas encoder Constr tags & arities across wire.cddl, types.ak, and @cvs/schemas", () => {
     const unionChecks: readonly { readonly cddlRule: string; readonly aikenType: string; readonly expectedTags: readonly number[] }[] = [
       // 9 core domain union types
       { cddlRule: "health_state", aikenType: "HealthState", expectedTags: [0, 1, 2, 3] },
@@ -1629,7 +1629,7 @@ describe("OpenAPI 3.1 contract and schema-driven live HTTP conformance", () => {
     );
   });
 
-  it("validates EVERY live HTTP response across all 11 endpoints + 400/401/404/405/409/413/503 directly against parsed cvs-api-v1.yaml schemas", async () => {
+  it("validates every live HTTP response across all 11 endpoints + 400/401/404/405/409/413/503 directly against parsed cvs-api-v1.yaml schemas", async () => {
     const SLOT_CFG = CARDANO_SLOT_CONFIGS.preprod;
     const VAULT_ID: Hash28 = "a1".repeat(28);
     const FACTORY_ID: Hash28 = "f1".repeat(28);

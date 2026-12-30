@@ -442,7 +442,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     const signedSync = await adapter.signTx(evalSync);
     await verifySignedWitnessBinding(syncApproval, signedSync);
 
-    // 2. CIP-113 Async SubmitRequest (Branch B: paired RequestDatum + RequestEscrowDatum)
+    // 2. CIP-113 Async SubmitRequest (CIP-113 paired-escrow: RequestDatum + RequestEscrowDatum)
     const subPlan = buildSubmitRequestTx({
       config: cfg,
       controller: { kind: "Key", vkh: VKH_USER },
@@ -486,7 +486,7 @@ describe("@cvs/tx presets, CIP-113 builders, and Conway Pre-Signing Verifier", (
     assert.equal(cancelPlan.withdrawals.length, 2); // requestGuard + pl_global
     assert.equal(cancelPlan.outputs[0]!.value.lovelace, 5_000_000n);
 
-    // 4. CIP-113 Async SettleBatch (Branch B ClaimDatum + ClaimEscrowDatum #6.1280 + SettlementConservation)
+    // 4. CIP-113 Async SettleBatch (CIP-113 paired-escrow ClaimDatum + ClaimEscrowDatum #6.1280 + SettlementConservation)
     const reqDatum: RequestDatum = {
       magic: CVS_MAGIC_HEX,
       wireVersion: CVS_WIRE_VERSION,
