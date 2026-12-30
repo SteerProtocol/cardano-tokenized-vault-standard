@@ -346,7 +346,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
     }
   });
 
-  it("indexes full CIP-113 lifecycle + opaque-body request + ProposeUpdate/CancelUpdate + FinalizeClose AND cleanly reverts all on deep rollback", async () => {
+  it("indexes the full CIP-113 lifecycle, opaque-body requests, governance updates, and FinalizeClose, and reverts all state on deep rollback", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -559,7 +559,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
         .get(VAULT_CIP113, `vk:${ALICE_VKH}`) as { balance: string };
       assert.equal(aliceHolder.balance, "9950248");
 
-      // --- Block 100_004: Async Branch-B SubmitRequest (Valid + Malformed Opaque-Body Request) ---
+      // --- Block 100_004: Async CIP-113 Underlying + CIP-68 Share SubmitRequest (Valid + Malformed Opaque-Body Request) ---
       const txSubmitReqs = h32("14");
       const reqValid: RequestDatum = {
         magic: CVS_MAGIC_HEX,
@@ -611,7 +611,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
             txId: txSubmitReqs,
             inputs: [],
             outputs: [
-              // 0: Valid Branch-B RequestDatum (holds carry+settler lovelace)
+              // 0: Valid CIP-113 underlying RequestDatum (holds carry+settler lovelace)
               {
                 address: scriptAddr(MODULES_V1.requestGuard),
                 value: { lovelace: 2_500_000n },
@@ -1044,7 +1044,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
     }
   });
 
-  it("passes ALL 10 CvsClient endpoints, verifiedSyncQuote (DirectCustody + Mode 2 dynamic NAV), 409 BASIS_MISMATCH retry, 400 CIP-113 owner validation, 503 laggy ready, pagination & /discover", async () => {
+  it("serves all 10 CvsClient endpoints including verifiedSyncQuote, 409 basis-mismatch retries, 400 CIP-113 owner validation, 503 readiness lag, pagination, and discovery", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -1624,7 +1624,7 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
     }
   });
 
-  it("enforces Closing(_, false) exit-fee waiver across verifiedSyncQuote + all 6 quote ops + share_utxos debit/credit & rollback", async () => {
+  it("enforces the Closing(_, false) exit-fee waiver across verifiedSyncQuote and all 6 quote operations, and tracks share_utxos debits, credits, and rollbacks", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -1797,11 +1797,11 @@ describe("@cvs/indexer — SQLite Schema, Ingestion, Rollback & CvsClient OpenAP
 });
 
 // ----------------------------------------------------------------------------
-// Adversarial Regression Suite (Track A & Track B Critical + High Hardening)
+// Ingestion, Security & Read-Engine Invariants
 // ----------------------------------------------------------------------------
 
-describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)", () => {
-  it("C1: ignores Phase-2 failed txs (Ogmios spends='collaterals' AND raw Conway CBOR isValid=false) while applying collateral spend & collateralReturn at outputs.length", async () => {
+describe("@cvs/indexer — Ingestion, Security & Read-Engine Invariants", () => {
+  it("ignores Phase-2 failed transactions while applying collateral spends and collateralReturn outputs", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2076,7 +2076,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
     }
   });
 
-  it("C2: rejects forged ConfigDatum without exact 1 (FACTORY_POLICY, vaultId) beacon and prevents shareAssetIndex collision from overwriting victim vault", async () => {
+  it("rejects forged ConfigDatums without the exact factory beacon and prevents shareAssetIndex collisions from overwriting an existing vault", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2201,7 +2201,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
     }
   });
 
-  it("C3: enforces fail-closed ValuationEnvelope authorization & denomination checks AND sorts Ogmios Bech32 withdrawals via compareLedgerRewardAccount", async () => {
+  it("enforces fail-closed ValuationEnvelope authorization and denomination checks and sorts Ogmios Bech32 withdrawals canonically", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2442,7 +2442,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
     }
   });
 
-  it("C4: blocks permissionless spoofing of RequestDatum, ClaimDatum, PositionSlotDatum, and CIP-113 RequestEscrowDatum via historicalGuards", async () => {
+  it("blocks permissionless spoofing of RequestDatum, ClaimDatum, PositionSlotDatum, and CIP-113 RequestEscrowDatum via historicalGuards", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2666,7 +2666,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
     }
   });
 
-  it("H1: supports share_utxos composite PK (utxo_ref, vault_id) when a single UTxO holds shares of TWO tracked vaults, debits BOTH on spend, and restores BOTH on rollback", async () => {
+  it("supports the composite share_utxos primary key when one UTxO holds shares of two tracked vaults, debiting both on spend and restoring both on rollback", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -2809,7 +2809,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
     }
   });
 
-  it("H2: throws explicit error when rollbackToSlot attempts to cross finalized checkpoint boundary", async () => {
+  it("throws an explicit error when rollbackToSlot attempts to cross a finalized checkpoint boundary", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({ db, networkId: 0, rollbackWindowDepth: 5 });
@@ -2843,13 +2843,13 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
     }
   });
 
-  it("H3 & H4: preserves >53-bit integer quantities via parseOgmiosJson/translateOgmiosBlock and skips Byron EBB blocks without throwing", async () => {
+  it("preserves integer quantities above 2^53 in Ogmios JSON parsing and skips Byron EBB blocks without throwing", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({ db, networkId: 0 });
       const ogmios = new OgmiosChainSyncAdapter(ingestor, { pruneIntervalBlocks: 0 });
 
-      // H3: Raw JSON with >53-bit integers (2^53+1 = 9007199254740993 and 10^20 = 100000000000000000000)
+      // Raw JSON with >53-bit integers (2^53+1 = 9007199254740993 and 10^20 = 100000000000000000000)
       const addrBech32 = encodeAddressBech32(0, ALICE_ENTERPRISE_ADDR);
       const rawOgmiosJson = `{
         "slot": 700001,
@@ -2890,7 +2890,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         9007199254740995n,
       );
 
-      // H4: Byron EBB block (no `slot` field) skipped cleanly without throwing
+      // Byron EBB block (no `slot` field) skipped cleanly without throwing
       const ebbOutcome = await ogmios.processNextBlockResult({
         direction: "forward",
         tip: { slot: 700_001, id: h32("71"), height: 7001 },
@@ -2928,7 +2928,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
     }
   });
 
-  it("H5 & H6: enforces exact verifyRequestValueValid parity (excess lovelace, foreign dust, duplicate escrow -> value_valid=0) AND accurate FinalizeClose/CIP-68 metadata burn checks", async () => {
+  it("enforces exact request-value validation parity and accurate FinalizeClose and CIP-68 metadata burn checks", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -3022,7 +3022,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
         ],
       });
 
-      // H5: Test request value parity cases
+      // Test request value parity cases
       const adaReq: RequestDatum = {
         magic: CVS_MAGIC_HEX,
         wireVersion: CVS_WIRE_VERSION,
@@ -3177,7 +3177,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       assert.equal(getValValid(3), 0); // duplicate paired CIP-113 escrow
       assert.equal(getValValid(6), 0); // foreign dust token on paired CIP-113 escrow
 
-      // H6a: Spending ONLY STATE without CONFIG does NOT falsely trigger FinalizeClose!
+      // Spending ONLY STATE without CONFIG does NOT falsely trigger FinalizeClose!
       await ingestor.applyBlock({
         slot: 800_002,
         blockHash: h32("84"),
@@ -3197,7 +3197,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
       ).status;
       assert.equal(directStatus, "active");
 
-      // H6b: FinalizeClose on CIP-113 vault spending CONFIG + STATE WITHOUT spending/burning (100) ref NFT
+      // FinalizeClose on CIP-113 vault spending CONFIG + STATE WITHOUT spending/burning (100) ref NFT
       // closes the vault while leaving metadata_cip68.status === 'active'!
       await ingestor.applyBlock({
         slot: 800_003,
@@ -3231,7 +3231,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
     }
   });
 
-  it("C5 & C6: Mode 1 liveIdle delta & stateRef staleness, unattested managed fallback staleness, Mode 2 validity bounds, Mode 3 EpochOpen isolation, and computeMaxLimits=0 when stale", async () => {
+  it("enforces Mode 1 live-idle delta and staleness, Mode 2 validity bounds, Mode 3 EpochOpen isolation, and zero max limits when NAV is stale", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -3522,7 +3522,7 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
     }
   });
 
-  it("H7, H8, H10, H11, M8, M9, M12: hardens HTTP & read engine (all malformed inputs -> 400, 405 Allow header, >1MiB -> 413, closed DB -> 503)", async () => {
+  it("rejects malformed HTTP inputs with 400, emits 405 Allow headers, enforces the 1 MiB body limit with 413, and returns 503 on a closed DB", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -3772,11 +3772,11 @@ describe("@cvs/indexer — Adversarial Regression Suite (C1-C6, H1-H11, M8-M12)"
 });
 
 // ----------------------------------------------------------------------------
-// Round-2 Adversarial Regression Suite (Track 1 & Track 2 Hardening)
+// Position Authorization, Snapshot Precedence & Read-Engine Edge Cases
 // ----------------------------------------------------------------------------
 
-describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2-1..2, Read M1..M4, L1..L2)", () => {
-  it("H-R2-1: enforces strict PositionSlotDatum authorization (rejects standalone overwrite, phantom slot injection, and cross-adapter hijack; allows legitimate spend+recreate)", async () => {
+describe("@cvs/indexer — Position Authorization, Snapshot Precedence & Read-Engine Edge Cases", () => {
+  it("enforces strict PositionSlotDatum authorization by rejecting unauthorized overwrites, phantom slots, and cross-adapter hijacks while allowing valid spend-and-recreate", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -4116,7 +4116,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
     }
   });
 
-  it("H-R2-2: Mode 1 OnChainSnapshot looks up exact pre-tx stateRef row so post-tx deposit delta is preserved", async () => {
+  it("looks up the exact pre-tx stateRef row for Mode 1 OnChainSnapshot so post-tx deposit deltas are preserved", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -4303,7 +4303,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
     }
   });
 
-  it("M-R2-1 & M-R2-2: skips unknown/malformed earlier claims in ValuationEnvelope AND indexes pre-tx valuationValidator envelope across ExecuteUpdate rotation", async () => {
+  it("skips unknown or malformed earlier claims in ValuationEnvelope and indexes pre-tx valuationValidator envelopes across ExecuteUpdate rotation", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -4393,7 +4393,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         ],
       });
 
-      // M-R2-1: ValuationEnvelope with unknown tag 99 + malformed tag 0 + malformed tag 1 BEFORE valid Tag-1 PortfolioNAV
+      // ValuationEnvelope with unknown tag 99 + malformed tag 0 + malformed tag 1 BEFORE valid Tag-1 PortfolioNAV
       const validClaimPd = encodeValuationClaim({
         kind: "PortfolioNAV",
         vaultId: VAULT_MANAGED,
@@ -4448,7 +4448,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         basis_key: "3",
       });
 
-      // M-R2-2: ExecuteUpdate rotating valuationValidator VAL_V1 -> VAL_V2 while carrying VAL_V1's fee-crystallization ValuationEnvelope
+      // ExecuteUpdate rotating valuationValidator VAL_V1 -> VAL_V2 while carrying VAL_V1's fee-crystallization ValuationEnvelope
       const txRotate = h32("c4");
       const state1 = makeStateDatum(VAULT_MANAGED, {
         ...state0,
@@ -4597,7 +4597,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
     }
   });
 
-  it("Read Engine M1 & M2: blocks CIP-113 sc:<plBase> wildcard ownership leak & non-Inline PLB receiver (400), and rejects prototype keys in ?modes (400 INVALID_MODES)", async () => {
+  it("blocks CIP-113 sc:<plBase> wildcard ownership leaks and non-Inline PLB receivers, and rejects prototype keys in ?modes with 400", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -4819,7 +4819,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(bobOwn.ownership?.requests.length, 1);
       assert.equal(bobOwn.ownership?.claims.length, 1);
 
-      // M1a: Querying with owner="sc:<PL_BASE>" MUST NOT leak Bob's requests or claims!
+      // Querying with owner="sc:<PL_BASE>" MUST NOT leak Bob's requests or claims!
       const plbWildcardOwn = await client.readVault(VAULT_CIP113, {
         include: ["ownership"],
         owner: `sc:${PL_BASE}`,
@@ -4828,7 +4828,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(plbWildcardOwn.ownership?.requests.length, 0);
       assert.equal(plbWildcardOwn.ownership?.claims.length, 0);
 
-      // M1b: Enterprise PLB receiver (Script(PL_BASE) without Inline stake cred) returns 400 INVALID_CIP113_RECEIVER_ADDRESS
+      // Enterprise PLB receiver (Script(PL_BASE) without Inline stake cred) returns 400 INVALID_CIP113_RECEIVER_ADDRESS
       const entPlbBech32 = encodeAddressBech32(0, ENTERPRISE_PLB_ADDR);
       const rBadReceiver = await router.handleRequest({
         method: "POST",
@@ -4842,7 +4842,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(rBadReceiver.status, 400);
       assert.equal((rBadReceiver.body as { error: string }).error, "INVALID_CIP113_RECEIVER_ADDRESS");
 
-      // M2: Prototype property keys in ?modes return 400 INVALID_MODES (never 200)
+      // Prototype property keys in ?modes return 400 INVALID_MODES (never 200)
       for (const badModes of ["sync_entry,toString", "constructor", "__proto__"]) {
         const rModes = await router.handleRequest({
           method: "GET",
@@ -4863,7 +4863,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
     }
   });
 
-  it("Read Engine M3: spent Mode 1 onchain_snapshot does not shadow fresh Mode 2 pull_oracle AND Mode 1 preserves negative signed deployedValue without clamping to 0", async () => {
+  it("prevents a spent Mode 1 onchain_snapshot from shadowing a fresh Mode 2 pull_oracle and preserves negative signed deployedValue without clamping to zero", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -5014,7 +5014,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         ],
       });
 
-      // M3a: Ingest valid Mode 2 pull_oracle at slot0 + 1
+      // Ingest valid Mode 2 pull_oracle at slot0 + 1
       await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "strategy_nonce_external",
@@ -5091,7 +5091,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(mode2Read.nav?.totals.netEquity, "5200");
       assert.equal(mode2Read.context?.valuationEnvelopeCbor, "cafe02");
 
-      // M3b: Mode 1 snapshot with snapGross (700) < snapIdle (1000) preserves signed deployedValue === "-300" (NOT clamped to "0"!)
+      // Mode 1 snapshot with snapGross (700) < snapIdle (1000) preserves signed deployedValue === "-300" (NOT clamped to "0"!)
       await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED_NEG,
         basisKind: "onchain_snapshot",
@@ -5123,7 +5123,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
     }
   });
 
-  it("Read Engine M4, L1 & L2: unifies lastFeeTimestamp clamping across GET /vaults/{id}, GET /nav, POST /read, clears stale valuationEnvelopeCbor, and enforces 413 PAYLOAD_TOO_LARGE on direct router.handleRequest", async () => {
+  it("unifies lastFeeTimestamp clamping across vault, nav, and read endpoints, clears stale valuationEnvelopeCbor, and enforces 413 on direct router.handleRequest", async () => {
     const db = new CvsIndexerDb(":memory:");
     try {
       const ingestor = new CvsBlockIngestor({
@@ -5223,7 +5223,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
         envelopeCbor: "beef1234",
       });
 
-      // M4 + L1: All three endpoints agree on staleness.isStale === true AND POST /read clears valuationEnvelopeCbor to null
+      // All three endpoints agree on staleness.isStale === true AND POST /read clears valuationEnvelopeCbor to null
       const vaultDetail = await client.getVault(VAULT_MANAGED);
       const navDirect = await client.getNav(VAULT_MANAGED);
       const readDefault = await client.readVault(VAULT_MANAGED, {
@@ -5235,7 +5235,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(readDefault.nav?.staleness.isStale, true);
       assert.equal(readDefault.context?.valuationEnvelopeCbor, null);
 
-      // L1 explicit validity check: fresh snapshot returns envelopeCbor, expired asOfPosixMs clears it to null
+      // Explicit validity check: fresh snapshot returns envelopeCbor, expired asOfPosixMs clears it to null
       await ingestor.ingestNavSnapshot({
         vaultId: VAULT_MANAGED,
         basisKind: "strategy_nonce_external",
@@ -5265,7 +5265,7 @@ describe("@cvs/indexer — Round-2 Adversarial Regression Suite (H-R2-1..2, M-R2
       assert.equal(expiredExplicit.nav?.staleness.isStale, true);
       assert.equal(expiredExplicit.context?.valuationEnvelopeCbor, null);
 
-      // L2: Direct router.handleRequest with oversized string body enforces 413 PAYLOAD_TOO_LARGE
+      // Direct router.handleRequest with oversized string body enforces 413 PAYLOAD_TOO_LARGE
       const oversizedString = "z".repeat(1_048_577);
       const direct413 = await router.handleRequest({
         method: "POST",

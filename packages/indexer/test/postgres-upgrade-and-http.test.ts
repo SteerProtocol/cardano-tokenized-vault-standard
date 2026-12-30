@@ -68,10 +68,10 @@ function createPgliteDriver(): { readonly pg: PGlite; readonly driver: PgQueryab
 
 describe("PostgreSQL Legacy Upgrade & HTTP Middleware Hardening", () => {
   describe("Legacy pre-Drizzle PostgreSQL upgrade path", () => {
-    it("reconciles O2 additive objects and seeds __drizzle_migrations without failing on existing tables", async () => {
+    it("reconciles additive schema objects on a legacy pre-Drizzle database and seeds __drizzle_migrations without failing on existing tables", async () => {
       const { pg, driver } = createPgliteDriver();
       try {
-        // Simulate a legacy pre-Drizzle O1 PostgreSQL database:
+        // Simulate a legacy pre-Drizzle PostgreSQL database:
         // - `block_cursors` and `nav_snapshots` exist (with `nav_snapshots` lacking `invalidated_slot`)
         // - `"drizzle"."__drizzle_migrations"` does NOT exist
         // - `nav_snapshot_deps` and `spent_nav_dep_utxos` do NOT exist

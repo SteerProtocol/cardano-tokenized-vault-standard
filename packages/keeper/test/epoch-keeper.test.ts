@@ -362,7 +362,7 @@ function makeTier2RequestDto(
 }
 
 describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
-  it("drives full autonomous EpochKeeperWorker lifecycle (Open -> SealEpoch -> BeginRealizing -> LockEpochReady -> CompleteEpoch) with Mode 3 NAV & Risk-2 owedFees cap", async () => {
+  it("drives the full autonomous EpochKeeperWorker lifecycle from EpochOpen through CompleteEpoch with Mode 3 NAV and fee-protected exit liquidity", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -461,7 +461,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(rLock.action, "LockEpochReady");
     assert.equal(rLock.fillNumerator, 1n);
     assert.equal(rLock.fillDenominator, 1n);
-    assert.ok(rLock.exitLiquidity! <= curState.idleAssets - curState.fees!.owedFees, "Risk-2: exitLiquidity must never promise owedFees");
+    assert.ok(rLock.exitLiquidity! <= curState.idleAssets - curState.fees!.owedFees, "exitLiquidity must never promise owedFees");
     const lockDec = decodeConwayTransaction(hexToBytes(adapter.submitted[2]!.txHex), { strictCanonical: true });
     curState = decodeStateDatum(lockDec.body.outputs[0]!.inlineDatum!);
     assert.equal(curState.epoch?.phase, "EpochReady");
@@ -511,7 +511,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     });
 
     const cfg = makeTier2Config({ managed: true, managerVkh: keeperKp.vkh, settlerVkh: keeperKp.vkh, exitBps: 0n });
-    // Idle = 25M, owedFees = 5M -> Risk-2 feeProtectedIdle = 20M! Sealed redemptions = 40M shares at 1:1 -> 50% partial fill!
+    // Idle = 25M, owedFees = 5M -> feeProtectedIdle = 20M! Sealed redemptions = 40M shares at 1:1 -> 50% partial fill!
     const realizingState = makeTier2State(cfg, {
       idleAssets: 25_000_000n,
       economicSupply: 100_000_000n,
@@ -537,7 +537,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(calc.ok, true);
     if (calc.ok) {
       assert.equal(calc.isFullFill, false);
-      assert.ok(calc.exitLiquidity <= 20_000_000n, `exitLiquidity (${calc.exitLiquidity}) must respect Risk-2 feeProtectedIdle (20M)`);
+      assert.ok(calc.exitLiquidity <= 20_000_000n, `exitLiquidity (${calc.exitLiquidity}) must respect feeProtectedIdle (20M)`);
       assert.ok(calc.fillNum < calc.fillDen);
       assert.equal(calc.bounds.ok, true);
     }
@@ -682,7 +682,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(r5.res.action, "CompleteEpoch");
   });
 
-  it("SettleBatchWorker drains Tier-2 EpochReady with blind-sealing, partial-fill remainder UTxO, allowPartialFill/dust filtering, epochBatchLogic ref, and CBOR tamper rejection", async () => {
+  it("drains Tier-2 EpochReady batches with blind sealing, partial-fill remainder UTxOs, dust filtering, epochBatchLogic refs, and CBOR tamper rejection", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -822,7 +822,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(signCalled, false);
   });
 
-  it("FeeCollectorWorker skips zero-oracle ClaimUnderlying during EpochReady on ManagedVault (Risk-2 protection)", async () => {
+  it("skips zero-oracle ClaimUnderlying during EpochReady on a ManagedVault to protect reserved exit liquidity", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -965,7 +965,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(tCompat.epochResults.length, 0);
   });
 
-  it("Round-1 [H-1]: verifyBatchOutputsInCbor rejects FundedClaim datum tamper, remainder controller/receiver tamper, and output-index collision BEFORE signTx (while passing valid FundedClaim ADA redemption)", async () => {
+  it("rejects tampered FundedClaim datums, remainder controller/receiver substitutions, and output-index collisions in batch CBOR before signing", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const attackerKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
@@ -1042,7 +1042,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
       const baseAdapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
       let signCalled = false;
       const evilAdapter: TxAdapter = {
-        name: "evil-h1",
+        name: "tampering-batch-adapter",
         getUtxosAt: (a) => baseAdapter.getUtxosAt(a),
         getProtocolParameters: () => baseAdapter.getProtocolParameters(),
         async buildAndEvaluate(plan: TxPlan): Promise<EvaluatedTx> {
@@ -1270,7 +1270,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     );
   });
 
-  it("Round-1 [H-2]: verifyEpochActionInCbor rejects compromised adapter substituting AbortEpoch or grieving LockEpochReady fillNum/fillDen BEFORE signTx", async () => {
+  it("rejects compromised adapters substituting AbortEpoch or griefing LockEpochReady fill ratios in epoch CBOR before signing", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -1310,7 +1310,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
       const baseAdapter = new InMemoryMockTxAdapter({ keypairs: [keeperKp], networkId: 0, slotConfig: SLOT_CFG });
       let signCalled = false;
       const evilAdapter: TxAdapter = {
-        name: "evil-h2",
+        name: "tampering-epoch-adapter",
         getUtxosAt: (a) => baseAdapter.getUtxosAt(a),
         getProtocolParameters: () => baseAdapter.getProtocolParameters(),
         async buildAndEvaluate(plan: TxPlan): Promise<EvaluatedTx> {
@@ -1357,7 +1357,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
       return { res, signCalled };
     };
 
-    // 1. Substitute AbortEpoch (with matching EpochOpen stateOut so Check 13e passes, testing verifyEpochActionInCbor!)
+    // 1. Substitute AbortEpoch (with matching EpochOpen stateOut so state-datum verification passes, testing verifyEpochActionInCbor!)
     const subAbort = await runEvilEpoch((er, d) => {
       const outSt = decodeStateDatum(d.body.outputs[0]!.inlineDatum!);
       return {
@@ -1383,7 +1383,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(griefFill.signCalled, false);
   });
 
-  it("Round-1 [H-3]: DirectCustody with governance.manager != null skips when keeper only holds admin/settler credentials", async () => {
+  it("skips DirectCustody vaults with an assigned manager when the keeper only holds admin or settler credentials", async () => {
     const managerKp = await createMockEd25519Keypair();
     const adminSettlerKp = await createMockEd25519Keypair();
     const adminSettlerAddr: Address = { paymentCredential: { type: "VerificationKey", hash: adminSettlerKp.vkh }, stakeCredential: null };
@@ -1445,7 +1445,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(rOk.action, "SealEpoch");
   });
 
-  it("Round-1 [M-1]: planOpenPhase excludes createdSlot > validFromSlot, malformed/mismatched configVersion, and disabled executionModes sides", async () => {
+  it("excludes future-created requests, mismatched or malformed configVersions, and disabled execution sides when planning EpochOpen", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -1516,7 +1516,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(nextSt.epoch?.totalSealedRedemptions, 12_000_000n);
   });
 
-  it("Round-1 [M-2]: gates BeginRealizing strictly on cash shortfall and checks maxRealizingMs abort before CB/skew early returns", async () => {
+  it("gates BeginRealizing strictly on cash shortfall and checks maxRealizingMs abort before circuit-breaker or clock-skew early returns", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -1655,7 +1655,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(rAbortSkew.action, "AbortEpoch");
   });
 
-  it("Round-1 [M-3] & Track A lock-math parity: clamps maxTxValidityMs when managementBps > 0 && state.fees === null, and caps grossOut by both cash and equity under exitBps > 0", async () => {
+  it("clamps maxTxValidityMs when management fees are active without initialized fee state and caps grossOut by cash and equity under exit fees", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -1667,7 +1667,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
       slotConfig: SLOT_CFG,
     };
 
-    // [M-3]: managementBps > 0 && state.fees === null with vault.validityWindowMs > maxTxValidityMs
+    // managementBps > 0 && state.fees === null with vault.validityWindowMs > maxTxValidityMs
     const cfg = makeTier2Config({
       managed: false,
       managerVkh: keeperKp.vkh,
@@ -1710,7 +1710,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(rLock.kind, "submitted");
     assert.equal(rLock.action, "LockEpochReady");
 
-    // Track A [H-1]: exitBps = 500 (5%), idle = 25M, owedFees = 5M -> feeProtectedIdle = 20M -> owedFeesAfter + grossOut <= 25M!
+    // exitBps = 500 (5%), idle = 25M, owedFees = 5M -> feeProtectedIdle = 20M -> owedFeesAfter + grossOut <= 25M!
     const feeSchedule = { ...cfg.terms.fees, exitBps: 500n, managementBps: 0n };
     const feesIn = { owedFees: 5_000_000n, feeMgmtRem: 0n, lastFeeTimestamp: NOW_MS, hwmNum: 100_000_001n, hwmDen: 100_001_000n };
     const cashCapped = computeProRataLockParams({
@@ -1726,7 +1726,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
       assert.ok(5_000_000n + cashCapped.exitLiquidity <= 25_000_000n);
     }
 
-    // Track A [M-2]: 100% shares redeemed with exitBps = 500 > 0 and abundant idle cash -> grossOut MUST be strictly < ePre!
+    // 100% shares redeemed with exitBps = 500 > 0 and abundant idle cash -> grossOut MUST be strictly < ePre!
     const equityCapped = computeProRataLockParams({
       idleAssets: 200_000_000n, e0: 100_000_000n, sPre: 100_000_000n,
       virtualAssets: 1n, virtualShares: 1n, health: { kind: "Healthy" },
@@ -1741,7 +1741,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     }
   });
 
-  it("Round-1 [L-1..L-4]: validates EpochStateDto phase, sealedAt/fillNumerator guards, Tier-2 sequence_overflow pre-check, and DirectCustody/ManagedVault parity", async () => {
+  it("validates EpochStateDto phase, sealedAt and fillNumerator guards, Tier-2 sequence overflow pre-checks, and accounting-profile state parity", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -1753,7 +1753,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
       slotConfig: SLOT_CFG,
     };
 
-    // [L-1]: parseEpochStateDto rejects unknown phase
+    // parseEpochStateDto rejects unknown phase
     assert.throws(
       () => parseEpochStateDto({ phase: "EpochBogus" as EpochStateDto["phase"], epochId: "1" }, H_VID),
       /invalid EpochState phase/i,
@@ -1762,7 +1762,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     const cfg = makeTier2Config({ managed: false, managerVkh: keeperKp.vkh, settlerVkh: keeperKp.vkh });
     const req = makeTier2RequestDto(cfg, { txByte: "d1", kind: "deposit", offered: 10_000_000n, epochId: 1n, createdSlot: BASE_SLOT - 2 });
 
-    // [L-2]: EpochReady with sealedAt === null -> skipped with invalid_locked_epoch_params
+    // EpochReady with sealedAt === null -> skipped with invalid_locked_epoch_params
     const nullSealedAtState = makeTier2State(cfg, {
       epoch: {
         ...initialEpochState(), epochId: 1n, phase: "EpochReady",
@@ -1786,7 +1786,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(rL2.kind, "skipped");
     assert.equal(rL2.reason, "invalid_locked_epoch_params");
 
-    // [L-3]: Tier-2 EpochReady with sequence === UQTY_MAX -> SettleBatchWorker skips with sequence_overflow BEFORE settleEpochReadyBatch
+    // Tier-2 EpochReady with sequence === UQTY_MAX -> SettleBatchWorker skips with sequence_overflow BEFORE settleEpochReadyBatch
     const overflowState = makeTier2State(cfg, {
       sequence: UQTY_MAX,
       epoch: {
@@ -1810,7 +1810,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(rL3.kind, "skipped");
     assert.equal(rL3.reason, "sequence_overflow");
 
-    // [L-4]: DirectCustody vault with non-null state.managed -> EpochKeeperWorker skips with accounting_profile_state_mismatch
+    // DirectCustody vault with non-null state.managed -> EpochKeeperWorker skips with accounting_profile_state_mismatch
     const mismatchState = makeTier2State(cfg, {
       managed: {
         strategyNonce: 1n, deployedValue: 0n, liabilities: 0n,
@@ -1828,7 +1828,7 @@ describe("@cvs/keeper: EpochKeeperWorker & Tier-2 SettleBatchWorker", () => {
     assert.equal(rL4.reason, "accounting_profile_state_mismatch");
   });
 
-  it("Round-2 [HIGH-2]: permissionless post-TTL AbortEpoch pins minLowerFloor under ledger-tip lag instead of throwing", async () => {
+  it("pins minLowerFloor for permissionless post-TTL AbortEpoch under ledger-tip lag instead of throwing", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {

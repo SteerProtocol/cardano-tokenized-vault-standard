@@ -309,7 +309,7 @@ function makeReadResponse(config: ConfigDatum, state: StateDatum, envCbor?: stri
 }
 
 describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner", () => {
-  it("closed-loop E2E against live O2 indexer: WebCrypto Ed25519 committee + HMAC auth -> TTL refresh -> external-UTxO invalidation -> FeeCollectorWorker", async () => {
+  it("publishes Ed25519 committee-signed NAV snapshots over HMAC auth, refreshes before TTL expiry, handles external-UTxO invalidation, and drives FeeCollectorWorker", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -350,7 +350,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
       await seedManagedVaultInIndexer(ingestor, cfg, st, BASE_SLOT, "a1".repeat(32));
 
       const router = createIndexerRouter(ingestor, {
-        serverVersion: "0.1.0-k3-e2e",
+        serverVersion: "0.1.0-test",
         internalAuth: {
           hmacKeys: { "keeper-1": "super-secret-hmac-key" },
           nowSec: () => Math.floor(Number(curNowMs) / 1000),
@@ -393,7 +393,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
 
       const publisher = new PullOracleNavPublisher({ client, slotConfig: SLOT_CFG, adapter, onEvent: (e) => events.push(e) });
 
-      // 1. Initial publish -> 201 Created, verified by real O2 HMAC + 2-of-3 Ed25519 committee check!
+      // 1. Initial publish -> 201 Created, verified by real HMAC + 2-of-3 Ed25519 committee check!
       const p1 = await publisher.runVault(vaultCfg);
       assert.equal(p1.kind, "submitted");
       assert.equal(p1.mode, "STRATEGY_NONCE");
@@ -436,7 +436,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
       assert.equal(p4.kind, "submitted");
       assert.equal(p4.deduplicated, false);
 
-      // 5. Closed-loop FeeCollectorWorker consumes the live O2-served valuationEnvelopeCbor for CheckpointNAV(ClaimFeeShares)!
+      // 5. Closed-loop FeeCollectorWorker consumes the live indexer-served valuationEnvelopeCbor for CheckpointNAV(ClaimFeeShares)!
       const feeWorker = new FeeCollectorWorker({ client, adapter, wallet, onEvent: (e) => events.push(e) });
       const fcRes = await feeWorker.runVault(vaultCfgRefresh);
       assert.equal(fcRes.kind, "submitted");
@@ -540,7 +540,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
       assert.equal(postCalls, 0);
       assert.ok(events.some((e) => e.type === "nav_error"));
 
-      // Mode 3 automatic EpochSealed publication verified by real O2 committee check!
+      // Mode 3 automatic EpochSealed publication verified by real Ed25519 committee check!
       const mode3Res = await publisher.runVault({
         vaultId: H_VID,
         config: cfg,
@@ -988,7 +988,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.equal(due.mode, "CheckpointOnly");
   });
 
-  it("H1: FeeCollectorWorker rejects feeTopupLovelace siphoning, external input recycling, and keeper-owned token/fee-share recycling BEFORE signTx", async () => {
+  it("rejects feeTopupLovelace siphoning, external input recycling, and keeper-owned token or fee-share recycling in FeeCollectorWorker before signing", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -1237,7 +1237,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     }
   });
 
-  it("H2: PullOracleNavPublisher anchors validFromMs to slot start & lagging tip, skips when tip lag >= ttl, caps asOfSlot to tip, and enforces provenance parity", async () => {
+  it("anchors validFromMs to slot start and lagging tip, skips when tip lag reaches TTL, caps asOfSlot to tip, and enforces provenance parity in PullOracleNavPublisher", async () => {
     const m0 = await generateCommitteeMember();
     const attestor = createEd25519CommitteeAttestor({
       networkDomain: NETWORK_DOMAIN,
@@ -1363,7 +1363,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.equal(attestorCalls, 0);
   });
 
-  it("H3: FeeCollectorWorker selects adminAuth (not managerAuth) on dual-role vault CB breach checkpoint", async () => {
+  it("selects adminAuth rather than managerAuth on a dual-role vault circuit-breaker checkpoint in FeeCollectorWorker", async () => {
     const managerKp = await createMockEd25519Keypair();
     const adminKp = await createMockEd25519Keypair();
     const managerAddr: Address = { paymentCredential: { type: "VerificationKey", hash: managerKp.vkh }, stakeCredential: null };
@@ -1424,7 +1424,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     );
   });
 
-  it("M1: Strict opt-in VaultFeeCollectorConfig.enabled isolates multi-vault Runner and direct FeeCollectorWorker", async () => {
+  it("enforces strict opt-in VaultFeeCollectorConfig.enabled across multi-vault KeeperRunner and direct FeeCollectorWorker runs", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -1494,7 +1494,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.deepEqual(readVaults, [H_VID]);
   });
 
-  it("M2: PullOracleNavPublisher skips EpochReady with epoch_ready_nav_locked unless forced", async () => {
+  it("skips EpochReady vaults with epoch_ready_nav_locked in PullOracleNavPublisher unless forced", async () => {
     const m0 = await generateCommitteeMember();
     const attestor = createEd25519CommitteeAttestor({
       networkDomain: NETWORK_DOMAIN,
@@ -1558,7 +1558,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.equal(calcCalls, 1);
   });
 
-  it("M3 & M4: FeeCollectorWorker allows zero-oracle ClaimUnderlying in Impaired/Closing, blocks fee claims on insolvency, and requires checkpointDue for CheckpointOnly", async () => {
+  it("allows zero-oracle ClaimUnderlying in Impaired and Closing vaults, blocks fee claims on insolvency, and requires checkpointDue for CheckpointOnly", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -1595,13 +1595,13 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
       );
     };
 
-    // M3.1: ManagedVault Impaired + zero-oracle ClaimUnderlying succeeds permissionlessly!
+    // ManagedVault Impaired + zero-oracle ClaimUnderlying succeeds permissionlessly!
     const openMvCfg = makeConfig({ managed: true, adminVkh: null, managerVkh: null });
     const impRes = await runOne(openMvCfg, makeState(openMvCfg, { health: { kind: "Impaired" } }), { enabled: true, mode: "ClaimUnderlying" }, null);
     assert.equal(impRes.kind, "submitted");
     assert.equal(impRes.mode, "ClaimUnderlying");
 
-    // M3.2: ManagedVault Closing(insolvent: false) + zero-oracle ClaimUnderlying succeeds permissionlessly!
+    // ManagedVault Closing(insolvent: false) + zero-oracle ClaimUnderlying succeeds permissionlessly!
     const closingRes = await runOne(
       openMvCfg,
       makeState(openMvCfg, { health: { kind: "Closing", closeAfter: NOW_MS + 600_000n, insolvent: false } }),
@@ -1611,7 +1611,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.equal(closingRes.kind, "submitted");
     assert.equal(closingRes.mode, "ClaimUnderlying");
 
-    // M3.3: Oracle reports insolvency + allowPermissionlessSafetyDowngrade: false -> blocks ClaimUnderlying & ClaimFeeShares cleanly
+    // Oracle reports insolvency + allowPermissionlessSafetyDowngrade: false -> blocks ClaimUnderlying & ClaimFeeShares cleanly
     const mgrCfg = makeConfig({ managed: true, managerVkh: keeperKp.vkh });
     const mgrSt = makeState(mgrCfg);
     const insEnv = await attestor(
@@ -1656,7 +1656,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.equal(insForced.kind, "submitted");
     assert.equal(insForced.mode, "CheckpointOnly");
 
-    // M4: CheckpointOnly without checkpointIntervalMs skips cleanly with checkpoint_interval_not_elapsed, succeeds with forceCheckpoint
+    // CheckpointOnly without checkpointIntervalMs skips cleanly with checkpoint_interval_not_elapsed, succeeds with forceCheckpoint
     const healthyEnv = await attestor(
       {
         kind: "PortfolioNAV",
@@ -1679,7 +1679,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.equal(m4Forced.mode, "CheckpointOnly");
   });
 
-  it("L1: Minor clock skew (lastFeeTimestamp > currentSlotMs) does NOT block safety downgrades or zero-oracle ClaimUnderlying, but skips accrueFees paths", async () => {
+  it("allows safety downgrades and zero-oracle ClaimUnderlying under minor clock skew while skipping fee accrual paths", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -1760,7 +1760,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.equal(dcClaimRes.reason, "last_fee_timestamp_in_future");
   });
 
-  it("L2: Attestor validation & defensive seed copy, future validFrom refresh, configVersion mismatch skip, pre-attestor validation, and validPosixMs check", async () => {
+  it("validates attestors with defensive seed copies, refreshes future validFrom snapshots, skips configVersion mismatches, and checks validPosixMs", async () => {
     const m0 = await generateCommitteeMember();
 
     // 1. createEd25519CommitteeAttestor rejects duplicate signer index & invalid networkDomain
@@ -2098,7 +2098,7 @@ describe("@cvs/keeper: PullOracleNavPublisher, FeeCollectorWorker & KeeperRunner
     assert.equal(oobRes.reason, "invalid_valuation_envelope");
   });
 
-  it("Stage 1B.5: PullOracleNavPublisher emits slotId in serialized positions (from state.managed.positionSlots or explicit override) and validates slotId hex", async () => {
+  it("emits slotId in serialized positions from state.managed.positionSlots or explicit overrides and validates slotId hex in PullOracleNavPublisher", async () => {
     const seed = new Uint8Array(32).fill(0x5a);
     const cfg = makeConfig({ managed: true });
     const slotIdA = "aa".repeat(32);

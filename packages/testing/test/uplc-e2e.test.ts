@@ -840,7 +840,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: Sync Vault (4626)", () => {
     );
   });
 
-  it("executes CIP-113 Underlying + CIP-113 Shares Sync Deposit -> Mint -> Withdraw -> Redeem", async () => {
+  it("executes CIP-113 underlying and CIP-113 programmable share sync Deposit, Mint, Withdraw, and Redeem through real Plutus V3", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x22, 0, VK_ADMIN_ADDR, mkValue(20_000_000n));
     const userUsdm1 = mkUtxo(0x22, 1, PLB_USER_ADDR, mkValue(5_000_000n, { [USDM_KEY]: 200_000_000n }));
@@ -1017,7 +1017,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: Sync Vault (4626)", () => {
     );
   });
 
-  it("executes Branch-C (ADA underlying + CIP-113 programmable shares) Sync Deposit & CollectFees(ClaimFeeShares) without spurious plBaseRef", async () => {
+  it("executes ADA underlying with CIP-113 programmable share sync Deposit and ClaimFeeShares without attaching an unused plBaseRef", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x25, 0, VK_ADMIN_ADDR, mkValue(20_000_000n));
     const userAda = mkUtxo(0x25, 1, VK_USER_ADDR, mkValue(250_000_000n));
@@ -1073,7 +1073,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: Sync Vault (4626)", () => {
     assert.equal(shareAsset.kind, "NativeAsset");
     const shareKey = assetKey(shareAsset.policy, shareAsset.name);
 
-    // 1. Branch-C Sync Deposit (VK ADA input -> PLB CIP-113 share output; ZERO PLB inputs spent!)
+    // 1. ADA underlying + CIP-113 programmable shares Sync Deposit (VK ADA input -> PLB CIP-113 share output; ZERO PLB inputs spent!)
     const depPlan = buildSyncTx({
       config: cfg,
       configRef: configUtxo.ref,
@@ -1090,15 +1090,15 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: Sync Vault (4626)", () => {
     });
     assert.ok(
       !depPlan.referenceInputs.some((r) => compareOutRef(r, RIG.cip113.plBaseRef) === 0),
-      "Branch-C Deposit must NOT attach unused plBaseRef when no PLB input is spent",
+      "ADA-to-CIP-113 Deposit must NOT attach unused plBaseRef when no PLB input is spent",
     );
-    const { produced: depOut } = await execAndRecord(adapter, "Sync.Deposit(Branch-C)", depPlan);
+    const { produced: depOut } = await execAndRecord(adapter, "Sync.Deposit(ADA+CIP113Shares)", depPlan);
     stateUtxo = depOut[0]!;
     state = decodeStateDatum(stateUtxo.datum!);
     assert.ok((depOut[1]!.value.assets[shareKey] ?? 0n) > 0n);
     assert.ok(state.fees!.owedFees >= 4_500_000n);
 
-    // 2. Branch-C CollectFees(ClaimFeeShares) (mints CIP-113 fee shares to PLB_FEE_ADDR; ZERO PLB inputs spent!)
+    // 2. ADA underlying + CIP-113 programmable shares CollectFees(ClaimFeeShares) (mints CIP-113 fee shares to PLB_FEE_ADDR; ZERO PLB inputs spent!)
     const feeSharesPlan = buildCollectFeesTx({
       config: cfg,
       configRef: configUtxo.ref,
@@ -1115,9 +1115,9 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: Sync Vault (4626)", () => {
     });
     assert.ok(
       !feeSharesPlan.referenceInputs.some((r) => compareOutRef(r, RIG.cip113.plBaseRef) === 0),
-      "Branch-C CollectFees(Shares) must NOT attach unused plBaseRef when no PLB input is spent",
+      "ADA-to-CIP-113 CollectFees(Shares) must NOT attach unused plBaseRef when no PLB input is spent",
     );
-    const { produced: cfOut } = await execAndRecord(adapter, "Admin.CollectFees(Shares,Branch-C)", feeSharesPlan);
+    const { produced: cfOut } = await execAndRecord(adapter, "Admin.CollectFees(Shares,ADA+CIP113)", feeSharesPlan);
     assert.ok((cfOut[1]!.value.assets[shareKey] ?? 0n) > 0n);
   });
 });
@@ -1519,7 +1519,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 3: Async Tier-1 (7540) & Recovery", 
     );
   });
 
-  it("executes CIP-113 Async Branch-A (CIP-113 underlying + CIP-113 shares) SettleBatch, DeliverClaims, and RecoverRequestEscrow", async () => {
+  it("executes CIP-113 async SettleBatch, DeliverClaims, and RecoverRequestEscrow for CIP-113 underlying and CIP-113 shares", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x50, 0, VK_ADMIN_ADDR, mkValue(20_000_000n));
     adapter.registerUtxo(seed);
@@ -1612,7 +1612,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 3: Async Tier-1 (7540) & Recovery", 
     const depFunded = await submitCip113Dep(0x51, 100_000_000n, "FundedClaim");
     const depDirect = await submitCip113Dep(0x52, 50_000_000n, "DirectDelivery");
 
-    // SettleBatch CIP-113 Branch-A (2 deposits: FundedClaim + DirectDelivery)
+    // SettleBatch for CIP-113 underlying + CIP-113 shares (2 deposits: FundedClaim + DirectDelivery)
     const { produced: sbOut } = await execAndRecord(
       adapter,
       "Async.SettleBatch(2,CIP-113-BranchA)",
@@ -1673,7 +1673,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 3: Async Tier-1 (7540) & Recovery", 
     const shareBal = deliveredShareUtxo.value.assets[shareKey]!;
     assert.ok(shareBal > 0n);
 
-    // CIP-113 Redeem + Branch-A SettleBatch (Redeem DirectDelivery)
+    // CIP-113 Redeem + SettleBatch (Redeem DirectDelivery)
     const redFunding = mkUtxo(0x53, 0, PLB_USER_ADDR, mkValue(10_000_000n, { [shareKey]: shareBal / 2n }));
     adapter.registerUtxo(redFunding);
     const redSubPlan = buildSubmitRequestTx({
@@ -1726,7 +1726,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 3: Async Tier-1 (7540) & Recovery", 
         u.address.stakeCredential?.credential.hash === custodyAddr.stakeCredential!.credential.hash,
     )!;
 
-    // Benchmark 4-item CIP-113 Branch-A SettleBatch
+    // Benchmark 4-item CIP-113 underlying + CIP-113 shares SettleBatch
     const c4a = await submitCip113Dep(0x54, 10_000_000n, "FundedClaim");
     const c4b = await submitCip113Dep(0x55, 11_000_000n, "DirectDelivery");
     const c4c = await submitCip113Dep(0x56, 12_000_000n, "FundedClaim");
@@ -1788,7 +1788,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 3: Async Tier-1 (7540) & Recovery", 
     );
   });
 
-  it("executes CIP-113 Async Branch-B (CIP-113 underlying + CIP-68 default shares) SettleBatch", async () => {
+  it("executes CIP-113 async SettleBatch for CIP-113 underlying with CIP-68 default shares", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x5a, 0, VK_ADMIN_ADDR, mkValue(20_000_000n));
     adapter.registerUtxo(seed);
@@ -1887,7 +1887,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 3: Async Tier-1 (7540) & Recovery", 
 // ============================================================================
 
 describe("Real Plutus V3 UPLC E2E — Suite 4: Admin, Governance & Lifecycle", () => {
-  it("executes CollectFees (Cash & Option B Shares), TopUpReserve, SetPause, Propose/Cancel/ExecuteUpdate, UpdateMetadata, SetHealth, Recapitalize, InsolventWipeoutRedeem, and FinalizeClose", async () => {
+  it("executes CollectFees (underlying and fee shares), TopUpReserve, SetPause, governance updates, UpdateMetadata, SetHealth, Recapitalize, InsolventWipeoutRedeem, and FinalizeClose", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x60, 0, VK_ADMIN_ADDR, mkValue(25_000_000n));
     const userDepositAda = mkUtxo(0x60, 1, VK_USER_ADDR, mkValue(500_000_000n));
@@ -1987,7 +1987,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 4: Admin, Governance & Lifecycle", (
     stateUtxo = cfCashOut[0]!;
     state = decodeStateDatum(stateUtxo.datum!);
 
-    // 2. CollectFees — Option B (ClaimFeeShares, partial claim authorized by admin)
+    // 2. CollectFees — ClaimFeeShares (partial claim authorized by admin)
     const { produced: cfSharesOut } = await execAndRecord(
       adapter,
       "Admin.CollectFees(Shares)",
@@ -2685,7 +2685,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 4: Admin, Governance & Lifecycle", (
 // ============================================================================
 
 describe("Real Plutus V3 UPLC E2E — Suite 5: Negative UPLC Tamper Tests", () => {
-  it("real Plutus V3 validators REJECT tampered state value, stolen fees, wrong rounding, wrong claimOutputIndex, missing withdraw-zero, unburned beacons, unauthorized cip113_issuance mint, and timelock bypass", async () => {
+  it("rejects tampered state value, stolen fees, wrong rounding, wrong claimOutputIndex, missing withdraw-zero, unburned beacons, unauthorized cip113_issuance mints, and timelock bypasses in real Plutus V3", async () => {
     const adapter = makeAdapter();
     const seed = mkUtxo(0x70, 0, VK_ADMIN_ADDR, mkValue(25_000_000n));
     const userDeposit = mkUtxo(0x70, 1, VK_USER_ADDR, mkValue(200_000_000n));
@@ -3459,11 +3459,11 @@ describe("Real Plutus V3 UPLC E2E — Suite 6: Closed-Loop Keeper Pipeline", () 
 });
 
 // ============================================================================
-// Suite 7: Evaluator & Adapter Guardrail Regressions (C1, H1, M1, M2, M3, builders nits)
+// Evaluator & Adapter Guardrail Invariants
 // ============================================================================
 
-describe("Real Plutus V3 UPLC E2E — Suite 7: Harness & Guardrail Regressions", () => {
-  it("[C1/M2] validates evaluator inputs fail-closed (slotLengthMs, scriptOverrides, duplicate UTxOs, ref-script CBOR hash)", async () => {
+describe("Real Plutus V3 UPLC E2E — Evaluator and Adapter Guardrails", () => {
+  it("validates evaluator inputs fail-closed for slotLengthMs, scriptOverrides, duplicate UTxOs, and reference-script CBOR hashes", async () => {
     assert.throws(
       () => new AikenUplcEvaluator({ slotConfig: { ...SLOT_CFG, slotLengthMs: 0n } }),
       /slotLengthMs must be > 0/,
@@ -3553,13 +3553,13 @@ describe("Real Plutus V3 UPLC E2E — Suite 7: Harness & Guardrail Regressions",
     );
   });
 
-  it("[H1/M2/M3] enforces Conway PV10 DisjointRefInputs, tracked double-spend/duplicate-submit rejection, ref-script preservation, and merged mint/cert normalization", async () => {
+  it("enforces Conway PV10 DisjointRefInputs, tracked double-spend and duplicate-submit rejection, reference-script preservation, and merged mint/cert normalization", async () => {
     const adapter = makeAdapter([], true);
     const u1 = mkUtxo(0x91, 0, VK_USER_ADDR, mkValue(20_000_000n));
     const u2 = mkUtxo(0x91, 1, VK_USER_ADDR, mkValue(15_000_000n));
     adapter.registerUtxos([u1, u2]);
 
-    // H1a: Conway PV10 DisjointRefInputs (inputs ∩ referenceInputs != ∅)
+    // Conway PV10 DisjointRefInputs (inputs ∩ referenceInputs != ∅)
     const overlapPlan: TxPlan = {
       intent: "Guardrail.Overlap",
       inputs: [u1],
@@ -3582,7 +3582,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 7: Harness & Guardrail Regressions",
     };
     await assert.rejects(() => adapter.buildAndEvaluate(overlapPlan), /DisjointRefInputs/);
 
-    // H1b + M2: Publish a Plutus V3 ref-script output -> applySignedTxToLedger preserves referenceScriptCbor
+    // Publish a Plutus V3 ref-script output -> applySignedTxToLedger preserves referenceScriptCbor
     const customScript = makeAlwaysSucceedsV3Script(777n);
     adapter.registerAppliedScript(customScript);
     const publishPlan: TxPlan = {
@@ -3607,13 +3607,13 @@ describe("Real Plutus V3 UPLC E2E — Suite 7: Harness & Guardrail Regressions",
     assert.equal(trackedPubOut.referenceScriptHash, customScript.hash);
     assert.equal(trackedPubOut.referenceScriptCbor, customScript.compiledCodeHex);
 
-    // H1c: Duplicate submitTx rejected
+    // Duplicate submitTx rejected
     await assert.rejects(() => adapter.submitTx(signedPub), /duplicate transaction submission/);
 
-    // H1d: Double-spend of already-spent u1 rejected in buildAndEvaluate
+    // Double-spend of already-spent u1 rejected in buildAndEvaluate
     await assert.rejects(() => adapter.buildAndEvaluate(publishPlan), /not unspent in tracked ledger state/);
 
-    // M3: Canceling net-zero mints & duplicate RegisterCredential certs produce 0 redeemers and 1 cert
+    // Canceling net-zero mints & duplicate RegisterCredential certs produce 0 redeemers and 1 cert
     const cancelingMintAndDupCertPlan: TxPlan = {
       intent: "Guardrail.MergedMintZeroAndDupCert",
       inputs: [u2],
@@ -3644,7 +3644,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 7: Harness & Guardrail Regressions",
     assert.equal(evZero.plan.certificates.length, 1);
     assert.equal(Object.keys(evZero.exUnits).length, 0);
 
-    // M2 + M3: Net non-zero merged mints (+5 + -2 = +3) + duplicate UnregisterCredential certs +
+    // Net non-zero merged mints (+5 + -2 = +3) + duplicate UnregisterCredential certs +
     // providedScripts already satisfied by trackedPubOut reference input (excluded without unused-script error!)
     const mergedNonZeroMintAndDupCertPlan: TxPlan = {
       intent: "Guardrail.MergedMintNonZeroAndRefProvided",
@@ -3694,7 +3694,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 7: Harness & Guardrail Regressions",
     assert.ok(evNorm.exUnits["cert:0"] && evNorm.exUnits["cert:0"].mem > 0n);
   });
 
-  it("[builders.ts nit] buildFinalizeCloseTx rejects metadataUtxo not locked at config.modules.metadataGuard", () => {
+  it("rejects a metadataUtxo that is not locked at config.modules.metadataGuard in buildFinalizeCloseTx", () => {
     const dummySeed = mkUtxo(0x92, 0, VK_ADMIN_ADDR, mkValue(20_000_000n));
     const vaultScript = RIG.instantiateVaultMint(dummySeed.ref);
     const preset = cvsPresets.syncVault({

@@ -103,14 +103,14 @@ import {
 // ----------------------------------------------------------------------------
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const GREENFIELD_ROOT = resolve(HERE, "../../..");
-const SPECS_DIR = join(GREENFIELD_ROOT, "specs");
+const REPO_ROOT = resolve(HERE, "../../..");
+const SPECS_DIR = join(REPO_ROOT, "specs");
 const WIRE_CDDL_PATH = join(SPECS_DIR, "vectors/wire.cddl");
 const SCHEMA_JSON_PATH = join(SPECS_DIR, "vectors/schema.json");
 const OPENAPI_YAML_PATH = join(SPECS_DIR, "openapi/cvs-api-v1.yaml");
-const OPENAPI_GENERATED_PATH = join(GREENFIELD_ROOT, "packages/client/src/openapi.generated.ts");
-const AIKEN_TYPES_PATH = join(GREENFIELD_ROOT, "contracts/lib/cvs/types.ak");
-const AIKEN_CONSTANTS_PATH = join(GREENFIELD_ROOT, "contracts/lib/cvs/constants.ak");
+const OPENAPI_GENERATED_PATH = join(REPO_ROOT, "packages/client/src/openapi.generated.ts");
+const AIKEN_TYPES_PATH = join(REPO_ROOT, "contracts/lib/cvs/types.ak");
+const AIKEN_CONSTANTS_PATH = join(REPO_ROOT, "contracts/lib/cvs/constants.ak");
 
 // ----------------------------------------------------------------------------
 // Spec Parsing Utilities (Zero External Dependencies)
@@ -577,7 +577,7 @@ function assertConformsToOpenApi(
 // 1. wire.cddl vs @cvs/core, schema.json, @cvs/schemas & Aiken contracts/lib/cvs/*
 // ----------------------------------------------------------------------------
 
-describe("Spec-Drift #1: wire.cddl vs @cvs/core, schema.json, @cvs/schemas & Aiken contracts/lib/cvs/*", () => {
+describe("Wire CDDL parity against @cvs/core, schema.json, @cvs/schemas, and Aiken contracts", () => {
   const cddl = readFileSync(WIRE_CDDL_PATH, "utf8");
   const aikenConstSrc = readFileSync(AIKEN_CONSTANTS_PATH, "utf8");
   const aikenTypesSrc = readFileSync(AIKEN_TYPES_PATH, "utf8");
@@ -1402,7 +1402,7 @@ describe("Spec-Drift #1: wire.cddl vs @cvs/core, schema.json, @cvs/schemas & Aik
 // 2. schema.json Integrity & Bounds Parity
 // ----------------------------------------------------------------------------
 
-describe("Spec-Drift #2: specs/vectors/schema.json integrity & bounds parity", () => {
+describe("Vector schema integrity and bounds parity", () => {
   const schema = JSON.parse(readFileSync(SCHEMA_JSON_PATH, "utf8")) as Record<string, unknown>;
   const defs = schema["$defs"] as Record<string, Record<string, unknown>>;
 
@@ -1427,8 +1427,8 @@ describe("Spec-Drift #2: specs/vectors/schema.json integrity & bounds parity", (
           }
         }
       }
-      const hasConstr = Object.prototype.hasOwnProperty.call(obj, "x-plutus-constr");
-      const hasCborTag = Object.prototype.hasOwnProperty.call(obj, "x-cbor-tag");
+      const hasConstr = Object.hasOwn(obj, "x-plutus-constr");
+      const hasCborTag = Object.hasOwn(obj, "x-cbor-tag");
       if (hasConstr !== hasCborTag) {
         unpairedTags.push(`${nodePath}: x-plutus-constr=${String(obj["x-plutus-constr"])}, x-cbor-tag=${String(obj["x-cbor-tag"])}`);
       } else if (hasConstr && hasCborTag) {
@@ -1535,7 +1535,7 @@ describe("Spec-Drift #2: specs/vectors/schema.json integrity & bounds parity", (
 // 3. cvs-api-v1.yaml Schema-Driven OpenAPI 3.1 Contract & Live HTTP Conformance
 // ----------------------------------------------------------------------------
 
-describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven live HTTP conformance", () => {
+describe("OpenAPI 3.1 contract and schema-driven live HTTP conformance", () => {
   const yamlSrc = readFileSync(OPENAPI_YAML_PATH, "utf8");
   const openapiDoc = parseYaml(yamlSrc) as Record<string, unknown>;
 
@@ -1560,9 +1560,9 @@ describe("Spec-Drift #3: cvs-api-v1.yaml OpenAPI 3.1 contract & schema-driven li
 
     assert.equal(Object.keys(paths).length, 11, `Expected 11 OpenAPI paths, got ${Object.keys(paths).length}`);
     for (const [p, method] of expectedPaths) {
-      assert.ok(Object.prototype.hasOwnProperty.call(paths, p), `cvs-api-v1.yaml missing path ${p}`);
+      assert.ok(Object.hasOwn(paths, p), `cvs-api-v1.yaml missing path ${p}`);
       assert.ok(
-        Object.prototype.hasOwnProperty.call(paths[p], method),
+        paths[p] !== undefined && Object.hasOwn(paths[p], method),
         `cvs-api-v1.yaml path ${p} missing method ${method}`,
       );
     }
@@ -2332,10 +2332,10 @@ const ALL_WORKSPACE_DIRS = [
   "packages/testing",
 ] as const;
 
-describe("Spec-Drift #4: npm Publishability Manifest Gate", () => {
+describe("Workspace npm publishability manifest checks", () => {
   it("enforces npm publishability metadata, LICENSE/README, and zero private runtime deps across all publishable workspace packages", () => {
     const manifests = ALL_WORKSPACE_DIRS.map((relDir) => {
-      const absDir = join(GREENFIELD_ROOT, relDir);
+      const absDir = join(REPO_ROOT, relDir);
       const pkg = JSON.parse(readFileSync(join(absDir, "package.json"), "utf8")) as Record<
         string,
         unknown

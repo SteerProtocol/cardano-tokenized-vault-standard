@@ -305,7 +305,7 @@ function registerPostgresContractSuite(
   createFreshStore: () => Promise<PostgresIndexerStore>,
 ): void {
   describe(`PostgreSQL IndexerStore Contract [${suiteLabel}]`, () => {
-    it("1. creates all 16 Drizzle PG tables idempotently with exact parity against ALL_SCHEMA_TABLE_NAMES", async () => {
+    it("creates all 16 Drizzle PostgreSQL tables idempotently with exact parity against ALL_SCHEMA_TABLE_NAMES", async () => {
       const store = await createFreshStore();
       try {
         assert.equal(store.dialect, "postgres");
@@ -325,7 +325,7 @@ function registerPostgresContractSuite(
           assert.ok(existingSet.has(tbl), `Missing PostgreSQL table: ${tbl}`);
         }
 
-        // Verify O2 invalidated_slot column exists & re-running ensurePostgresSchema is idempotent
+        // Verify invalidated_slot column exists & re-running ensurePostgresSchema is idempotent
         await ensurePostgresSchema(store);
         const invCol = await store.queryOne<{ column_name: string; data_type: string }>(
           "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'nav_snapshots' AND column_name = 'invalidated_slot'",
@@ -339,7 +339,7 @@ function registerPostgresContractSuite(
       assert.equal(await store.isHealthy(), false);
     });
 
-    it("2. round-trips 128-bit NUMERIC(39,0) (UQTY_MAX & negative SQTY_MIN) and 64-bit BIGINT slots/timestamps losslessly", async () => {
+    it("round-trips 128-bit NUMERIC(39,0) quantities and 64-bit BIGINT slots and timestamps losslessly", async () => {
       const store = await createFreshStore();
       try {
         const bigSlot = 3_100_000_000; // > 2^31 - 1 (would overflow PG int4!)
@@ -435,7 +435,7 @@ function registerPostgresContractSuite(
       }
     });
 
-    it("3. ingests Factory, ManagedVault (Tier-2 Epoch), CIP-113 companion custody, Requests & Claims and serves all CvsReadEngine/CvsClient endpoints", async () => {
+    it("ingests Factory, ManagedVault, CIP-113 companion custody, Requests, and Claims and serves all CvsReadEngine and CvsClient endpoints", async () => {
       const store = await createFreshStore();
       try {
         const ingestor = new CvsBlockIngestor({
@@ -826,7 +826,7 @@ function registerPostgresContractSuite(
       }
     });
 
-    it("4. replays k=2160 rollback undo log across mutated tables & enforces checkpoint pruning boundary", async () => {
+    it("replays the k=2160 rollback undo log across mutated tables and enforces the checkpoint pruning boundary", async () => {
       const store = await createFreshStore();
       try {
         const ingestor = new CvsBlockIngestor({
@@ -997,7 +997,7 @@ function registerPostgresContractSuite(
       }
     });
 
-    it("5. supports O2 POST /v1/internal/nav-snapshots, external-UTxO invalidation, and rollback restoration of invalidated_slot = NULL", async () => {
+    it("supports POST /v1/internal/nav-snapshots, external-UTxO invalidation, and rollback restoration of invalidated_slot", async () => {
       const store = await createFreshStore();
       try {
         const ingestor = new CvsBlockIngestor({
@@ -1049,7 +1049,7 @@ function registerPostgresContractSuite(
         const s0 = makeEd25519Signer();
         const s1 = makeEd25519Signer();
         const router = createIndexerRouter(ingestor, {
-          internalAuth: { bearerTokens: ["pg-o2-token"] },
+          internalAuth: { bearerTokens: ["pg-nav-token"] },
           navCommittees: {
             [VAULT_MANAGED]: { threshold: 2, committeePubKeys: [s0.pubKeyHex, s1.pubKeyHex] },
           },
@@ -1103,12 +1103,12 @@ function registerPostgresContractSuite(
         const extDep = `${h32("f1")}#0`;
         const postForkDep = `${h32("f2")}#0`;
         const req1 = await makeSignedReq(slot0, 3_200_000_000n, [extDep]);
-        const pub1 = await client.publishNavSnapshot(req1, { bearerToken: "pg-o2-token" });
+        const pub1 = await client.publishNavSnapshot(req1, { bearerToken: "pg-nav-token" });
         assert.equal(pub1.deduplicated, false);
         assert.equal(pub1.dependsOnUtxosCount, 1);
 
         // Idempotent deduplication on PostgreSQL
-        const pubDup = await client.publishNavSnapshot(req1, { bearerToken: "pg-o2-token" });
+        const pubDup = await client.publishNavSnapshot(req1, { bearerToken: "pg-nav-token" });
         assert.equal(pubDup.id, pub1.id);
         assert.equal(pubDup.deduplicated, true);
 
@@ -1129,7 +1129,7 @@ function registerPostgresContractSuite(
 
         // Publish a post-fork snapshot at spendSlot, then roll back to slot0
         const reqPostFork = await makeSignedReq(spendSlot, 3_500_000_000n, [postForkDep]);
-        const pubPostFork = await client.publishNavSnapshot(reqPostFork, { bearerToken: "pg-o2-token" });
+        const pubPostFork = await client.publishNavSnapshot(reqPostFork, { bearerToken: "pg-nav-token" });
         assert.equal(pubPostFork.deduplicated, false);
 
         const rb = await ingestor.rollbackToSlot(slot0);
@@ -1160,7 +1160,7 @@ function registerPostgresContractSuite(
       }
     });
 
-    it("6. enforces REPEATABLE READ READ ONLY snapshots, SAVEPOINT rollback isolation, and concurrent read/write coherence", async () => {
+    it("enforces REPEATABLE READ READ ONLY snapshots, SAVEPOINT rollback isolation, and concurrent read/write coherence", async () => {
       const store = await createFreshStore();
       try {
         // Reject write transaction() inside readSnapshot()
@@ -1223,7 +1223,7 @@ function registerPostgresContractSuite(
       }
     });
 
-    it("7. [M1/M4/L2/L3] stores BIGINT template_version & seed_index (> 2^31-1), handles id:null in loggedInsert, ignores quoted RETURNING, and skips redundant ALTER TABLE", async () => {
+    it("stores BIGINT template_version and seed_index above 2^31-1, handles null id in loggedInsert, ignores quoted RETURNING, and skips redundant ALTER TABLE", async () => {
       const store = await createFreshStore();
       try {
         const bigTemplateVersion = 3_500_000_001;
@@ -1251,7 +1251,7 @@ function registerPostgresContractSuite(
             closed_slot: null,
           });
 
-          // [L2] loggedInsert with explicit `id: null` on nav_snapshots omits id & returns identity id
+          // loggedInsert with explicit `id: null` on nav_snapshots omits id & returns identity id
           const genId = await store.loggedInsert(700_000, h32("70"), "nav_snapshots", {
             id: null,
             vault_id: VAULT_MANAGED,
@@ -1274,7 +1274,7 @@ function registerPostgresContractSuite(
           });
           assert.ok(genId > 0);
 
-          // [L3] executeReturningId appends RETURNING id even when 'RETURNING' appears inside a literal/comment
+          // executeReturningId appends RETURNING id even when 'RETURNING' appears inside a literal/comment
           const genId2 = await store.executeReturningId(
             `INSERT INTO nav_snapshots (
                vault_id, basis_kind, basis_key, strategy_nonce, as_of_slot,
@@ -1295,7 +1295,7 @@ function registerPostgresContractSuite(
         assert.equal(vRow?.seed_index, bigSeedIndex);
         assert.equal(typeof vRow?.seed_index, "number");
 
-        // [M4] ensurePostgresSchema checks information_schema and skips ALTER TABLE when column exists
+        // ensurePostgresSchema checks information_schema and skips ALTER TABLE when column exists
         const executedSqls: string[] = [];
         const spyRunner = {
           queryOne: store.queryOne.bind(store),
@@ -1322,7 +1322,7 @@ function registerPostgresContractSuite(
       }
     });
 
-    it("8. [H1] recovers outer transaction cleanly when nested savepoint throws a real PostgreSQL SQL error", async () => {
+    it("recovers the outer transaction cleanly when a nested savepoint throws a real PostgreSQL SQL error", async () => {
       const store = await createFreshStore();
       try {
         await store.transaction(async () => {
@@ -1363,7 +1363,7 @@ function registerPostgresContractSuite(
       }
     });
 
-    it("9. [C1] serializes concurrent applyBlock + POST /v1/internal/nav-snapshots + rollbackToSlot and never leaks activeNavDepUtxos on rollback", async () => {
+    it("serializes concurrent applyBlock, NAV snapshot ingestion, and rollbackToSlot without leaking activeNavDepUtxos", async () => {
       const store = await createFreshStore();
       try {
         const ingestor = new CvsBlockIngestor({
@@ -1449,7 +1449,7 @@ function registerPostgresContractSuite(
         // 3) Concurrent applyBlock + POST /v1/internal/nav-snapshots + rollbackToSlot serialize cleanly
         const s0 = makeEd25519Signer();
         const router = createIndexerRouter(ingestor, {
-          internalAuth: { bearerTokens: ["c1-token"] },
+          internalAuth: { bearerTokens: ["pg-concurrency-token"] },
           navCommittees: {
             [VAULT_MANAGED]: { threshold: 1, committeePubKeys: [s0.pubKeyHex] },
           },
@@ -1493,7 +1493,7 @@ function registerPostgresContractSuite(
         };
 
         const concurrentOutcomes = await Promise.allSettled([
-          client.publishNavSnapshot(navReq, { bearerToken: "c1-token" }),
+          client.publishNavSnapshot(navReq, { bearerToken: "pg-concurrency-token" }),
           ingestor.applyBlock({
             slot: slot0 + 2,
             blockHash: h32("93"),
@@ -1558,7 +1558,7 @@ if (livePgUrl) {
 // ----------------------------------------------------------------------------
 
 describe("PostgreSQL Storage Helpers, Placeholder Lexer & `createIndexerStore` Routing", () => {
-  it("translates `?` positional placeholders cleanly without rewriting string literals, E'...' escapes, dollar quotes, or nested comments [M5]", () => {
+  it("translates positional `?` placeholders without rewriting string literals, E'...' escapes, dollar quotes, or nested comments", () => {
     const sql =
       "SELECT 'literal ? ''quoted ?''' AS txt, \"col?\", E'esc \\' ? \\\\ ?' AS esc1, e'lower \\'?' AS esc2, $$dollar ? quote$$ AS dq1, $tag$tagged ? $other$ ? $tag$ AS dq2 FROM vaults -- comment ?\n/* outer ? /* inner ? */ still comment ? */ WHERE vault_id = ? AND status = ?";
     const translated = translatePositionalParams(sql);
@@ -1568,7 +1568,7 @@ describe("PostgreSQL Storage Helpers, Placeholder Lexer & `createIndexerStore` R
     );
   });
 
-  it("masks passwords in authority, query params, and malformed URLs without leaking secrets, and routes schemes case-insensitively fail-closed [H2]", async () => {
+  it("masks passwords in URL authority, query parameters, and malformed URLs, and routes database schemes case-insensitively fail-closed", async () => {
     assert.equal(
       maskPostgresUrl("postgres://cvs_user:supersecret@db.internal:5432/cvs"),
       "postgres://cvs_user:***@db.internal:5432/cvs",
@@ -1634,7 +1634,7 @@ describe("PostgreSQL Storage Helpers, Placeholder Lexer & `createIndexerStore` R
     );
   });
 
-  it("routes `:memory:` and case-insensitive `SQLITE://` URLs via `createIndexerStore` and enforces read-only SQLite readSnapshot() [M2]", async () => {
+  it("routes :memory: and case-insensitive SQLITE:// URLs via createIndexerStore and enforces read-only SQLite snapshots", async () => {
     const s1: IndexerStore = await createIndexerStore();
     const s2: IndexerStore = await createIndexerStore({ url: "SQLITE://:memory:" });
     try {
@@ -1644,7 +1644,7 @@ describe("PostgreSQL Storage Helpers, Placeholder Lexer & `createIndexerStore` R
       assert.equal(await s1.isHealthy(), true);
       assert.equal(await s2.isHealthy(), true);
 
-      // [M2] SQLite readSnapshot() must reject execute() and executeReturningId()
+      // SQLite readSnapshot() must reject execute() and executeReturningId()
       await assert.rejects(
         () =>
           s1.readSnapshot(async () => {
@@ -1672,7 +1672,7 @@ describe("PostgreSQL Storage Helpers, Placeholder Lexer & `createIndexerStore` R
     }
   });
 
-  it("delegates nested transactions to executor.savepoint() when supported [H1] and memoizes concurrent close() [L3]", async () => {
+  it("delegates nested transactions to executor.savepoint() when supported and memoizes concurrent close() calls", async () => {
     let savepointCalls = 0;
     let closeCalls = 0;
     const makeExec = (): PgQueryExecutor => ({

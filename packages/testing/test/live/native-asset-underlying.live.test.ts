@@ -217,16 +217,29 @@ describe(
       );
     });
 
-    it("checks CIP-113 Preview core protocol preflight configuration", () => {
-      const hasCip113Refs = Boolean(
-        ctx.env["CIP113_GLOBAL_REF"] &&
-          ctx.env["CIP113_BASE_REF"] &&
-          ctx.env["CIP113_PROTOCOL_PARAMS_REF"] &&
-          ctx.env["CIP113_REGISTRY_NODE_REF"],
-      );
-      // Full CIP-113 genesis/sync/async/claims/close is enforced in real UPLC via `packages/testing/test/uplc-e2e.test.ts`;
-      // live Preview execution activates automatically once public CIP-113 core protocol refs are configured.
-      assert.equal(typeof hasCip113Refs, "boolean");
+    it("validates CIP-113 Preview core protocol reference OutRefs when configured", (t) => {
+      const cip113RefVars = [
+        "CIP113_GLOBAL_REF",
+        "CIP113_BASE_REF",
+        "CIP113_PROTOCOL_PARAMS_REF",
+        "CIP113_REGISTRY_NODE_REF",
+      ] as const;
+      const missingVars = cip113RefVars.filter((key) => !ctx.env[key]);
+      if (missingVars.length > 0) {
+        t.skip(
+          `CIP-113 Preview core protocol refs not configured in .env (missing: ${missingVars.join(", ")})`,
+        );
+        return;
+      }
+      const outRefPattern = /^[0-9a-f]{64}#[0-9]+$/;
+      for (const key of cip113RefVars) {
+        const raw = ctx.env[key]!.trim();
+        assert.match(
+          raw,
+          outRefPattern,
+          `${key} must match canonical txHash#outputIndex OutRef format (got "${raw}")`,
+        );
+      }
     });
   },
 );

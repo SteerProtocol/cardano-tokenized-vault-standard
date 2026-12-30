@@ -339,7 +339,7 @@ function buildMode2Request(
 }
 
 // ----------------------------------------------------------------------------
-// O2 Test Suite
+// Authenticated NAV Snapshot Ingestion Test Suite
 // ----------------------------------------------------------------------------
 
 describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe External-UTxO Invalidation", () => {
@@ -795,11 +795,11 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
     }
   });
 
-  it("idempotently upgrades a pre-O2 SQLite database lacking nav_snapshots.invalidated_slot and nav_snapshot_deps", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cvs-o2-migrate-"));
+  it("idempotently upgrades a legacy SQLite database lacking nav_snapshots.invalidated_slot and nav_snapshot_deps", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cvs-nav-migrate-"));
     const dbFile = join(dir, "legacy.sqlite");
     try {
-      // Simulate a pre-O2 database with the old 14-table nav_snapshots DDL (no invalidated_slot)
+      // Simulate a legacy database with the old 14-table nav_snapshots DDL (no invalidated_slot)
       const legacy = new DatabaseSync(dbFile);
       legacy.exec(`
         CREATE TABLE nav_snapshots (
@@ -847,22 +847,22 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
     }
   });
 
-  it("enforces Round-1 O2 remediation invariants (H1, H2, H3, H4, H5, M1, M2, M4, L3)", async () => {
+  it("enforces basis-key dedup, canonical CBOR, provenance parity, HMAC credential uniformity, markedBySlot reflection, and spent-UTxO race handling", async () => {
     const { db, ingestor, slot0, t0Ms } = await makeManagedAndDirectFixture();
     try {
       const fixedNowSec = 1_765_000_000;
       const router = createIndexerRouter(ingestor, {
         internalAuth: {
-          bearerTokens: ["r1-bearer"],
-          hmacSecret: "r1-default-secret",
-          hmacKeys: { "keeper-1": "r1-keyed-secret" },
+          bearerTokens: ["test-bearer-token"],
+          hmacSecret: "test-default-hmac-secret",
+          hmacKeys: { "keeper-1": "test-keyed-hmac-secret" },
           maxClockSkewSec: 60,
           nowSec: () => fixedNowSec,
         },
       });
-      const authHeaders = { authorization: "Bearer r1-bearer" };
+      const authHeaders = { authorization: "Bearer test-bearer-token" };
 
-      // [H1] basisKey aliasing dedup ("7" vs "strategy_nonce:7") & canonical CBOR enforcement
+      // basisKey aliasing dedup ("7" vs "strategy_nonce:7") & canonical CBOR enforcement
       const basePayload = buildMode2Request(slot0, t0Ms);
       const rAlias1 = await router.handleRequest({
         method: "POST",
@@ -919,7 +919,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       assert.equal(rNonCanon.status, 400);
       assert.equal((rNonCanon.body as { error: string }).error, "INVALID_ENVELOPE_CBOR");
 
-      // [H5] Duplicate PortfolioNAV claims for the same vaultId -> 400 ENVELOPE_CLAIM_MISMATCH
+      // Duplicate PortfolioNAV claims for the same vaultId -> 400 ENVELOPE_CLAIM_MISMATCH
       const dupClaim: PortfolioNavClaim = {
         kind: "PortfolioNAV",
         vaultId: VAULT_MANAGED,
@@ -949,7 +949,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       assert.equal(rDupClaims.status, 400);
       assert.equal((rDupClaims.body as { error: string }).error, "ENVELOPE_CLAIM_MISMATCH");
 
-      // [H3] Future asOfSlot (> indexed tip) rejected with 400 INVALID_NAV_SNAPSHOT
+      // Future asOfSlot (> indexed tip) rejected with 400 INVALID_NAV_SNAPSHOT
       const rFutureSlot = await router.handleRequest({
         method: "POST",
         url: "/v1/internal/nav-snapshots",
@@ -959,7 +959,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       assert.equal(rFutureSlot.status, 400);
       assert.equal((rFutureSlot.body as { error: string }).error, "INVALID_NAV_SNAPSHOT");
 
-      // [L3] Strict provenance enum & basisKind parity
+      // Strict provenance enum & basisKind parity
       const rBadProv1 = await router.handleRequest({
         method: "POST",
         url: "/v1/internal/nav-snapshots",
@@ -1028,7 +1028,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       });
       assert.equal(rEpochOk.status, 201);
 
-      // [M4] Uniform "Invalid HMAC credentials" (no keyId reflection/enumeration) + auth before body buffering
+      // Uniform "Invalid HMAC credentials" (no keyId reflection/enumeration) + auth before body buffering
       const probeKeyId = "secret-probe-key-id-never-reflect";
       const validSigFormat = `sha256=${"ab".repeat(32)}`;
       const rUnknownKey = await router.handleRequest({
@@ -1112,10 +1112,10 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       assert.equal(badBearerReq.bodyUsed, false);
       assert.equal(streamPulled, false);
 
-      // [M1] createFetchHandler preserves raw non-UTF-8 Uint8Array body bytes verbatim for HMAC verification
+      // createFetchHandler preserves raw non-UTF-8 Uint8Array body bytes verbatim for HMAC verification
       const rawNonUtf8 = new Uint8Array([0xff, 0xfe, 0x80, 0x00, 0xc3, 0x28]);
       const nonUtf8Hash = createHash("sha256").update(rawNonUtf8).digest("hex");
-      const nonUtf8Sig = createHmac("sha256", "r1-default-secret")
+      const nonUtf8Sig = createHmac("sha256", "test-default-hmac-secret")
         .update(`POST\n/v1/internal/nav-snapshots\n${fixedNowSec}\n${nonUtf8Hash}`, "utf8")
         .digest("hex");
       const fetchHandler = createFetchHandler(router);
@@ -1132,7 +1132,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       const rawBytesBody = (await rRawBytes.json()) as { error: string };
       assert.equal(rawBytesBody.error, "INVALID_JSON");
 
-      // [M2] Path-prefixed reverse-proxied baseUrl HMAC signing + HMAC/Bearer precedence
+      // Path-prefixed reverse-proxied baseUrl HMAC signing + HMAC/Bearer precedence
       const seenHeaders: Record<string, string>[] = [];
       const proxyFetch: typeof fetch = async (input, init) => {
         const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -1150,9 +1150,9 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
         fetchFn: proxyFetch,
       });
       const rProxied = await proxiedClient.publishNavSnapshot(basePayload, {
-        hmacSecret: "r1-keyed-secret",
+        hmacSecret: "test-keyed-hmac-secret",
         keyId: "keeper-1",
-        bearerToken: "r1-bearer", // must NOT be sent alongside HMAC headers!
+        bearerToken: "test-bearer-token", // must NOT be sent alongside HMAC headers!
         timestampSec: fixedNowSec,
       });
       assert.equal(rProxied.id, bAlias1.id);
@@ -1160,7 +1160,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       assert.equal(seenHeaders[0]!["authorization"], undefined);
       assert.ok(seenHeaders[0]!["x-cvs-signature"]?.startsWith("sha256="));
 
-      // [H4] positions -> markedBySlot reflection (both by explicit slotId and by slotIndex)
+      // positions -> markedBySlot reflection (both by explicit slotId and by slotIndex)
       const slotA: Hash32 = "11".repeat(32);
       const slotB: Hash32 = "22".repeat(32);
       const slot1 = slot0 + 1;
@@ -1269,7 +1269,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       assert.equal(readAfterPos.nav?.positions[0]?.markedValue, "2100000000");
       assert.equal(readAfterPos.nav?.positions[1]?.markedValue, "1000000000");
 
-      // [H2] + [H3] Already-spent external UTxO race + reorg recovery + backdated asOfSlot clamp
+      // Already-spent external UTxO race + reorg recovery + backdated asOfSlot clamp
       const racedExtUtxo = `${"f9".repeat(32)}#0`;
       const rSnapBeforeSpend = await router.handleRequest({
         method: "POST",
@@ -1328,9 +1328,9 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
         body: racingPayload,
       });
       assert.equal(rRacing.status, 201);
-      // [H3] Backdated asOfSlot clamped to tipSlot (spendSlot)!
+      // Backdated asOfSlot clamped to tipSlot (spendSlot)!
       assert.equal((rRacing.body as { asOfSlot: number }).asOfSlot, spendSlot);
-      // [H2] Immediately marked invalidated at spendSlot & NOT added to activeNavDepUtxos!
+      // Immediately marked invalidated at spendSlot & NOT added to activeNavDepUtxos!
       assert.equal(ingestor.getActiveNavDepUtxos().has(racedExtUtxo), false);
       const navAfterRace = await client.getNav(VAULT_MANAGED);
       assert.equal(navAfterRace.staleness.isStale, true);
@@ -1363,13 +1363,13 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
     }
   });
 
-  it("Stage 1A: Pass 8 skips cloning existing O2 NAV envelopes (preserving deps & invalidation) and context.stateUtxo exposes physical assets + address", async () => {
+  it("preserves published NAV envelopes and dependencies during Pass 8 ingestion, handles multi-claim envelopes and forks, and exposes stateUtxo assets and address", async () => {
     const { db, ingestor, slot0, t0Ms } = await makeManagedAndDirectFixture();
     try {
       const router = createIndexerRouter(ingestor, {
-        internalAuth: { bearerTokens: ["stage1a-bearer"] },
+        internalAuth: { bearerTokens: ["nav-ingest-bearer"] },
       });
-      const authHeaders = { authorization: "Bearer stage1a-bearer" };
+      const authHeaders = { authorization: "Bearer nav-ingest-bearer" };
       const fetchHandler = createFetchHandler(router);
       const client = new CvsClient({ baseUrl: "http://indexer.local", fetchFn: fetchHandler });
 
@@ -1431,7 +1431,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
         "context.stateUtxo.assets must preserve physical Tier-1 receipt tokens on ManagedVault STATE UTxO",
       );
 
-      // 2. Publish O2 Mode 2 NAV snapshot with external dependency UTxO
+      // 2. Publish Mode 2 NAV snapshot with external dependency UTxO
       const depUtxo = `${"d4".repeat(32)}#0`;
       const payload = buildMode2Request(
         stateSlot,
@@ -1472,9 +1472,9 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       const snapCount = db.sqlite
         .prepare("SELECT COUNT(*) AS cnt FROM nav_snapshots WHERE vault_id = ?")
         .get(VAULT_MANAGED) as { cnt: number };
-      assert.equal(snapCount.cnt, 1, "Pass 8 must skip cloning an existing O2 ValuationEnvelope");
+      assert.equal(snapCount.cnt, 1, "Pass 8 must skip cloning an existing published ValuationEnvelope");
 
-      // 4. Spend external dependency UTxO -> Pass 9 MUST invalidate the O2 snapshot cleanly!
+      // 4. Spend external dependency UTxO -> Pass 9 MUST invalidate the published snapshot cleanly!
       const invSlot = useSlot + 10;
       await ingestor.applyBlock({
         slot: invSlot,
@@ -1509,7 +1509,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       const navAfterReplay = await client.getNav(VAULT_MANAGED);
       assert.equal(navAfterReplay.staleness.isStale, true, "On-chain replay of invalidated envelope must not resurrect it");
 
-      // 6. Stage 1 R1 [A-HIGH-1]: Multi-claim envelope (Mode 2 + Mode 3 for SAME vault) inserts BOTH claims without dropping #2!
+      // 6. Multi-claim envelope (Mode 2 + Mode 3 for SAME vault) inserts BOTH claims without dropping #2!
       const multiClaimEnv = bytesToHex(
         encodePlutusData(
           encodeValuationEnvelope({
@@ -1563,13 +1563,13 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
         ["epoch_attested", "strategy_nonce_external"],
       );
 
-      // 7. Stage 1 R1 [A-HIGH-2]: setChainTip() must NOT advance lastBlockAppliedAtMs
+      // 7. setChainTip() must NOT advance lastBlockAppliedAtMs
       const prevAppliedAt = ingestor.getLastBlockAppliedAtMs();
       assert.ok(prevAppliedAt !== null);
       ingestor.setChainTip({ slot: invSlot + 20, blockHash: "b5".repeat(32), height: 6 });
       assert.equal(ingestor.getLastBlockAppliedAtMs(), prevAppliedAt, "setChainTip must not reset lastBlockAppliedAtMs");
 
-      // 8. Stage 1 R2 [A2]: Definite-length CBOR re-encoding of an already-invalidated envelope must NOT resurrect it
+      // 8. Definite-length CBOR re-encoding of an already-invalidated envelope must NOT resurrect it
       const defLenReencodedEnv = bytesToHex(
         encodePlutusData(decodePlutusData(hexToBytes(payload.envelopeCbor))),
       );
@@ -1598,7 +1598,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
         "Definite-length CBOR re-encoding of invalidated envelope must be canonicalized and deduplicated",
       );
 
-      // 9. Stage 1 R2 [A1]: Active-standby same-slot fork (block_hash change) & rollback-to-origin trigger cache rebuild
+      // 9. Active-standby same-slot fork (block_hash change) & rollback-to-origin trigger cache rebuild
       const replicaB = new CvsBlockIngestor({ db, networkId: 0 });
       await replicaB.ensureInitialized();
       const tipBeforeFork = await db.getLatestCursor();
@@ -1646,7 +1646,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
     }
   });
 
-  it("Round 1B [@cvs/indexer]: 2-hop scooper PositionSlotDatum beacon authorization, full configUtxo DTO, and checkpoint pruning", async () => {
+  it("authorizes 2-hop scooper PositionSlotDatum beacons, returns full configUtxo DTOs, and prunes superseded finalized checkpoints", async () => {
     const { db, ingestor, slot0 } = await makeManagedAndDirectFixture();
     try {
       const router = createIndexerRouter(ingestor);
@@ -1828,7 +1828,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
         "Scooper receipt carrying unforgeable adapter slot beacon NFT must populate slot_utxo_ref",
       );
 
-      // [Round 1-of-2] Staked CONFIG UTxO persists real config_address_hex (never fabricated stakeCredential: null)
+      // Staked CONFIG UTxO persists real config_address_hex (never fabricated stakeCredential: null)
       const stakedStakeHash = "ee".repeat(28);
       const stakedConfigAddr: Address = {
         paymentCredential: { type: "Script", hash: MODULES.configGuard },
@@ -1866,7 +1866,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
         "context.configUtxo.address must preserve the actual staked CONFIG UTxO address",
       );
 
-      // [Round 2-of-2] Closing and re-opening the same slot_id in a 1-hop tx (with spend-only redeemers)
+      // Closing and re-opening the same slot_id in a 1-hop tx (with spend-only redeemers)
       // must reset stale slot_utxo_ref and accept the new 1-hop PositionSlotDatum output!
       const stClosedSlot: StateDatum = {
         ...stUnrelatedDeposit,
@@ -1953,7 +1953,7 @@ describe("Authenticated NAV Snapshot Ingestion, Hono Layer & Rollback-Safe Exter
       );
       assert.equal(rowAfterReopen.opened_slot, slot0 + 37);
 
-      // [P2-L2] pruneFinalizedCheckpoints removes superseded is_checkpoint=1 rows
+      // pruneFinalizedCheckpoints removes superseded is_checkpoint=1 rows
       await db.pruneFinalizedCheckpoints(1);
       await ingestor.applyBlock({ slot: slot0 + 40, blockHash: "d4".repeat(32), height: 9, transactions: [] });
       await db.pruneFinalizedCheckpoints(1);

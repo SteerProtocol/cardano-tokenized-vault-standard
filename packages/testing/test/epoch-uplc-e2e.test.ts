@@ -249,7 +249,7 @@ after(() => {
 // ============================================================================
 
 describe("Real Plutus V3 UPLC E2E — Suite 1: ManagedVault + CIP-68 Full Tier-2 Pro-Rata Lifecycle", () => {
-  it("executes Genesis -> SyncDeposit -> Allocate -> Submit -> Seal -> BeginRealizing -> Unwind -> Mode3 LockEpochReady -> SettleBatch(partial+rem) -> CompleteEpoch -> DeliverClaims", async () => {
+  it("executes the full Tier-2 pro-rata epoch lifecycle from vault genesis through allocation, sealing, unwinding, partial-fill settlement, epoch completion, and claim delivery", async () => {
     const [seed, colAdmin, colMgr, colSettler, colUser, colKeeper, uSyncFunds, uDepFunds] = [
       mkUtxo(0x80, 0, VK_ADMIN, mkValue(20_000_000n)),
       mkUtxo(0x80, 1, VK_ADMIN, mkValue(5_000_000n)),
@@ -324,7 +324,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 1: ManagedVault + CIP-68 Full Tier-2
     );
     const redItem: BatchRequestItem = { requestUtxo: redSubOut[0]!, request: decodeRequestDatum(redSubOut[0]!.datum!) };
 
-    // 4. buildSealEpochTx (EpochOpen -> EpochSealed) — verify Check 13e!
+    // 4. buildSealEpochTx (EpochOpen -> EpochSealed) — verify epoch state transition invariants
     const tSeal = NOW_MS + 30_000n;
     const sealOut = await verifyAndExec(
       adapter, "Epoch.SealEpoch(Managed)",
@@ -347,7 +347,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 1: ManagedVault + CIP-68 Full Tier-2
     assert.equal(state.epoch!.phase, "EpochSealed");
     const sealedSeq = state.epoch!.sealedSequence!;
 
-    // 5. buildBeginRealizingTx (EpochSealed -> EpochRealizing) — verify Check 13e!
+    // 5. buildBeginRealizingTx (EpochSealed -> EpochRealizing) — verify epoch state transition invariants
     const tReal = NOW_MS + 40_000n;
     const realOut = await verifyAndExec(
       adapter, "Epoch.BeginRealizing",
@@ -499,7 +499,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 1: ManagedVault + CIP-68 Full Tier-2
 // ============================================================================
 
 describe("Real Plutus V3 UPLC E2E — Suite 2: CIP-113 Regulated Share Tier-2 4-Output Partial-Fill Split", () => {
-  it("executes CIP-113 Branch-A partial redemption emitting all 4 outputs (Claim + ClaimEscrow + RemRequest + RemRequestEscrow) + request_guard SettlementConservation", async () => {
+  it("executes a CIP-113 regulated-share partial redemption emitting Claim, ClaimEscrow, remainder Request, and remainder RequestEscrow with settlement conservation", async () => {
     const [seed, colAdmin, colSettler, colUser, colKeeper, uSyncFunds] = [
       mkUtxo(0x90, 0, VK_ADMIN, mkValue(25_000_000n)),
       mkUtxo(0x90, 1, VK_ADMIN, mkValue(5_000_000n)),
@@ -866,7 +866,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 3: Recovery, Timeouts & Negative UPL
     assert.equal(afterIns.epoch!.epochId, 5n);
   });
 
-  it("rejects stale Mode 3 strategy_nonce, Mode 2 on LockEpochReady, exit_liquidity == E_pre without full-drain, tampered remainder epoch_id, and !allow_partial_fill partial fill in real UPLC", async () => {
+  it("rejects stale Mode 3 strategy nonces, Mode 2 valuations on LockEpochReady, non-full-drain exit liquidity equal to pre-epoch equity, tampered remainder epoch IDs, and disallowed partial fills in real UPLC", async () => {
     const [seed, colAdmin, colMgr, colSettler, colUser, uFunds] = [
       mkUtxo(0xb0, 0, VK_ADMIN, mkValue(20_000_000n)),
       mkUtxo(0xb0, 1, VK_ADMIN, mkValue(5_000_000n)),
@@ -1142,7 +1142,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 4: Tier-2 Partial-Fill Batch ExUnits
     }
   });
 
-  it("benchmarks CIP-113 Branch-A 4-output partial-fill batches (2, 3, 4, 5 items) to pinpoint mainnet ceiling", async () => {
+  it("benchmarks CIP-113 4-output partial-fill batches of 2 to 5 items to identify the mainnet ExUnits ceiling", async () => {
     const [seed, colAdmin, colSettler, colUser, uSyncFunds] = [
       mkUtxo(0xd0, 0, VK_ADMIN, mkValue(25_000_000n)),
       mkUtxo(0xd0, 1, VK_ADMIN, mkValue(5_000_000n)),

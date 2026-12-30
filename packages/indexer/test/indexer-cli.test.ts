@@ -26,7 +26,7 @@ import {
   type OgmiosSyncStepOutcome,
 } from "@cvs/indexer";
 
-const TMP_DIR = mkdtempSync(join(tmpdir(), "cvs-indexer-o3-"));
+const TMP_DIR = mkdtempSync(join(tmpdir(), "cvs-indexer-cli-"));
 after(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
@@ -61,8 +61,8 @@ describe("cvs-indexer CLI Config, Env Loading & Pino Secret Redaction", () => {
     writeFileSync(
       envPath,
       [
-        "# CVS Indexer O3 test env",
-        "CVS_O3_CANARY_KEY=should-not-touch-process-env",
+        "# CVS Indexer CLI test env",
+        "CVS_ENV_CANARY_KEY=should-not-touch-process-env",
         "DATABASE_URL=postgres://cvs_user:super_secret_pw@db.local:5432/cvs",
         "PG_POOL_MAX=25",
         "PG_IDLE_TIMEOUT_SEC=45",
@@ -98,7 +98,7 @@ describe("cvs-indexer CLI Config, Env Loading & Pino Secret Redaction", () => {
 
     assert.equal(parsed.help, false);
     assert.equal(parsed.version, false);
-    assert.equal(process.env["CVS_O3_CANARY_KEY"], undefined, "process.env must never be mutated");
+    assert.equal(process.env["CVS_ENV_CANARY_KEY"], undefined, "process.env must never be mutated");
     assert.equal(parsed.config.databaseUrl, "postgres://cvs_user:super_secret_pw@db.local:5432/cvs");
     assert.equal(parsed.config.pgPoolMax, 25);
     assert.equal(parsed.config.port, 9090, "explicit --env-file must override ambient env");
@@ -576,8 +576,8 @@ describe("runIndexerDaemon E2E (Dedicated & Mounted /metrics + Graceful Shutdown
   });
 });
 
-describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
-  it("[HIGH-2] redacts internalNav* & ogmiosUrl at all nesting depths, URL creds in text, and arrays/mixed-case keys in config", () => {
+describe("cvs-indexer daemon security, validation, and shutdown guarantees", () => {
+  it("redacts internalNav credentials and ogmiosUrl at all nesting depths, URL credentials in log text, and array or mixed-case keys in config", () => {
     // redactUrlCredentialsInText covers user:pass, :pass, and case-insensitive sensitive query params
     const rawText =
       'connect failed for postgres://admin:PgPass123@db.local:5432/cvs?PassWord=QPass1&Api_Key=KeyVal2 and wss://:TokenOnlySecret@ogmios.local:8443/v6?TOKEN=TokVal3&auth=AuthVal4&secret=SecVal5&pwd=PwdVal6&passwd=PasswdVal7&apikey=ApiVal8&key=KeyVal9&safe=ok';
@@ -676,7 +676,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     }
   });
 
-  it("[MEDIUM-3] preserves password-only Ogmios URL auth and fails closed on query strings with redacted error", () => {
+  it("preserves password-only Ogmios URL auth and fails closed on query strings with a redacted error", () => {
     const pwOnly = parseOgmiosUrlToConnectionConfig("wss://:mySecretToken@ogmios.example.com:8443/v6");
     assert.equal(pwOnly.tls, true);
     assert.deepEqual(pwOnly.connection.address, {
@@ -696,7 +696,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     assert.equal(thrown.message.includes("QueryLeak"), false);
   });
 
-  it("[MEDIUM-4] validates METRICS_PORT collision, duplicate committee pubkeys/keys, OGMIOS_URL port 0 & query, invalid JSON, CRLF CORS, and HOST whitespace", () => {
+  it("rejects metrics port collisions, duplicate committee keys, invalid Ogmios URLs, malformed JSON, CRLF CORS headers, and whitespace in HOST", () => {
     // METRICS_PORT === PORT (> 0) rejected; both 0 allowed
     assert.throws(
       () => parseIndexerCliConfig({ env: { PORT: "8080", METRICS_PORT: "8080" } }),
@@ -798,7 +798,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     );
   });
 
-  it("[MEDIUM-1] & [LOW-2] normalizes Prometheus HTTP method labels, logs redacted 500s, and records metrics on early 400/413", async () => {
+  it("normalizes Prometheus HTTP method labels, logs redacted 500 errors, and records metrics on early 400 and 413 responses", async () => {
     assert.equal(normalizeMetricsMethod("get"), "GET");
     assert.equal(normalizeMetricsMethod("POST"), "POST");
     assert.equal(normalizeMetricsMethod("OPTIONS"), "OPTIONS");
@@ -866,7 +866,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     }
   });
 
-  it("[HIGH-1] & [HIGH-3] post-reconciliation guard aborts connect if stopped during rollback and memoizes concurrent stop()", async () => {
+  it("aborts ChainSync connect when stopped during rollback reconciliation and memoizes concurrent stop() calls", async () => {
     const ogmios = new OgmiosWsTestServer({ initialSlot: 500, slotStep: 20 });
     const b1 = ogmios.pushBlock([], { slot: 500 });
     const wsUrl = await ogmios.start();
@@ -947,7 +947,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     }
   });
 
-  it("[HIGH-4] connectTimeoutMs breaks half-open TCP hangs and schedules reconnect", async () => {
+  it("breaks half-open TCP hangs after connectTimeoutMs and schedules a reconnect", async () => {
     const hangSockets = new Set<import("node:net").Socket>();
     const hangServer = createNetServer((socket) => {
       hangSockets.add(socket);
@@ -998,7 +998,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     }
   });
 
-  it("[MEDIUM-2] & [LOW-1] preserves chain tip after intersection rollback, suppresses zero-op rollBackward, and isolates throwing callbacks", async () => {
+  it("preserves chain tip after intersection rollback, suppresses zero-op rollBackward events, and isolates throwing callbacks", async () => {
     const ogmios = new OgmiosWsTestServer({ initialSlot: 500, slotStep: 20 });
     const b1 = ogmios.pushBlock([], { slot: 500 });
     ogmios.pushBlock([], { slot: 540 });
@@ -1080,7 +1080,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     }
   });
 
-  it("[HIGH-5] & [LOW-2] dedicated metrics 405 and bounded HTTP grace sub-timeout closes store even with open keep-alive request", async () => {
+  it("returns 405 on non-GET dedicated metrics requests and closes the store within the HTTP grace timeout even with an open keep-alive connection", async () => {
     const parsed = parseIndexerCliConfig({
       env: {
         DATABASE_URL: ":memory:",
@@ -1099,7 +1099,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     try {
       assert.ok(daemon.metricsPort !== null && daemon.metricsPort > 0);
 
-      // [LOW-2] Dedicated metrics server returns 405 + Allow: GET on POST /metrics
+      // Dedicated metrics server returns 405 + Allow: GET on POST /metrics
       const postMetrics = await fetch(`http://127.0.0.1:${daemon.metricsPort}/metrics`, {
         method: "POST",
       });
@@ -1109,7 +1109,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       const errBody = (await postMetrics.json()) as { error: string };
       assert.equal(errBody.error, "METHOD_NOT_ALLOWED");
 
-      // [LOW-2] Dedicated metrics server returns JSON 500 + cache-control: no-store on handler error
+      // Dedicated metrics server returns JSON 500 + cache-control: no-store on handler error
       const origHealthLive = daemon.readEngine.healthLive.bind(daemon.readEngine);
       daemon.readEngine.healthLive = async () => {
         throw new Error("metrics health boom postgres://u:SecretM@pg/db");
@@ -1121,7 +1121,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       const metricsErrBody = (await metricsErrRes.json()) as { error: string };
       assert.equal(metricsErrBody.error, "INTERNAL_ERROR");
 
-      // [HIGH-5] Open an active in-flight HTTP/1.1 keep-alive request that stalls until closed
+      // Open an active in-flight HTTP/1.1 keep-alive request that stalls until closed
       let statusEntered!: () => void;
       const statusEnteredPromise = new Promise<void>((r) => {
         statusEntered = r;
@@ -1255,7 +1255,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     assert.equal(parsedLine["hmacSecret"], "[REDACTED]");
   });
 
-  it("OGMIOS_INITIAL_POINT parses slot:hash (incl. slot 0) and rejects malformed checkpoints", () => {
+  it("parses OGMIOS_INITIAL_POINT slot:hash checkpoints (including slot 0) and rejects malformed values", () => {
     const validHash = "AB".repeat(32);
     const parsed = parseIndexerCliConfig({
       env: {
@@ -1308,7 +1308,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     );
   });
 
-  it("runIndexerDaemon forwards OGMIOS_INITIAL_POINT (stripping undefined supervisorOptions) and warns on origin fallback", async () => {
+  it("forwards OGMIOS_INITIAL_POINT to the ChainSync supervisor (stripping undefined options) and warns on origin fallback", async () => {
     const ogmiosServer = new OgmiosWsTestServer({ initialSlot: 200, slotStep: 20 });
     const wsUrl = await ogmiosServer.start();
     const b200 = ogmiosServer.pushBlock([], { slot: 200 });
@@ -1394,8 +1394,8 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
     }
   });
 
-  it("Stage 1A: MANIFEST_PATH populates ingestor.referenceScripts and /v1/health/ready returns 503 when Ogmios disconnects", async () => {
-    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-stage1a-manifest-"));
+  it("loads reference scripts from MANIFEST_PATH and returns 503 from /v1/health/ready when Ogmios disconnects", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-indexer-manifest-"));
     try {
       const manifestPath = join(tmpDir, "test.manifest.json");
       const sampleVaultId = "aa".repeat(28);
@@ -1439,7 +1439,7 @@ describe("cvs-indexer Daemon Hardening & Regression Tests", () => {
       if (parsed.help || parsed.version) return;
       assert.equal(parsed.config.ogmiosStaleTimeoutMs, 180_000, "OGMIOS_URL defaults stale timeout to 180s");
 
-      // [A4] OGMIOS_STALE_TIMEOUT_MS=0 disables watchdog; 1000..3600000 accepted; 1..999 rejected
+      // OGMIOS_STALE_TIMEOUT_MS=0 disables watchdog; 1000..3600000 accepted; 1..999 rejected
       const staleDisabled = parseIndexerCliConfig({
         env: { OGMIOS_URL: wsUrl, OGMIOS_STALE_TIMEOUT_MS: "0" },
       });

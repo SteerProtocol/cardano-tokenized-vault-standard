@@ -545,7 +545,7 @@ describe("@cvs/keeper", () => {
     assert.deepEqual(parseAddress(hex), PLB_USER_ADDR);
   });
 
-  it("SettleBatchWorker settles valid CIP-113 Branch-B deposit & redeem, filters invalid/expired/slippage requests, and verifies real Ed25519 + Conway CBOR", async () => {
+  it("settles valid CIP-113 underlying with CIP-68 share deposits and redemptions, filters invalid or expired requests, and verifies Ed25519 signatures and Conway CBOR", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -1526,7 +1526,7 @@ describe("@cvs/keeper", () => {
     assert.equal(runner.isRunning, false);
   });
 
-  it("SettleBatchWorker respects maxBatchSize, pause gate, maxBasisRetries exhaustion, and deposit+redeem netting", async () => {
+  it("respects the pause gate, enforces maxBatchSize, and returns an error when maxBasisRetries is exhausted", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -1542,10 +1542,6 @@ describe("@cvs/keeper", () => {
     };
 
     const cfg = makeCip68AdaConfig(H_VID_2);
-    // Low idleAssets (1_000_000), high supply (10_000_000) with ManagedVault or DirectCustody where deposit nets redeem:
-    // Actually with DirectCustody: idleAssets = 2_000_000, economicSupply = 2_000_000.
-    // A redeem of 2_000_000 shares (gross ~2_000_000) + deposit of 3_000_000 nets cleanly, while a 2_500_000 redeem alone fails!
-    // Even simpler: 2_000_000 idleAssets, 2_000_000 supply: redeem 2_000_000 (earlier OutRef 10...) + deposit 3_000_000 (later OutRef 20...)
     const st0 = makeStateDatum(cfg, { idleAssets: 2_000_000n, economicSupply: 2_000_000n });
 
     const req1: RequestDto = {
@@ -1772,7 +1768,7 @@ describe("@cvs/keeper", () => {
     assert.equal(inner.submitted.length, 0);
   });
 
-  it("C7: rejects hot-wallet ADA and native-token drain outputs to attacker address BEFORE signTx across SettleBatchWorker, ClaimDeliveryWorker, and ExpiryRecoveryWorker", async () => {
+  it("rejects hot-wallet ADA and native-token drain outputs to an attacker address before signing across all three workers", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -2054,7 +2050,7 @@ describe("@cvs/keeper", () => {
     }
   });
 
-  it("C7: SettleBatchWorker enforces minSettlerProfitLovelace net of feeLovelace BEFORE signTx", async () => {
+  it("enforces minSettlerProfitLovelace net of transaction fees before signing in SettleBatchWorker", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -2155,7 +2151,7 @@ describe("@cvs/keeper", () => {
       fetchFn: createMockIndexerFetch(mockState),
     });
 
-    // 1. Keeper-owned reward address: net 1_300_000 < minSettlerProfitLovelace 1_400_000 -> skipped before signTx (M1)!
+    // 1. Keeper-owned reward address: net 1_300_000 < minSettlerProfitLovelace 1_400_000 -> skipped before signTx!
     {
       const { adapter, inner, getSignTxCalls } = makeBalancedFeeAdapter(200_000n);
       const wallet: KeeperWalletConfig = {
@@ -2178,7 +2174,7 @@ describe("@cvs/keeper", () => {
       assert.equal(getSignTxCalls(), 0);
       assert.equal(inner.submitted.length, 0);
 
-      // M1: Honest post-eval profit shortfall must NOT trip KeeperRunner's per-vault circuit breaker
+      // Honest post-eval profit shortfall must NOT trip KeeperRunner's per-vault circuit breaker
       const runner = new KeeperRunner({
         client,
         adapter,
@@ -2212,7 +2208,7 @@ describe("@cvs/keeper", () => {
       assert.equal(inner.submitted.length, 1);
     }
 
-    // 2. External treasury reward address: net 1_300_000 < minSettlerProfitLovelace 1_400_000 -> skipped before signTx (M1)!
+    // 2. External treasury reward address: net 1_300_000 < minSettlerProfitLovelace 1_400_000 -> skipped before signTx!
     {
       const { adapter, inner, getSignTxCalls } = makeBalancedFeeAdapter(200_000n);
       const wallet: KeeperWalletConfig = {
@@ -2237,7 +2233,7 @@ describe("@cvs/keeper", () => {
     }
   });
 
-  it("C8: encodes non-zero CIP-113 pairOutputIndex and claimOutputIndex across helpers and all workers", async () => {
+  it("encodes non-zero CIP-113 pairOutputIndex and claimOutputIndex consistently across helpers and workers", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -2316,7 +2312,7 @@ describe("@cvs/keeper", () => {
       slotConfig: SLOT_CFG,
     });
     const spyAdapter: TxAdapter = {
-      name: "spy-c8",
+      name: "pair-index-spy",
       getProtocolParameters: () => inner.getProtocolParameters(),
       getUtxosAt: (addr) => inner.getUtxosAt(addr),
       buildAndEvaluate: async (plan: TxPlan) => {
@@ -2431,7 +2427,7 @@ describe("@cvs/keeper", () => {
     assert.equal(decodeRequestEscrowDatum(recEscrowInput.datum).pairOutputIndex, 3);
   });
 
-  it("C10: ClaimDeliveryWorker skips missing CIP-113 claim escrow without fabricating value and delivers valid sibling claim", async () => {
+  it("skips a claim whose CIP-113 escrow is missing without fabricating value and delivers valid sibling claims", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -2536,7 +2532,7 @@ describe("@cvs/keeper", () => {
     assert.equal(adapter.submitted.length, 1);
   });
 
-  it("H12: resolveCip113ForEscrow inherits shareProfile.transferValidator when vault.cip113.share is omitted and returns null on unmatched assetPolicy", async () => {
+  it("inherits shareProfile.transferValidator when vault.cip113.share is omitted and returns null on an unmatched assetPolicy", async () => {
     const cfg = makeCip113Config({ vaultId: H_VID });
     const vaultCfgWithoutCip113: VaultKeeperConfig = {
       vaultId: H_VID,
@@ -2628,7 +2624,7 @@ describe("@cvs/keeper", () => {
     );
   });
 
-  it("H13: SettleBatchWorker and ExpiryRecoveryWorker floor non-slot-aligned nowMs to currentSlot (not currentSlot + 1)", async () => {
+  it("floors non-slot-aligned timestamps to currentSlot rather than currentSlot + 1 in SettleBatchWorker and ExpiryRecoveryWorker", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -2774,7 +2770,7 @@ describe("@cvs/keeper", () => {
     );
   });
 
-  it("H14 & H20: SettleBatchWorker settles configVersion === 0 wildcard on v3 vault and handles terms.maxTxValidityMs === 0n with omitted validityWindowMs", async () => {
+  it("settles wildcard configVersion 0 on a v3 vault and handles maxTxValidityMs === 0n when validityWindowMs is omitted", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -2790,7 +2786,7 @@ describe("@cvs/keeper", () => {
     };
 
     const baseCfg = makeCip68AdaConfig(H_VID_2);
-    // H14: configVersion === 3n; H20: managementBps === 0n AND maxTxValidityMs === 0n!
+    // configVersion === 3n; managementBps === 0n AND maxTxValidityMs === 0n!
     const cfgV3ZeroMaxValidity: ConfigDatum = {
       ...baseCfg,
       configVersion: 3n,
@@ -2858,7 +2854,7 @@ describe("@cvs/keeper", () => {
       slotConfig: SLOT_CFG,
     });
 
-    // Omit vault.validityWindowMs intentionally to test H20 fallback!
+    // Omit vault.validityWindowMs intentionally to test fallback when maxTxValidityMs === 0n!
     const res = await new SettleBatchWorker({ client, adapter, wallet }).runVault({
       vaultId: H_VID_2,
       config: cfgV3ZeroMaxValidity,
@@ -2886,7 +2882,7 @@ describe("@cvs/keeper", () => {
     assert.equal(entries[0]!.requestRef.transactionId, "d8".repeat(32));
   });
 
-  it("H15: skips zero-carry non-Branch-B FundedClaim and bisects poisoned batches in ClaimDeliveryWorker & ExpiryRecoveryWorker", async () => {
+  it("skips zero-carry FundedClaim deposits on CIP-68 vaults and bisects poisoned batches in ClaimDeliveryWorker and ExpiryRecoveryWorker", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -2906,7 +2902,7 @@ describe("@cvs/keeper", () => {
     const stAda = makeStateDatum(cfgAda);
     const cfgCip113 = makeCip113Config({ vaultId: H_VID });
 
-    // 1. SettleBatchWorker: carryLovelace = 0n non-Branch-B FundedClaim deposit skipped without blocking healthy deposit
+    // 1. SettleBatchWorker: carryLovelace = 0n FundedClaim deposit on CIP-68 vault skipped without blocking healthy deposit
     {
       const zeroCarryPoison: RequestDto = {
         requestRef: `${"e6".repeat(32)}#0`,
@@ -3130,7 +3126,7 @@ describe("@cvs/keeper", () => {
     }
   });
 
-  it("H16 & M6: KeeperRunner prevents overlapping runs across rapid start/stop/start and isolates per-vault circuit breakers", async () => {
+  it("prevents overlapping KeeperRunner runs across rapid start/stop/start cycles and isolates per-vault circuit breakers", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -3146,7 +3142,7 @@ describe("@cvs/keeper", () => {
       slotConfig: SLOT_CFG,
     };
 
-    // Part A (H16): Rapid start -> stop -> start never causes overlapping concurrent ticks or zombie loops
+    // Part A: Rapid start -> stop -> start never causes overlapping concurrent ticks or zombie loops
     {
       const cfg = makeCip68AdaConfig(H_VID_2);
       let activeRequests = 0;
@@ -3202,7 +3198,7 @@ describe("@cvs/keeper", () => {
       assert.equal(totalFetchCalls, callsAfterStop, "No duplicate/zombie polling loop may run after stop()");
     }
 
-    // Part B (M6): Per-vault circuit breaker isolation (Vault A trips circuit; Vault B continues settling)
+    // Part B: Per-vault circuit breaker isolation (Vault A trips circuit; Vault B continues settling)
     {
       const cfgA = makeCip68AdaConfig(H_VID);
       const cfgB = makeCip68AdaConfig(H_VID_2);
@@ -3311,14 +3307,14 @@ describe("@cvs/keeper", () => {
     }
   });
 
-  it("H17 & H18: buildCompanionCustodyUtxos filters foreign-PLB dust and SettleBatchWorker enforces AllowlistedSettlers with Key(signerAddress) fallback", async () => {
+  it("filters foreign-PLB companion custody dust and enforces AllowlistedSettlers with Key(signerAddress) fallback", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
       stakeCredential: null,
     };
 
-    // Part A (H17): Direct unit test & SettleBatchWorker exclusion of foreign-PLB companion dust
+    // Part A: Direct unit test & SettleBatchWorker exclusion of foreign-PLB companion dust
     const validCustodyDto: Cip113CustodyUtxoDto = {
       utxoRef: `${"52".repeat(32)}#0`,
       vaultId: H_VID,
@@ -3454,7 +3450,7 @@ describe("@cvs/keeper", () => {
       assert.ok(!decoded.body.inputs.some((i) => i.transactionId === "54".repeat(32)));
     }
 
-    // Part B (H18): AllowlistedSettlers skip when unlisted + automatic Key(signerAddress) fallback when listed
+    // Part B: AllowlistedSettlers skip when unlisted + automatic Key(signerAddress) fallback when listed
     const baseAda = makeCip68AdaConfig(H_VID_2);
     const stAda = makeStateDatum(baseAda);
     const adaReq: RequestDto = {
@@ -3570,10 +3566,10 @@ describe("@cvs/keeper", () => {
   });
 
   // =========================================================================
-  // Round-2 Adversarial Remediation Regression Suite (H1, H2, M1–M4, L1–L2)
+  // Worker Security, Error Isolation & Configuration Invariants
   // =========================================================================
 
-  it("Round-2 H1: blocks external-treasury settlerRewardAddress payout diversion and rewardTopupLovelace theft in Conway CBOR BEFORE signTx", async () => {
+  it("blocks external-treasury settlerRewardAddress payout diversion and rewardTopupLovelace theft in Conway CBOR before signing", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -3657,7 +3653,7 @@ describe("@cvs/keeper", () => {
       });
       let signTxCalls = 0;
       const divertingAdapter: TxAdapter = {
-        name: "h1-full-diversion",
+        name: "reward-diversion-mock",
         getProtocolParameters: () => inner.getProtocolParameters(),
         getUtxosAt: (addr) => inner.getUtxosAt(addr),
         buildAndEvaluate: async (plan: TxPlan): Promise<EvaluatedTx> => {
@@ -3727,7 +3723,7 @@ describe("@cvs/keeper", () => {
       });
       let signTxCalls = 0;
       const topupStealingAdapter: TxAdapter = {
-        name: "h1-topup-theft",
+        name: "topup-theft-mock",
         getProtocolParameters: () => inner.getProtocolParameters(),
         getUtxosAt: (addr) => inner.getUtxosAt(addr),
         buildAndEvaluate: async (plan: TxPlan): Promise<EvaluatedTx> => {
@@ -3790,7 +3786,7 @@ describe("@cvs/keeper", () => {
 
       // Control: honest adapter delivering full 1_500_000n to externalTreasuryAddr succeeds cleanly
       const honestAdapter: TxAdapter = {
-        name: "h1-topup-honest",
+        name: "topup-honest-mock",
         getProtocolParameters: () => inner.getProtocolParameters(),
         getUtxosAt: (addr) => inner.getUtxosAt(addr),
         buildAndEvaluate: async (plan: TxPlan): Promise<EvaluatedTx> => {
@@ -3838,7 +3834,7 @@ describe("@cvs/keeper", () => {
     }
   });
 
-  it("Round-2 H2: ExpiryRecoveryWorker skips paired expired CIP-113 request with non-PLB refundAddress without tripping circuit breaker", async () => {
+  it("skips a paired expired CIP-113 request with a non-PLB refundAddress without tripping the circuit breaker", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -3905,7 +3901,7 @@ describe("@cvs/keeper", () => {
     });
     let buildAndEvaluateCalls = 0;
     const spyAdapter: TxAdapter = {
-      name: "h2-spy",
+      name: "recovery-spy",
       getProtocolParameters: () => inner.getProtocolParameters(),
       getUtxosAt: (addr) => inner.getUtxosAt(addr),
       buildAndEvaluate: async (plan: TxPlan) => {
@@ -3972,7 +3968,7 @@ describe("@cvs/keeper", () => {
     assert.equal(inner.submitted.length, 1);
   });
 
-  it("Round-2 M1: zero-fee batch settles cleanly when minSettlerProfitLovelace is omitted, still blocks drains, and shortfall never trips circuit breaker across 6 ticks", async () => {
+  it("settles a zero-fee batch when minSettlerProfitLovelace is omitted, still blocks drains, and never trips the circuit breaker on profit shortfalls", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -4047,7 +4043,7 @@ describe("@cvs/keeper", () => {
       });
       let signTxCalls = 0;
       const honestAdapter: TxAdapter = {
-        name: "m1-zero-fee-honest",
+        name: "zero-fee-honest-mock",
         getProtocolParameters: () => inner.getProtocolParameters(),
         getUtxosAt: (addr) => inner.getUtxosAt(addr),
         buildAndEvaluate: async (plan: TxPlan) => {
@@ -4186,7 +4182,7 @@ describe("@cvs/keeper", () => {
       });
       let signTxCalls = 0;
       const feeAdapter: TxAdapter = {
-        name: "m1-shortfall-runner",
+        name: "shortfall-runner-mock",
         getProtocolParameters: () => inner.getProtocolParameters(),
         getUtxosAt: (addr) => inner.getUtxosAt(addr),
         buildAndEvaluate: async (plan: TxPlan) => {
@@ -4246,7 +4242,7 @@ describe("@cvs/keeper", () => {
     }
   });
 
-  it("Round-2 M2: isolates per-vault claim failures so healthy idle sibling vault never opens claimsCircuit and delivers immediately when a claim arrives", async () => {
+  it("isolates per-vault claim failures so a healthy idle sibling vault never opens its claims circuit and delivers immediately", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -4348,7 +4344,7 @@ describe("@cvs/keeper", () => {
     assert.equal(adapter.submitted.length, 1);
   });
 
-  it("Round-2 M3: buildCompanionCustodyUtxos merges multi-asset rows sharing the same utxoRef without duplicating lovelace", () => {
+  it("merges multi-asset companion custody rows sharing the same utxoRef without duplicating lovelace", () => {
     const sharedRef = `${"a8".repeat(32)}#0`;
     const receiptPolicy = "77".repeat(28);
     const receiptNameHex = bytesToHex(utf8ToBytes("TIER1_RECEIPT"));
@@ -4392,7 +4388,7 @@ describe("@cvs/keeper", () => {
     assert.equal(merged[0]!.value.assets[receiptKey], 1_250_000n);
   });
 
-  it("Round-2 M4: worker constructors reject invalid KeeperWalletConfig with empty userCredentials or uncovered signerAddress", async () => {
+  it("rejects invalid KeeperWalletConfig with empty userCredentials or an uncovered signerAddress in worker constructors", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -4457,7 +4453,7 @@ describe("@cvs/keeper", () => {
     }
   });
 
-  it("Round-2 L1 & L2: malformed non-integer configVersion DTO is skipped without aborting healthy siblings, and AbortSignal halts recovery/claims immediately", async () => {
+  it("skips malformed non-integer configVersion DTOs without aborting healthy siblings and halts recovery or claims immediately on AbortSignal", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -4475,7 +4471,7 @@ describe("@cvs/keeper", () => {
     const cfg = makeCip68AdaConfig(H_VID_2);
     const st0 = makeStateDatum(cfg);
 
-    // L2: Candidate DTO with non-integer body.configVersion (1.5) and another with non-integer dto.configVersion
+    // Candidate DTO with non-integer body.configVersion (1.5) and another with non-integer dto.configVersion
     const healthyTxId = "a9".repeat(32);
     const healthyReq: RequestDto = {
       requestRef: `${healthyTxId}#0`,
@@ -4552,7 +4548,7 @@ describe("@cvs/keeper", () => {
     assert.ok(!decoded.body.inputs.some((i) => i.transactionId === "aa".repeat(32)));
     assert.ok(!decoded.body.inputs.some((i) => i.transactionId === "ab".repeat(32)));
 
-    // L1: Mid-run AbortSignal halts ExpiryRecoveryWorker immediately without redundant evaluations or signTx
+    // Mid-run AbortSignal halts ExpiryRecoveryWorker immediately without redundant evaluations or signTx
     const expired1: RequestDto = {
       ...healthyReq,
       requestRef: `${"ac".repeat(32)}#0`,
@@ -4574,7 +4570,7 @@ describe("@cvs/keeper", () => {
     let evalCalls = 0;
     let signCalls = 0;
     const abortingSpyAdapter: TxAdapter = {
-      name: "l1-abort-spy",
+      name: "recovery-abort-spy",
       getProtocolParameters: () => adapter.getProtocolParameters(),
       getUtxosAt: (addr) => adapter.getUtxosAt(addr),
       buildAndEvaluate: async (plan: TxPlan) => {
@@ -4599,7 +4595,7 @@ describe("@cvs/keeper", () => {
     assert.equal(evalCalls, 1, "expected ExpiryRecoveryWorker to stop after abort without evaluating remaining requests");
     assert.equal(signCalls, 0, "expected signTx NOT to be called after AbortSignal fired");
 
-    // L1 (ClaimDeliveryWorker): Mid-run AbortSignal halts binary bisection immediately without redundant evaluations
+    // ClaimDeliveryWorker: Mid-run AbortSignal halts binary bisection immediately without redundant evaluations
     const shareAsset = shareAssetOf(H_VID_2, cfg.terms.shareProfile);
     assert.equal(shareAsset.kind, "NativeAsset");
     mockState.claimsByVault[H_VID_2] = [0, 1, 2, 3].map((idx) => ({
@@ -4619,7 +4615,7 @@ describe("@cvs/keeper", () => {
     let claimEvalCalls = 0;
     let claimSignCalls = 0;
     const abortingClaimAdapter: TxAdapter = {
-      name: "l1-claim-abort-spy",
+      name: "claim-abort-spy",
       getProtocolParameters: () => adapter.getProtocolParameters(),
       getUtxosAt: (addr) => adapter.getUtxosAt(addr),
       buildAndEvaluate: async () => {
@@ -4644,7 +4640,7 @@ describe("@cvs/keeper", () => {
     assert.equal(claimSignCalls, 0);
   });
 
-  it("Preview E2E Remediation: ledger-tip validity anchoring preserves future TTL headroom, guards Mainnet/Preprod zeroSlot, and rejects expired valuations", () => {
+  it("anchors transaction validity to the ledger tip while preserving TTL headroom, guarding Mainnet/Preprod zeroSlot, and rejecting expired valuations", () => {
     const cfgBase = makeCip68AdaConfig(H_VID_2);
     const stBase = makeStateDatum(cfgBase);
     const previewCfg = CARDANO_SLOT_CONFIGS.preview;
@@ -4751,7 +4747,7 @@ describe("@cvs/keeper", () => {
     assert.equal(wFutureFloor, null, "minLowerFloor > currentSlotMs must fail closed");
   });
 
-  it("Stage 1B.1: PendingSpendTracker skips unconfirmed STATE UTxOs across rapid ticks and auto-clears when stateRef advances", async () => {
+  it("skips unconfirmed STATE UTxOs across rapid ticks in PendingSpendTracker and clears entries once stateRef advances", async () => {
     // 1. Direct unit checks on PendingSpendTracker
     const tracker = new PendingSpendTracker(90_000);
     const refA = `${"a1".repeat(32)}#0`;
@@ -4885,7 +4881,7 @@ describe("@cvs/keeper", () => {
     assert.equal(adapter.submitted.length, 2);
   });
 
-  it("Stage 1B.2: isTransientProviderError aborts bisection in 1 call (instead of 63) on HTTP 429 and ECONNRESET", async () => {
+  it("aborts batch bisection in one call when isTransientProviderError detects HTTP 429 or ECONNRESET", async () => {
     assert.equal(isTransientProviderError(new Error("HTTP 429 Too Many Requests")), true);
     assert.equal(isTransientProviderError(new Error("503 Service Unavailable")), true);
     assert.equal(isTransientProviderError(new Error("connect ECONNREFUSED 127.0.0.1:1337")), true);
@@ -5024,7 +5020,7 @@ describe("@cvs/keeper", () => {
     assert.equal(escRes[0]?.kind, "error");
   });
 
-  it("Stage 1B.4: KeeperRunner auto-reloads updated configCbor on config_version_mismatch and settles on next tick", async () => {
+  it("auto-reloads updated configCbor on config_version_mismatch in KeeperRunner and settles on the next tick", async () => {
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -5143,7 +5139,7 @@ describe("@cvs/keeper", () => {
     assert.equal(adapter.submitted.length, 1);
   });
 
-  it("Stage 1B.5: isolates per-(vaultId, worker) circuit breakers, classifies BadInputsUTxO as contention_retry, and cools down poisoned expired requests", async () => {
+  it("isolates per-(vaultId, worker) circuit breakers, classifies BadInputsUTxO as contention_retry, and cools down poisoned expired requests", async () => {
     assert.equal(isBadInputsUtxoError(new Error("BadInputsUTxO: input already spent")), true);
     assert.equal(isBadInputsUtxoError(new Error("Script failed: insufficient signatures")), false);
 
@@ -5363,8 +5359,8 @@ describe("@cvs/keeper", () => {
     assert.deepEqual(attemptedRefs, [expiredPoisonRef, expiredHealthyRef, expiredPoisonRef]);
   });
 
-  it("Stage 1 R1: anchored HTTP/Blaze error classifiers, Ogmios 3117, immutable/on-chain config reload verification, and hasAnyCircuitOpen", async () => {
-    // 1. [B-HIGH-2] Blaze funding/collateral errors match isTransientProviderError; OutRef #502/#429 do NOT!
+  it("classifies anchored HTTP/Blaze and Ogmios 3117 errors, verifies immutable fields during on-chain config reloads, and reports hasAnyCircuitOpen", async () => {
+    // 1. Blaze funding/collateral errors match isTransientProviderError; OutRef #502/#429 do NOT!
     assert.equal(
       isTransientProviderError(new Error("Your wallet does not have enough funds to cover the required assets: 2 ADA")),
       true,
@@ -5396,7 +5392,7 @@ describe("@cvs/keeper", () => {
       "Ogmios v6 JSON-RPC error code 3117 must be classified as BadInputsUTxO",
     );
 
-    // 2. [B-HIGH-1] Live config reload enforces immutable fields AND verifies against live on-chain CONFIG beacon UTxO
+    // 2. Live config reload enforces immutable fields AND verifies against live on-chain CONFIG beacon UTxO
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = { paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh }, stakeCredential: null };
     const wallet: KeeperWalletConfig = {
@@ -5553,7 +5549,7 @@ describe("@cvs/keeper", () => {
     assert.equal(reloadEvents.filter((e) => e.type === "config_reloaded").length, 1);
     assert.equal(runner.getVaultConfig(H_VID_2)?.config.configVersion, 2n);
 
-    // 3. [B-MED-6] hasAnyCircuitOpen reports true when any single worker trips while isCircuitOpen stays false
+    // 3. hasAnyCircuitOpen reports true when any single worker trips while isCircuitOpen stays false
     const partialFailClient = new CvsClient({
       baseUrl: "https://indexer.steer.finance",
       fetchFn: async (input) => {
@@ -5591,8 +5587,8 @@ describe("@cvs/keeper", () => {
     assert.equal(multiWorkerRunner.isCircuitOpen(NOW_MS, H_VID_2), false);
   });
 
-  it("Stage 1 R2: configImmutableFieldsEqual allows guard migrations, on-chain CONFIG lookup handles Inline stake & new configGuard, and classifiers handle Ogmios/Kupmios/Blaze shapes", async () => {
-    // [B1] configGuard and stateGuard are mutable under config.ak/lifecycle_logic.ak ExecuteUpdate
+  it("allows guard migrations in configImmutableFieldsEqual, handles Inline stake on CONFIG lookups, and classifies Ogmios/Kupmios/Blaze error shapes", async () => {
+    // configGuard and stateGuard are mutable under config.ak/lifecycle_logic.ak ExecuteUpdate
     const cfgV1 = makeCip68AdaConfig(H_VID_2);
     const newConfigGuard = "77".repeat(28);
     const newStateGuard = "88".repeat(28);
@@ -5618,7 +5614,7 @@ describe("@cvs/keeper", () => {
       false,
     );
 
-    // [B2] tryReloadVaultConfig queries decoded.modules.configGuard with reported Inline stake credential
+    // tryReloadVaultConfig queries decoded.modules.configGuard with reported Inline stake credential
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -5758,7 +5754,7 @@ describe("@cvs/keeper", () => {
     assert.equal(runner.getVaultConfig(H_VID_2)?.config.modules.configGuard, newConfigGuard);
     assert.equal(runner.getVaultConfig(H_VID_2)?.config.modules.stateGuard, newStateGuard);
 
-    // [B3] Kupmios & Ogmios v6 contention / nested JSON-RPC shapes
+    // Kupmios & Ogmios v6 contention / nested JSON-RPC shapes
     assert.equal(isBadInputsUtxoError(new Error("Inconsistent transaction inputs")), true);
     assert.equal(isBadInputsUtxoError({ jsonrpc: "2.0", error: { code: 3117, message: "Unknown UTxO" } }), true);
     assert.equal(
@@ -5782,7 +5778,7 @@ describe("@cvs/keeper", () => {
       true,
     );
 
-    // [B4] Ogmios WS disconnect (-32000), ServerNotReady, bare status texts, and Blaze collateral min-ADA
+    // Ogmios WS disconnect (-32000), ServerNotReady, bare status texts, and Blaze collateral min-ADA
     assert.equal(
       isTransientProviderError(Object.assign(new Error("Connection closed"), { code: -32000 })),
       true,
@@ -5800,8 +5796,8 @@ describe("@cvs/keeper", () => {
     );
   });
 
-  it("Round 1B [@cvs/keeper]: formatError preserves code/data, ClaimWorker honors dto.utxoValue + single-item contention_retry, ExpiryRecovery backward-anchors txLower + contention_retry, and config reload clears upgraded globalRefs", async () => {
-    // [P2-M5] formatError includes code and bounded data summary + plain object JSON
+  it("preserves error code and data in formatError, honors dto.utxoValue and contention_retry in ClaimDeliveryWorker, and backward-anchors txLower in ExpiryRecoveryWorker", async () => {
+    // formatError includes code and bounded data summary + plain object JSON
     const ogmiosErr = Object.assign(new Error("Some scripts terminated with errors"), {
       code: 3010,
       data: { validator: { purpose: "spend", index: 0 }, traces: ["bad"] },
@@ -5812,7 +5808,7 @@ describe("@cvs/keeper", () => {
     assert.match(formatError({ code: 3117, message: "Unknown UTxO" }), /code=3117/);
     assert.notEqual(formatError({ nested: "value" }), "[object Object]");
 
-    // [P2-M4, P2-M7] ClaimDeliveryWorker uses dto.utxoValue (extra lovelace) and classifies single-item BadInputsUTxO as contention_retry
+    // ClaimDeliveryWorker uses dto.utxoValue (extra lovelace) and classifies single-item BadInputsUTxO as contention_retry
     const keeperKp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: keeperKp.vkh },
@@ -5885,7 +5881,7 @@ describe("@cvs/keeper", () => {
     assert.equal(claimContention[0]?.kind, "skipped");
     assert.equal(claimContention[0]?.reason, "contention_retry");
 
-    // [P2-M6, P2-M7] ExpiryRecoveryWorker backward-anchors txLower and treats BadInputsUTxO as contention_retry
+    // ExpiryRecoveryWorker backward-anchors txLower and treats BadInputsUTxO as contention_retry
     const expiredDeadlineMs = NOW_MS - 120_000n;
     const expiredReq: RequestDto = {
       requestRef: `${"ee".repeat(32)}#0`,
@@ -5952,7 +5948,7 @@ describe("@cvs/keeper", () => {
     assert.equal(recContention[0]?.reason, "contention_retry");
   });
 
-  it("Round 1-of-2 regressions: formatError edge cases & post-eval submitTx BadInputsUTxO contention_retry", async () => {
+  it("handles hostile objects safely in formatError and classifies post-evaluation submitTx BadInputsUTxO as contention_retry", async () => {
     // 1. formatError never throws on hostile objects ({ toJSON: () => undefined }, Object.create(null))
     const errWithUndefinedToJson = Object.assign(new Error("boom"), {
       data: { toJSON: () => undefined },

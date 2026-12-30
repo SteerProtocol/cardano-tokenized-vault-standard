@@ -82,8 +82,8 @@ function signedToChainTx(signed: SignedTx): ChainTx {
   };
 }
 
-describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/keeper ↔ @cvs/tx (Conway CBOR + Ed25519 + Reorg)", () => {
-  it("runs full CIP-113 async vault lifecycle: Genesis -> Submit -> Keeper Settle & Malformed ExpiryRefund -> Claim Delivery -> Rollback Reorg", async () => {
+describe("Closed-loop end-to-end vault pipeline across indexer, client, keeper, and tx", () => {
+  it("runs a full CIP-113 async vault lifecycle from genesis through settlement, expired malformed recovery, claim delivery, and rollback reorg", async () => {
     const kpAdmin = await createMockEd25519Keypair();
     const kpUser = await createMockEd25519Keypair();
     const kpKeeper = await createMockEd25519Keypair();
@@ -227,7 +227,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     );
     assert.equal(discovered.vaultId, vaultId);
 
-    // 3. Block 2: Submit ONE valid CIP-113 Branch-B Deposit AND ONE malformed expired CIP-113 Request
+    // 3. Block 2: Submit ONE valid CIP-113 Deposit (CIP-113 underlying + CIP-68 shares) AND ONE malformed expired CIP-113 Request
     const userDepositUtxo: Utxo = {
       ref: { transactionId: "21".repeat(32), outputIndex: 0 },
       address: plbUserAddr,
@@ -267,7 +267,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     };
     const malformedReqCbor = encodePlutusDataHex(
       pdConstr(DATUM_TAGS.RequestDatum, [
-        { kind: "bytes", value: new Uint8Array([0x43, 0x54, 0x56, 0x53]) },
+        { kind: "bytes", value: hexToBytes(CVS_MAGIC_HEX) },
         pdInt(3n),
         encodeRecoveryHeader(badRec),
         pdMap([[pdInt(999n), pdInt(42n)]]), // corrupted non-RequestBody economic_body!
@@ -427,7 +427,7 @@ describe("Milestone 3 Closed-Loop E2E: @cvs/indexer ↔ @cvs/client ↔ @cvs/kee
     await db.close();
   });
 
-  it("C9: runs real ADA vault closed-loop E2E: Genesis -> Deposit 50 ADA -> SettleBatch (52 ADA state) -> Redeem 20 ADA -> SettleBatch (32 ADA state) -> Rollback Reorg", async () => {
+  it("settles sequential ADA deposits and redemptions through the keeper pipeline and reverts cleanly on rollback", async () => {
     const kpAdmin = await createMockEd25519Keypair();
     const kpUser = await createMockEd25519Keypair();
     const kpKeeper = await createMockEd25519Keypair();

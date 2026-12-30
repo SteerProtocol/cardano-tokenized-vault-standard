@@ -203,8 +203,8 @@ function makeIdleMockClient(opts: { readonly delayMs?: number; onCall?: () => vo
 }
 
 describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
-  it("1. parseKeeperCliConfig parses --env-file without mutating process.env and enforces strict validation", () => {
-    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-o3-"));
+  it("parses --env-file without mutating process.env and enforces strict CLI config validation", () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-cli-"));
     try {
       const cfgDatum = makeSampleConfigDatum(H_VID);
       const cfgCbor = encodePlutusDataHex(encodeConfigDatum(cfgDatum));
@@ -361,7 +361,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     }
   });
 
-  it("1b. CLI main handles --help (exit 0) and invalid config (exit 2)", async () => {
+  it("handles --help with exit code 0 and invalid config with exit code 2", async () => {
     const outLines: string[] = [];
     const errLines: string[] = [];
     const helpCode = await runKeeperCli(["--help"], {}, {
@@ -380,7 +380,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     assert.match(errLines.join("\n"), /Configuration error/);
   });
 
-  it("2. pino logger automatically redacts all secret fields in serialized JSON output", () => {
+  it("redacts all secret fields automatically in serialized Pino JSON logs", () => {
     const chunks: string[] = [];
     const stream = new Writable({
       write(chunk, _enc, cb) {
@@ -434,7 +434,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     assert.equal(parsed["safeField"], "visible-ok");
   });
 
-  it("3. KeeperTelemetryEvent -> prom-client /metrics exposition covers all required metrics", async () => {
+  it("exports all required Prometheus metrics from KeeperTelemetryEvent updates", async () => {
     const metrics = createKeeperMetrics();
     const logChunks: string[] = [];
     const stream = new Writable({
@@ -563,7 +563,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     assert.ok(logChunks.join("").includes("nav_published"));
   });
 
-  it("4. Ops HTTP server serves /health/live, /health/ready (200 -> 503 on shutdown), and /metrics on port 0", async () => {
+  it("serves /health/live, /health/ready transitioning from 200 to 503 on shutdown, and /metrics on an ephemeral ops port", async () => {
     const metrics = createKeeperMetrics();
     metrics.ticksTotal.inc({ outcome: "ok" });
     const ops = createKeeperOpsServer({ metrics });
@@ -600,7 +600,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     }
   });
 
-  it("5. runKeeperDaemon(--once + SIGTERM daemon mode) and KeeperRunner.stopAndDrain() wait cleanly for slow in-flight tick", async () => {
+  it("runs in --once and SIGTERM daemon modes and waits for slow in-flight ticks to drain on shutdown", async () => {
     const kp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: kp.vkh },
@@ -756,7 +756,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     assert.equal(daemonCleanupCount, 1);
   });
 
-  it("6. [C-1] buildWalletFromConfig derives real HotWallet with KEEPER_SEED_PHRASE + addressIndex=1, checks provider network, and enforces addressIndex <= 0x7fffffff", async () => {
+  it("derives a HotWallet from KEEPER_SEED_PHRASE and addressIndex, verifies provider network, and enforces BIP32 index bounds", async () => {
     const testMnemonic =
       "test walk nut penalty hip pave soap entry language right filter choice";
     const { config: cfg0 } = parseKeeperCliConfig(
@@ -817,7 +817,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     );
   });
 
-  it("7. [H-1][H-2] deep pino redaction covers nested vault navPublisher auth & blockfrostProjectId; URL userinfo/query & Ogmios stdout are redacted", async () => {
+  it("redacts nested vault navPublisher auth, blockfrostProjectId, URL credentials/query strings, and Ogmios stdout logging", async () => {
     const chunks: string[] = [];
     const stream = new Writable({
       write(chunk, _enc, cb) {
@@ -878,7 +878,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     assert.match(String(parsedLog["ogmiosUrl"]), /REDACTED/);
     assert.equal(parsedLog["url"], "http://127.0.0.1:9090");
 
-    // [H-2] redactKeeperConfig redacts userinfo and query strings on all 4 URL fields
+    // redactKeeperConfig redacts userinfo and query strings on all 4 URL fields
     const { config } = parseKeeperCliConfig(
       [],
       {
@@ -916,7 +916,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     assert.equal(malformed?.includes("u:p"), false);
     assert.equal(malformed?.includes("abc123"), false);
 
-    // [H-2] Guard around Unwrapped.Ogmios.new suppresses @blaze-cardano/ogmios console.log("url", url)
+    // Guard around Unwrapped.Ogmios.new suppresses @blaze-cardano/ogmios console.log("url", url)
     const loggedArgs: unknown[][] = [];
     const origLog = console.log;
     const origErr = console.error;
@@ -941,15 +941,15 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     assert.equal(stdoutCombined.includes("og_qs_secret"), false);
   });
 
-  it("8. [H-3][M-3][M-7][L-1] navPublisher wiring & fail-closed, strict manifestPath validation, secret-safe JSON errors, and custom Blockfrost URL check", async () => {
-    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-h3-m3-"));
+  it("wires navPublisher fail-closed, validates manifestPath strictly, keeps JSON errors secret-safe, and requires BLOCKFROST_URL on custom networks", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-manifest-"));
     try {
       const cfgDatum = makeSampleConfigDatum(H_VID);
       const cfgCbor = encodePlutusDataHex(encodeConfigDatum(cfgDatum));
       const dummyCalc: ExternalNavCalculator = async () => null;
       const dummyAttestor: ValuationAttestor = async () => "bb".repeat(64);
 
-      // [H-3] Missing auth fails closed even when bindings are provided
+      // Missing auth fails closed even when bindings are provided
       assert.throws(
         () =>
           resolveVaultKeeperConfigs(
@@ -965,7 +965,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
         /auth/i,
       );
 
-      // [H-3] Full navPublisher wiring when enabled + binding + auth provided
+      // Full navPublisher wiring when enabled + binding + auth provided
       const wired = resolveVaultKeeperConfigs(
         [
           {
@@ -988,7 +988,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
       assert.equal(wired[0]!.navPublisher?.ttlMs, 120_000n);
       assert.equal(wired[0]!.navPublisher?.auth.keyId, "kid-1");
 
-      // [H-3] runKeeperDaemon fails closed when ENABLE_NAV_PUBLISHER=true with zero navPublisher vaults
+      // runKeeperDaemon fails closed when ENABLE_NAV_PUBLISHER=true with zero navPublisher vaults
       const { config: navEnabledNoVaultsCfg } = parseKeeperCliConfig(
         [],
         {
@@ -1024,7 +1024,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
         /ENABLE_NAV_PUBLISHER/,
       );
 
-      // [M-3] Valid manifestPath loads configCbor and globalRefScripts and checks networkId
+      // Valid manifestPath loads configCbor and globalRefScripts and checks networkId
       const validManifest = join(tmpDir, "valid-manifest.json");
       writeFileSync(
         validManifest,
@@ -1048,7 +1048,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
       assert.equal(fromManifest[0]!.globalRefs?.stateGuard?.transactionId, "aa".repeat(32));
       assert.equal(fromManifest[0]!.globalRefs?.batchLogic?.outputIndex, 2);
 
-      // [M-3] Network mismatch rejected
+      // Network mismatch rejected
       assert.throws(
         () =>
           resolveVaultKeeperConfigs([{ vaultId: H_VID, manifestPath: validManifest }], {
@@ -1057,7 +1057,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
         /networkId/i,
       );
 
-      // [M-3] Unknown globalRefScripts key rejected
+      // Unknown globalRefScripts key rejected
       const unknownKeyManifest = join(tmpDir, "bad-key-manifest.json");
       writeFileSync(
         unknownKeyManifest,
@@ -1072,7 +1072,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
         resolveVaultKeeperConfigs([{ vaultId: H_VID, manifestPath: unknownKeyManifest }]),
       );
 
-      // [M-3] Malformed txHash or configCbor rejected
+      // Malformed txHash or configCbor rejected
       const badHexManifest = join(tmpDir, "bad-hex-manifest.json");
       writeFileSync(
         badHexManifest,
@@ -1086,7 +1086,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
         resolveVaultKeeperConfigs([{ vaultId: H_VID, manifestPath: badHexManifest }]),
       );
 
-      // [M-7] Malformed KEEPER_VAULTS_JSON must NOT leak secrets from raw JSON text
+      // Malformed KEEPER_VAULTS_JSON must NOT leak secrets from raw JSON text
       const leakedToken = "super_secret_json_bearer_9999";
       assert.throws(
         () =>
@@ -1106,7 +1106,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
         },
       );
 
-      // [L-1] CVS_NETWORK=custom + BLOCKFROST_PROJECT_ID requires BLOCKFROST_URL
+      // CVS_NETWORK=custom + BLOCKFROST_PROJECT_ID requires BLOCKFROST_URL
       assert.throws(
         () =>
           parseKeeperCliConfig([], {
@@ -1192,8 +1192,8 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     }
   });
 
-  it("9. [M-1][M-2][M-6][H-4] single-counted errorsTotal, global circuit breaker reset, no-store ops headers & initialReady:false, and leak-free startup failure cleanup", async () => {
-    // [M-1] nav_error / epoch_error / fee_error + worker_error increment errorsTotal ONCE (not twice)
+  it("counts errors once in errorsTotal, resets global circuit breaker gauges on recovery, sends no-store ops headers, and cleans up on startup failures", async () => {
+    // nav_error / epoch_error / fee_error + worker_error increment errorsTotal ONCE (not twice)
     const metrics = createKeeperMetrics();
     const hook = metrics.createTelemetryHook();
     hook({ type: "nav_error", vaultId: H_VID, error: "calc failed", timestampMs: NOW_MS });
@@ -1225,7 +1225,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     assert.match(mText, new RegExp(`cvs_keeper_errors_total\\{worker="epoch",vault_id="${H_VID}"\\} 1`));
     assert.match(mText, new RegExp(`cvs_keeper_errors_total\\{worker="fee-collector",vault_id="${H_VID}"\\} 1`));
 
-    // [M-6] Ops server returns cache-control: no-store and respects initialReady: false
+    // Ops server returns cache-control: no-store and respects initialReady: false
     const ops = createKeeperOpsServer({ metrics, initialReady: false });
     const bound = await ops.start("127.0.0.1", 0);
     try {
@@ -1249,7 +1249,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
       await ops.close();
     }
 
-    // [M-2] Global circuit breaker gauge resets to 0 after recovery tick
+    // Global circuit breaker gauge resets to 0 after recovery tick
     const kp = await createMockEd25519Keypair();
     const keeperAddr: Address = {
       paymentCredential: { type: "VerificationKey", hash: kp.vkh },
@@ -1296,7 +1296,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     assert.match(afterRecovery, /cvs_keeper_circuit_breaker_open\{vault_id="global"\} 0/);
     assert.match(afterRecovery, /cvs_keeper_consecutive_failures\{vault_id="global"\} 0/);
 
-    // [H-4][M-5][M-6] Startup error cleans up live adapter once, detaches signals, and closes opsServer
+    // Startup error cleans up live adapter once, detaches signals, and closes opsServer
     let cleanupCalls = 0;
     const signalBus = new EventEmitter();
     const { config: failStartCfg } = parseKeeperCliConfig(
@@ -1338,8 +1338,8 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     await assert.rejects(() => fetch(`${capturedOpsUrl}/health/live`));
   });
 
-  it("10. Stage 1B.3 & 1B.4: manifest vaultMintRef, resolveVaultKeeperConfigsWithIndexer, withTimeout, config_reloaded warn log, and /health/ready 503 on tick_stalled", async () => {
-    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-1b-"));
+  it("resolves vaultMintRef from manifests and the indexer, enforces tick timeouts, logs config reloads, and returns 503 on tick_stalled", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-resolve-"));
     try {
       const cfgDatum = makeSampleConfigDatum(H_VID);
       const cfgCbor = encodePlutusDataHex(encodeConfigDatum(cfgDatum));
@@ -1549,8 +1549,8 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
     }
   });
 
-  it("11. Round 1B [@cvs/keeper daemon]: resolveVaultKeeperConfigsWithIndexer merges context.referenceScripts, supports MANIFEST_PATH fallback, and fails fast on missing Cip68Default vaultMintRef", async () => {
-    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-1b-r2-"));
+  it("merges indexer referenceScripts during vault resolution, supports top-level MANIFEST_PATH fallback, and fails fast on missing Cip68Default vaultMintRef", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "cvs-keeper-refscripts-"));
     try {
       const cfgDatum = makeSampleConfigDatum(H_VID);
       const cfgCbor = encodePlutusDataHex(encodeConfigDatum(cfgDatum));
@@ -1558,7 +1558,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
       const idxClaimRef = `${"22".repeat(32)}#1`;
       const idxMintRef = `${"33".repeat(32)}#2`;
 
-      // [P0-2] Minimal KEEPER_VAULTS_JSON without manifestPath merges context.referenceScripts from indexer!
+      // Minimal KEEPER_VAULTS_JSON without manifestPath merges context.referenceScripts from indexer!
       const indexerWithRefs = new CvsClient({
         baseUrl: "https://indexer.test",
         fetchFn: async () =>
@@ -1589,7 +1589,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
       assert.equal(resolved[0]?.globalRefs?.claimScript?.transactionId, "22".repeat(32));
       assert.equal(resolved[0]?.globalRefs?.vaultMint?.transactionId, "33".repeat(32));
 
-      // [P0-1] Fail fast when requireVaultMintRef=true and Cip68Default vault has no vaultMint ref
+      // Fail fast when requireVaultMintRef=true and Cip68Default vault has no vaultMint ref
       const indexerNoMint = new CvsClient({
         baseUrl: "https://indexer.test",
         fetchFn: async () =>
@@ -1616,7 +1616,7 @@ describe("cvs-keeper Daemon CLI, Ops Server, Metrics & Graceful Drain", () => {
         /uses Cip68Default shares but has no vaultMint reference script/,
       );
 
-      // [P0-2] Top-level MANIFEST_PATH env fallback populates entry.manifestPath
+      // Top-level MANIFEST_PATH env fallback populates entry.manifestPath
       const manifestPath = join(tmpDir, "preview.manifest.json");
       writeFileSync(manifestPath, JSON.stringify({ networkId: 0, globalRefScripts: {}, vaults: [] }));
       const parsed = parseKeeperCliConfig(

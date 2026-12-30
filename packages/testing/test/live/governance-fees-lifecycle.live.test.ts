@@ -91,7 +91,7 @@ describe(
       if (ctx) await ctx.cleanup();
     });
 
-    it("deploys fee-bearing vault, verifies Pause/Impaired live Plutus rejects, timelocked Propose/ExecuteUpdate, FeeCollectorWorker, and 0%-fee Close", async () => {
+    it("deploys a fee-bearing vault, verifies Pause and Impaired live Plutus rejections, executes timelocked ProposeUpdate and ExecuteUpdate, runs FeeCollectorWorker, and closes with exit fees waived", async () => {
       const { client, operator } = ctx;
       const deployer = ctx.createDeployer("governance-fees.manifest.json");
 

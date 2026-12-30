@@ -91,7 +91,7 @@ async function verifyAndExec(adapter: UplcTxAdapter, bench: string, plan: TxPlan
 
 async function deployVault(adapter: UplcTxAdapter, bench: string, seed: Utxo, col: Utxo, preset: ReturnType<typeof cvsPresets.syncVault>, ticker = "vADA") {
   const vs = RIG.instantiateVaultMint(seed.ref);
-  const metadata = { name: `CVS ${ticker}`, description: `V3 ${ticker}`, ticker, decimals: 6, logo: `ipfs://${ticker}`, vaultId: vs.hash, underlying: { kind: "Ada" as const }, factoryPolicy: null };
+  const metadata = { name: `CVS ${ticker}`, description: `CVS ${ticker} test vault`, ticker, decimals: 6, logo: `ipfs://${ticker}`, vaultId: vs.hash, underlying: { kind: "Ada" as const }, factoryPolicy: null };
   const plan = buildInitializeVaultTx({ vaultId: vs.hash, seedUtxo: seed, terms: preset.terms, modules: preset.modules, governance: preset.governance, metadata, ...win(NOW_MS) });
   const expectedMint: Record<string, bigint> = {
     [assetKey(vs.hash, TOKEN_CONFIG_HEX)]: 1n, [assetKey(vs.hash, TOKEN_STATE_HEX)]: 1n,
@@ -424,7 +424,7 @@ describe("Real Plutus V3 UPLC E2E — Suite 2: 1-tx Vault-of-Vaults (cvs_vault_p
 // ============================================================================
 
 describe("Real Plutus V3 UPLC E2E — Suite 3: Negative Tamper Real-UPLC Rejections", () => {
-  it("rejects tampered sig, duplicate signer [0,0], wrong network_domain, non-allowlisted adapter, CB_BREACH staying Healthy, Impaired manager CB_BREACH, and duplicate-pubkey committee", async () => {
+  it("rejects tampered signatures, duplicate signers, wrong network domains, non-allowlisted adapters, circuit-breaker breaches keeping Healthy status, impaired manager circuit-breaker bypasses, and duplicate committee public keys", async () => {
     const [seed, seedDup, colAdmin, colMgr, colUser, userFunds] = [
       mkUtxo(0x70, 0, VK_ADMIN, mkValue(20_000_000n)), mkUtxo(0x70, 5, VK_ADMIN, mkValue(20_000_000n)),
       mkUtxo(0x70, 1, VK_ADMIN, mkValue(5_000_000n)), mkUtxo(0x70, 2, VK_MANAGER, mkValue(5_000_000n)),

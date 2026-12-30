@@ -76,7 +76,7 @@ describe(
       if (ctx) await ctx.cleanup();
     });
 
-    it("publishes 2-of-3 Ed25519 pull_oracle_valuation, enforces 401 auth, pushes HMAC NAV, executes SyncDeposit + CheckpointNAV, invalidates on external UTxO spend, and closes", async () => {
+    it("publishes a 2-of-3 Ed25519 pull-oracle valuation validator, enforces 401 auth and HMAC NAV pushes, executes SyncDeposit and CheckpointNAV, invalidates on external UTxO spends, and closes the vault", async () => {
       const { client, operator, stranger } = ctx;
       assert.ok(stranger, "Stranger wallet must be initialized to isolate external dependency UTxO");
       await ensureWalletFunded(ctx, operator, stranger, 10_000_000n);

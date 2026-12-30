@@ -60,7 +60,7 @@ describe(
       if (ctx) await ctx.cleanup();
     });
 
-    it("executes SyncMint -> SyncWithdraw with single-call verifiedSyncQuote({ includeContext: true })", async () => {
+    it("executes SyncMint followed by SyncWithdraw using single-call verifiedSyncQuote with includeContext enabled", async () => {
       const { client, operator } = ctx;
       const base = await reconcileVaultOnChain(ctx, vaultId, "Sync.Baseline", {
         openRequests: 0,
