@@ -77,7 +77,7 @@ If you bundle `@cvs/*` SDKs alongside WASM or Node-polyfill-backed Cardano libra
 
 | Document | Scope |
 |---|---|
-| [whitepaper/README.md](./whitepaper/README.md) | Unified CVS-1 / CVS-2 / CVS-3 technical whitepaper, vector figures, and reproducible PDF build pipeline ([CVS-Whitepaper.pdf](./whitepaper/output/CVS-Whitepaper.pdf)). |
+| [whitepaper/README.md](./whitepaper/README.md) | Unified CVS-3 (Sync / Async / Managed) technical whitepaper, vector figures, and reproducible PDF build pipeline ([CVS-Whitepaper.pdf](./whitepaper/output/CVS-Whitepaper.pdf)). |
 | [WORKING_GROUP.md](./WORKING_GROUP.md) | Open Working Group governance, contribution process, and community participation channels. |
 | [docs/AUDIT_HANDOFF.md](./docs/AUDIT_HANDOFF.md) | External security audit handoff: scope freeze, SHA-256 blueprint hashes & all 22 validator hashes/sizes, threat model & invariant checklist, and reproducible verification commands. |
 | [contracts/BUDGETS.md](./contracts/BUDGETS.md) | Silent-trace compiled script sizes and worst-case Plutus V3 ExUnits benchmarks across Core, Managed, Valuation v1, and Tier-2 Epoch flows. |

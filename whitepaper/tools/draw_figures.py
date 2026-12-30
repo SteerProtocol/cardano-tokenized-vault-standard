@@ -988,7 +988,7 @@ def build_fig07() -> Canvas:
         "fig07-health-governance",
         "Figure 7 · Governance & Risk Controls",
         "Vault Health States, Bounded Pauses, and Safe Wind-Down",
-        "Emergency controls isolate anomalies quickly while preventing indefinite freezes or unannounced rule changes",
+        "Emergency controls isolate anomalies quickly with bounded auto-expiring pauses and timelocked upgrades",
         width=1440, height=706,
     )
 

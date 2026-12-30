@@ -504,7 +504,7 @@ This whitepaper covers architecture, economics, security boundaries, and measure
 4. **CIP-57:** M. Benkort et al., *Plutus Contract Blueprint*, Cardano Improvement Proposals, CIP-0057, 2022.
 5. **CIP-68:** A. Konrad et al., *Datum Metadata Standard*, Cardano Improvement Proposals, CIP-0068, 2022.
 6. **CIP-113:** M. Nuzzi, M. Coppola, P. DiSarro, and G. Gargiulo, *Programmable Token-Like Assets*, Cardano Improvement Proposals, CIP-0113, 2024.
-7. **CIP-30:** A. Konrad et al., *Cardano dApp-Wallet Web Bridge*, Cardano Improvement Proposals, CIP-0030, 2021.
+7. **CIP-30:** rooooooooob, *Cardano dApp-Wallet Web Bridge*, Cardano Improvement Proposals, CIP-0030, 2021.
 8. **RFC 8949:** C. Bormann and P. Hoffman, *Concise Binary Object Representation (CBOR)*, IETF RFC 8949, 2020.
 9. **Cardano Conway Ledger Specification:** Input Output Global, *A Formal Specification of the Cardano Ledger for the Conway Era (Plutus V3 / Protocol Version 10)*, 2024.
 10. **Aiken Language & UPLC Toolchain:** Aiken Contributors, *Aiken v1.1.22 Plutus V3 Compiler and `aiken tx simulate` Evaluator*, <https://aiken-lang.org>, 2024–2026.

@@ -18,7 +18,7 @@
 <rect x="10.0" y="10.0" width="1420.0" height="686.0" rx="12.0" fill="#FFFFFF" stroke="#DCE5EE" stroke-width="1.20"/>
 <text x="44.0" y="46.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#4B6175" text-anchor="start" letter-spacing="1.60">FIGURE 7 · GOVERNANCE &amp; RISK CONTROLS</text>
 <text x="44.0" y="84.0" font-family="Charter, Georgia, serif" font-size="30.0" font-weight="700" fill="#0F2233" text-anchor="start">Vault Health States, Bounded Pauses, and Safe Wind-Down</text>
-<text x="44.0" y="110.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="400" fill="#4B6175" text-anchor="start">Emergency controls isolate anomalies quickly while preventing indefinite freezes or unannounced rule changes</text>
+<text x="44.0" y="110.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="400" fill="#4B6175" text-anchor="start">Emergency controls isolate anomalies quickly with bounded auto-expiring pauses and timelocked upgrades</text>
 <line x1="44.0" y1="126.0" x2="1396.0" y2="126.0" stroke="#CBD7E2" stroke-width="1.20" stroke-linecap="round"/>
 <rect x="40.0" y="154.0" width="1360.0" height="312.0" rx="10.0" fill="#F9FBFD" stroke="#D2DEE9" stroke-width="1.10"/>
 <rect x="54.0" y="142.0" width="443.0" height="24.0" rx="12.0" fill="#E3EAF1" stroke="#91A4B7" stroke-width="1.00"/>

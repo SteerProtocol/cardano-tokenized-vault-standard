@@ -108,7 +108,7 @@ Auditors should pay highest attention to the following cross-validator and off-c
    - `sundaeswap_v4_valuation` enforces orientation-safe CLMM math, cumulative multi-slot liquidation impact capped by reserves, `band_config_hash`/`fee_config_hash` pinning, and `uqty_max` cumulative overflow protection.
 5. **Permissionless Liveness & Anti-Deadlock Guarantees:**
    - `request_guard`: permissionless post-deadline expiry recovery (`ExpiryRefund` + CIP-113 escrow recovery).
-   - `admin_logic`: permissionless circuit-breaker / insolvency downgrades when virtual NAV breaches configured bounds.
+   - `managed_logic` (`CheckpointNAV`): permissionless circuit-breaker (`Healthy -> Impaired`) and insolvency (`-> Insolvent`) downgrades when live virtual NAV breaches configured bounds or turns non-positive, alongside `admin_logic` (`InsolventWipeoutRedeem`) for permissionless oracle-free cash redemptions once `Insolvent`.
    - `epoch_logic`: permissionless `AbortEpoch` anti-deadlock path when an epoch exceeds its realization deadline.
    - `sundaeswap_v4_adapter`: permissionless post-deadline order cancellation/recovery (Flow 7) and `Impaired`/`Closing` Buy-receipt liquidation (Flow 7b), resilient to filler dust and `reference_script` attachment DoS.
 6. **Pre-Signing Client & Keeper Protection (`@cvs/tx` `verifier.ts`, `@cvs/keeper`):**

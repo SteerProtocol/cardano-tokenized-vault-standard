@@ -23,7 +23,7 @@ Each diagram is generated deterministically in both vector SVG (embedded in Mark
 ## Reproducible Build Pipeline (`tools/`)
 
 Requirements on macOS:
-- **Working directory:** Run commands from the **repository root** (`cardano-vault-standard/`).
+- **Working directory:** Run commands from the **repository root** (`cardano-tokenized-vault-standard/`).
 - **Toolchain:** **Python 3** (standard library only), **Swift** (macOS CoreGraphics/PDFKit), **Pandoc** (`>= 3.x`), and **Tectonic** (`>= 0.15`).
 - **Tectonic network bundle:** First-time Tectonic builds require network access (pass `--allow-network` to `build_whitepaper.py`, or ensure the TeX Live bundle is already cached locally) to download required TeX packages.
 - **System fonts:** **STIX Two Math** (install separately if not already present on macOS), plus standard macOS fonts **Charter**, **Helvetica Neue**, and **Menlo**.
