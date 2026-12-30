@@ -4,6 +4,7 @@
 // strict 1-for-1 on-chain vs. `cvs-indexer` reconciliation, and ephemeral vault cleanup.
 
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -79,7 +80,30 @@ import {
 
 const HARNESS_DIR = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HARNESS_DIR, "../../../..");
-export const GREENFIELD_ROOT = REPO_ROOT;
+
+/**
+ * Opt-in local-harness default for the `cvs-indexer` HTTP endpoint used only when
+ * `opts.indexerUrl`, `CVS_INDEXER_URL`, and `INDEXER_URL` are not configured.
+ */
+const DEFAULT_LOCAL_INDEXER_URL = "http://127.0.0.1:18080";
+
+/**
+ * Opt-in local-harness default for the `cvs-keeper` Prometheus metrics endpoint used only when
+ * `CVS_KEEPER_METRICS_URL` is not configured.
+ */
+const DEFAULT_LOCAL_KEEPER_METRICS_URL = "http://127.0.0.1:18082/metrics";
+
+/**
+ * Opt-in Preview/Demeter Kupo API-key header forwarded by the local live harness when
+ * `KUPO_API_KEY` is provided in `.env` or `process.env`.
+ */
+const DEFAULT_KUPO_API_KEY_HEADER = "dmtr-api-key";
+
+/**
+ * Ephemeral per-process fallback HMAC secret for local-harness NAV ingestion tests when neither
+ * `INTERNAL_NAV_HMAC_SECRET` nor `CVS_INTERNAL_NAV_HMAC_SECRET` is explicitly configured.
+ */
+const EPHEMERAL_FALLBACK_HMAC_SECRET = randomBytes(32).toString("hex");
 
 export function isLivePreviewEnabled(): boolean {
   return process.env["LIVE_PREVIEW_E2E"] === "1";
@@ -95,11 +119,15 @@ export interface LivePreviewOptions {
 
 export interface LivePreviewContext {
   readonly env: Readonly<Record<string, string>>;
+  /** Resolved `cvs-indexer` base URL (defaults to local-harness `http://127.0.0.1:18080`). */
   readonly indexerUrl: string;
+  /** Resolved `cvs-keeper` metrics URL (defaults to local-harness `http://127.0.0.1:18082/metrics`). */
   readonly keeperMetricsUrl: string;
   readonly kupoUrl: string;
+  /** Optional Kupo auth headers (populates Preview/Demeter `dmtr-api-key` when `KUPO_API_KEY` is set). */
   readonly kupoHeaders: Readonly<Record<string, string>>;
   readonly ogmiosUrl: string;
+  /** Resolved HMAC secret for internal NAV ingestion (env override or ephemeral per-process random hex). */
   readonly hmacSecret: string;
   readonly blueprint: CvsBlueprintIndex;
   readonly blueprintHash: string;
@@ -226,10 +254,19 @@ export function kupoAssetQty(
   return 0n;
 }
 
+/**
+ * Load configuration, wallets, and protocol artifacts for opt-in Live Preview integration tests.
+ *
+ * Local-harness / Preview defaults applied only when env vars are omitted:
+ * - `indexerUrl`: `http://127.0.0.1:18080`
+ * - `keeperMetricsUrl`: `http://127.0.0.1:18082/metrics`
+ * - `kupoHeaders`: `{ "dmtr-api-key": KUPO_API_KEY }` when `KUPO_API_KEY` is present
+ * - `hmacSecret`: ephemeral per-process 32-byte random hex secret
+ */
 export async function loadLivePreviewContext(
   opts: LivePreviewOptions = {},
 ): Promise<LivePreviewContext> {
-  const envFilePath = opts.envFilePath ?? join(GREENFIELD_ROOT, ".env");
+  const envFilePath = opts.envFilePath ?? join(REPO_ROOT, ".env");
   const parsedFileEnv: Record<string, string> = existsSync(envFilePath)
     ? (parseEnv(readFileSync(envFilePath, "utf8")) as Record<string, string>)
     : {};
@@ -254,21 +291,24 @@ export async function loadLivePreviewContext(
     opts.indexerUrl,
     mergedEnv["CVS_INDEXER_URL"],
     mergedEnv["INDEXER_URL"],
-    "http://127.0.0.1:18080",
+    DEFAULT_LOCAL_INDEXER_URL,
   ).replace(/\/+$/, "");
   const keeperMetricsUrl = firstNonEmpty(
     mergedEnv["CVS_KEEPER_METRICS_URL"],
-    "http://127.0.0.1:18082/metrics",
+    DEFAULT_LOCAL_KEEPER_METRICS_URL,
   );
   const kupoApiKey = firstNonEmpty(mergedEnv["KUPO_API_KEY"]);
-  const kupoHeaders: Record<string, string> = kupoApiKey ? { "dmtr-api-key": kupoApiKey } : {};
+  const kupoHeaders: Record<string, string> = kupoApiKey
+    ? { [DEFAULT_KUPO_API_KEY_HEADER]: kupoApiKey }
+    : {};
   const hmacSecret = firstNonEmpty(
     mergedEnv["INTERNAL_NAV_HMAC_SECRET"],
-    "cvs-live-preview-dev-hmac-secret",
+    mergedEnv["CVS_INTERNAL_NAV_HMAC_SECRET"],
+    EPHEMERAL_FALLBACK_HMAC_SECRET,
   );
 
-  const blueprintPath = opts.blueprintPath ?? join(GREENFIELD_ROOT, "contracts/plutus.json");
-  const manifestPath = opts.manifestPath ?? join(GREENFIELD_ROOT, "deployments/preview.manifest.json");
+  const blueprintPath = opts.blueprintPath ?? join(REPO_ROOT, "contracts/plutus.json");
+  const manifestPath = opts.manifestPath ?? join(REPO_ROOT, "deployments/preview.manifest.json");
   const blueprintRaw = readFileSync(blueprintPath, "utf8");
   const blueprint = loadCvsBlueprint(blueprintRaw);
   const blueprintHash = computeBlueprintHash(blueprintRaw);

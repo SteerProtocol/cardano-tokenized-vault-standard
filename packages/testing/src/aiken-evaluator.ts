@@ -1,6 +1,6 @@
-// Real Plutus V3 UPLC Transaction Evaluator backed by native `aiken tx simulate`.
-// Pure Node built-ins only (`node:child_process`, `node:fs`, `node:os`, `node:path`) —
-// ZERO WASM, ZERO external npm dependencies.
+// Real Plutus V3 UPLC Transaction Evaluator backed by the native `aiken tx simulate` CLI subprocess.
+// Uses Node built-ins (`node:child_process`, `node:fs`, `node:os`, `node:path`) to evaluate
+// Conway transactions and parse exact per-redeemer ExUnits and trace output.
 
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -74,6 +74,10 @@ export interface AikenEvaluateInput {
 
 export interface AikenUplcEvaluatorOptions {
   readonly aikenBin?: string;
+  /**
+   * Slot configuration passed to `aiken tx simulate` for POSIX-to-slot validity conversion.
+   * Defaults to `CARDANO_SLOT_CONFIGS.preprod` for offline local simulation when omitted.
+   */
   readonly slotConfig?: SlotConfig;
   readonly blueprintPath?: string;
   readonly scriptOverrides?: Readonly<Record<string, string>>;
@@ -254,10 +258,11 @@ export class AikenUplcEvaluationError extends Error {
 /**
  * Real Plutus V3 Conway CEK-machine evaluator wrapping native `aiken tx simulate`.
  * Captures exact per-redeemer ExUnits (`mem`, `steps`), traces, and tx byte size
- * into `this.records` for test assertions and `BUDGETS.md` benchmarking.
+ * into `this.records` for test assertions and `contracts/BUDGETS.md` benchmarking.
  */
 export class AikenUplcEvaluator {
   readonly aikenBin: string;
+  /** Default slot configuration for offline simulation (`CARDANO_SLOT_CONFIGS.preprod` unless overridden). */
   readonly defaultSlotConfig: SlotConfig;
   readonly blueprintPath?: string;
   readonly scriptOverrides?: Readonly<Record<string, string>>;
@@ -267,6 +272,7 @@ export class AikenUplcEvaluator {
 
   constructor(options: AikenUplcEvaluatorOptions = {}) {
     this.aikenBin = options.aikenBin ?? "aiken";
+    // Default to Preprod slot parameters for offline simulation when no network slotConfig is supplied.
     this.defaultSlotConfig = options.slotConfig ?? CARDANO_SLOT_CONFIGS.preprod;
     if (this.defaultSlotConfig.slotLengthMs <= 0n) {
       throw new Error(
@@ -572,7 +578,7 @@ export class AikenUplcEvaluator {
           );
         }
         const obj = raw as Record<string, unknown>;
-        if (Object.prototype.hasOwnProperty.call(obj, "error")) {
+        if (Object.hasOwn(obj, "error")) {
           this.failEvaluation(
             label,
             txBodyHash,

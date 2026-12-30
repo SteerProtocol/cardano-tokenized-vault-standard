@@ -170,11 +170,23 @@ export function conwayTxHexToOgmiosTransaction(txHex: HexString): OgmiosTransact
 // Ogmios v6 JSON-RPC WebSocket Test Server
 // ----------------------------------------------------------------------------
 
+/** Default loopback bind host for the local mock Ogmios WebSocket test server. */
+const DEFAULT_MOCK_OGMIOS_HOST = "127.0.0.1";
+
+/** Default synthetic network label reported by the mock Ogmios `/health` endpoint. */
+const DEFAULT_MOCK_OGMIOS_NETWORK = "preview";
+
+/** Synthetic Ogmios v6 server version string returned by the mock `/health` endpoint. */
+const MOCK_OGMIOS_HEALTH_VERSION = "v6.11.0";
+
 export interface OgmiosWsTestServerOptions {
+  /** Bind host for the local mock test server (defaults to loopback `"127.0.0.1"`). */
   readonly host?: string;
+  /** Bind port for the local mock test server (defaults to `0`, ephemeral OS-assigned port). */
   readonly port?: number;
   readonly initialSlot?: number;
   readonly slotStep?: number;
+  /** Synthetic Cardano network label reported on mock `GET /health` responses (defaults to `"preview"`). */
   readonly network?: string;
 }
 
@@ -208,10 +220,10 @@ export class OgmiosWsTestServer {
   private totalMessages = 0;
 
   constructor(opts: OgmiosWsTestServerOptions = {}) {
-    this.host = opts.host ?? "127.0.0.1";
+    this.host = opts.host ?? DEFAULT_MOCK_OGMIOS_HOST;
     this.requestedPort = opts.port ?? 0;
     this.slotStep = opts.slotStep ?? 20;
-    this.network = opts.network ?? "preview";
+    this.network = opts.network ?? DEFAULT_MOCK_OGMIOS_NETWORK;
     this.nextDefaultSlot = opts.initialSlot ?? 100;
   }
 
@@ -396,7 +408,8 @@ export class OgmiosWsTestServer {
         connectionStatus: "connected",
         currentEpoch: 0,
         slotInEpoch: 0,
-        version: "v6.11.0",
+        // Synthetic Ogmios v6 version and network metadata for local mock `/health` checks.
+        version: MOCK_OGMIOS_HEALTH_VERSION,
         network: this.network,
       };
       const body = JSON.stringify(payload);

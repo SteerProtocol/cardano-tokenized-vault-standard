@@ -83,7 +83,7 @@ const ALWAYS_SUCCEEDS_2ARG_COMPILED = wrapCborByteString(hexToBytes("01010022498
 
 /**
  * Create a distinct, minimal Plutus V3 always-succeeds script keyed by `tag`
- * (via pure-TS `applyUplcParams`), suitable for mocking external CIP-113 / valuation / role scripts.
+ * via `@cvs/schemas` `applyUplcParams` UPLC parameterization, suitable for mocking external CIP-113 / valuation / role scripts.
  */
 export function makeAlwaysSucceedsV3Script(tag: bigint): AppliedScript {
   return applyUplcParams(ALWAYS_SUCCEEDS_2ARG_COMPILED, [pdInt(tag)]);
@@ -112,7 +112,7 @@ export interface Cip113MockRig {
    * transfer-validator policies. Real CVS-3 validators (`state_guard`, `sync_logic`, `batch_logic`,
    * `admin_logic`, `lifecycle_logic`, `cip113_issuance`, `request_guard`, `claim_script`, etc.)
    * execute verbatim compiled UPLC here; full external CIP-113 user stake-signer checks are
-   * verified against live CIP-113 deployments on Preview/Preprod in Milestone `V4`.
+   * verified against live CIP-113 deployments on Preview/Preprod in live integration tests.
    */
   readonly plGlobalScript: AppliedScript;
   readonly transferValidatorScript: AppliedScript;
@@ -257,7 +257,7 @@ function extractRefScriptPayload(
 /**
  * Complete real-UPLC test rig built directly from compiled `contracts/plutus.json`:
  * - Publishes real global Plutus V3 reference-script UTxOs for every unparameterized guard & logic module.
- * - Instantiates parameterized scripts (`vault_mint`, `factory_mint`, `cip113_issuance`) via pure-TS `@cvs/schemas`.
+ * - Instantiates parameterized scripts (`vault_mint`, `factory_mint`, `cip113_issuance`, `pull_oracle_valuation`) via `@cvs/schemas` `applyUplcParams` UPLC parameterization.
  * - Supplies distinct Plutus V3 always-succeeds mock scripts for external CIP-113 / valuation / role hooks.
  */
 export class CvsBlueprintRig {
@@ -329,7 +329,7 @@ export class CvsBlueprintRig {
       return this.publishScriptUtxo(script, idx++).ref;
     };
 
-    // 1. Publish all 10 unparameterized Milestone 1 CVS-3 compiled validators as real Plutus V3 script_ref UTxOs
+    // 1. Publish all 10 unparameterized core CVS-3 compiled validators as real Plutus V3 script_ref UTxOs
     const stateGuard = publishFromBlueprint("state_guard.state_guard");
     const requestGuard = publishFromBlueprint("request_guard.request_guard");
     const claimScript = publishFromBlueprint("claim_script.claim_script");
@@ -377,7 +377,7 @@ export class CvsBlueprintRig {
       referenceScriptHash: null,
     });
 
-    // 4. Publish optional Level-2 ManagedVault, Mode-1 VoV & Tier-2 Pro-Rata Epoch validators when present in blueprint
+    // 4. Publish optional ManagedVault (`managed_logic`), Vault-of-Vaults (`cvs_vault_pricer`), and Pro-Rata Epoch (`epoch_logic`, `epoch_batch_logic`) validators when present in blueprint
     const managedLogicPub = publishOptionalFromBlueprint("managed_logic.managed_logic");
     const cvsVaultPricerPub = publishOptionalFromBlueprint("cvs_vault_pricer.cvs_vault_pricer");
     const epochLogicPub = publishOptionalFromBlueprint("epoch_logic.epoch_logic");
@@ -564,7 +564,7 @@ export class CvsBlueprintRig {
     return this.publishScriptRef(cborHex, 2, ownerAddress);
   }
 
-  /** Instantiate `vault_mint(seed)` via pure-TS `@cvs/schemas` UPLC parameterization and register it. */
+  /** Instantiate `vault_mint(seed)` via `@cvs/schemas` `applyUplcParams` UPLC parameterization and register it. */
   instantiateVaultMint(seed: OutputReference): AppliedScript {
     const applied = applyVaultMint(this.blueprint, seed);
     this.scriptsByHash.set(applied.hash.toLowerCase(), applied);
@@ -572,7 +572,7 @@ export class CvsBlueprintRig {
     return applied;
   }
 
-  /** Instantiate `factory_mint(factorySeed, registryGuardHash)` via pure-TS `@cvs/schemas` and register it. */
+  /** Instantiate `factory_mint(factorySeed, registryGuardHash)` via `@cvs/schemas` `applyUplcParams` UPLC parameterization and register it. */
   instantiateFactoryMint(factorySeed: OutputReference): AppliedScript {
     const applied = applyFactoryMint(this.blueprint, factorySeed, this.registryGuardHash);
     this.scriptsByHash.set(applied.hash.toLowerCase(), applied);
@@ -580,7 +580,7 @@ export class CvsBlueprintRig {
     return applied;
   }
 
-  /** Instantiate `cip113_issuance(vaultId)` via pure-TS `@cvs/schemas` and register it. */
+  /** Instantiate `cip113_issuance(vaultId)` via `@cvs/schemas` `applyUplcParams` UPLC parameterization and register it. */
   instantiateCip113Issuance(vaultId: Hash28): AppliedScript {
     const applied = applyCip113Issuance(this.blueprint, vaultId);
     this.scriptsByHash.set(applied.hash.toLowerCase(), applied);
@@ -588,7 +588,7 @@ export class CvsBlueprintRig {
     return applied;
   }
 
-  /** Instantiate `pull_oracle_valuation(threshold, committeePubKeys)` via pure-TS `@cvs/schemas` and register it. */
+  /** Instantiate `pull_oracle_valuation(threshold, committeePubKeys)` via `@cvs/schemas` `applyUplcParams` UPLC parameterization and register it. */
   instantiatePullOracleValuation(
     threshold: bigint,
     committeePubKeys: readonly HexString[],
