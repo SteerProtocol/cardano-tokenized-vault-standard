@@ -1,6 +1,6 @@
 # CVS-SYNC: Synchronous ERC-4626 Vault Specification (CVS-WIRE-3)
 
-**Status:** Normative Draft v3.4 (Unified `owed_fees` Final Pre-Implementation Baseline)  
+**Status:** Normative Specification — CVS-3 (CVS-WIRE-3)  
 **Wire Version:** `CVS-WIRE-3` (`magic = 0x43545653`, `wire_version = 3`)  
 **Core Dependency:** [CVS-CORE.md](./CVS-CORE.md) | [wire.cddl](./vectors/wire.cddl)  
 **Companion Specs:** [CVS-ASYNC.md](./CVS-ASYNC.md) | [CVS-MANAGED.md](./CVS-MANAGED.md) | [CVS-ECOSYSTEM.md](./CVS-ECOSYSTEM.md)
@@ -145,7 +145,7 @@ sync_logic_redeemer = #6.121([
 1. **`state_guard` (Thin Spend Guard — 1-to-1 Anti-Hijack Binding):**
    - Enforces Role-Before-Datum Dispatch: verifies the spent input (`own_out_ref`) carries `1 (P, "STATE")` before decoding `StateDatum`.
    - Locates `ConfigDatum` carrying `1 (P, "CONFIG")` at `Script(config.modules.config_guard)` strictly exclusively in `tx.reference_inputs` (or `tx.inputs` ONLY when delegating to `lifecycle_logic` for `ExecuteUpdate` / `FinalizeClose`, rejecting Conway PV10 overlap!) and verifies `config.modules.state_guard == own_hash`.
-   - Decodes `GuardRedeemer::DelegateToLogic(h)` (tag `0`), verifies `h` matches one of the **6 state-operating logic modules** enumerated in `ConfigDatum.modules` (`lifecycle_logic`, `admin_logic`, `sync_logic`, `batch_logic`, `managed_logic`, `epoch_logic` — never `claim_script`; for sync: `modules.sync_logic == Some(h)`), and verifies `Script(h)` is present in `tx.withdrawals`.
+   - Decodes `GuardRedeemer::DelegateToLogic(h)` (tag `0`), verifies `h` matches one of the **6 state-operating logic modules** enumerated in `ConfigDatum.modules` (`lifecycle_logic`, `admin_logic`, `sync_logic`, `batch_logic` [binding `batch_logic` for Tier-1 full-fill vaults or the separate global validator `epoch_batch_logic` (`14,992 B`) for Tier-2 pro-rata epoch vaults], `managed_logic`, `epoch_logic` — never `claim_script`; for sync: `modules.sync_logic == Some(h)`), and verifies `Script(h)` is present in `tx.withdrawals`.
    - **Mandatory 1-to-1 Redeemer Binding ([CVS-CORE.md §2.1](./CVS-CORE.md), [wire.cddl §5](./vectors/wire.cddl)):** Reads `tx.redeemers[Withdraw(Script(h))]` and enforces the uniform state-logic prefix:
      $$\text{redeemer\_fields}[2] == P \quad (\texttt{vault\_id}) \qquad \land \qquad \text{redeemer\_fields}[3] == \text{own\_out\_ref} \quad (\texttt{state\_input\_ref})$$
      This eliminates cross-vault delegation hijack where an attacker spends Vault B's `StateDatum` alongside Vault A's valid `sync_logic` withdrawal.
@@ -196,7 +196,7 @@ Before dispatching `SyncOp` variants `0..3`:
    - **`ManagedVault`:** Requires `state_in.managed == Some(ms)`. Verify Valuation v1 `PortfolioNAV` (§5) to obtain $E_0$:
      - **Mode 1 (`OnChainSnapshot(state_input_ref)`):** $E_0 = \text{claim.net\_equity}$.
      - **Mode 2 (`StrategyNonceExternal(ms.strategy_nonce)`):** $E_0 = \text{state\_in.idle\_assets} + \text{claim.net\_equity}$ (**NEVER** subtract `ms.liabilities` a second time—external liabilities are already deducted inside `claim.net_equity = claim.gross_assets - claim.total_liabilities`).
-   - **Strict Anchor Preservation (Anti-Salami Fix):** `sync_logic` MUST **NEVER** mutate `state.managed` (`state_out.managed == state_in.managed` verbatim — preserving `ms.strategy_nonce`, `ms.deployed_value`, `ms.liabilities`, `ms.nav_anchor_num`, `ms.nav_anchor_den`, and `ms.position_slots` strictly unchanged!), keeping the managed sub-block anchored to the last `CheckpointNAV` / `SetHealth(Healthy)` / `Recapitalize` / strategy action.
+   - **Strict Anchor Preservation:** `sync_logic` MUST **NEVER** mutate `state.managed` (`state_out.managed == state_in.managed` verbatim — preserving `ms.strategy_nonce`, `ms.deployed_value`, `ms.liabilities`, `ms.nav_anchor_num`, `ms.nav_anchor_den`, and `ms.position_slots` strictly unchanged), keeping the managed sub-block anchored to the last `CheckpointNAV` / `SetHealth(Healthy)` / `Recapitalize` / strategy action.
    - **True Per-Share Virtual NAV Circuit Breaker (`ManagedVault`, ops `0..3`):**
      Let $\text{owed}_0 = \text{fs.owed\_fees}$ if `state_in.fees == Some(fs)` else `0`, pre-fee holder equity $E_{\text{hold},0} = E_0 - \text{owed}_0$, and $S_0 = \text{state\_in.economic\_supply}$.
      If `max_nav_deviation_bps > 0` and $S_0 > 0$:
@@ -376,7 +376,7 @@ Every `sync_logic` transition MUST enforce on `state_out` at `tx.outputs[state_o
 
 ## 4. Normative ERC-4626 Limit Functions (`maxDeposit`, `maxMint`, `maxWithdraw`, `maxRedeem`)
 
-Unlike legacy implementations that returned `unknown` for `maxMint`, `maxWithdraw`, and `maxRedeem`, CVS-3 defines **exact, total, $O(1)$ closed-form, deterministic** limit functions matching on-chain `sync_logic` acceptance boundaries to the single base unit under the unified `owed_fees` model.
+CVS-3 defines **exact, total, $O(1)$ closed-form, deterministic** limit functions matching on-chain `sync_logic` acceptance boundaries to the single base unit under the unified `owed_fees` model.
 
 ### 4.1 Shared Pre-Computation (At Query Time $t_{\text{now}}$)
 
@@ -448,7 +448,7 @@ Returns the exact maximum `exact_shares` accepted by `SyncOp::Redeem` for a hold
 5. **Zero-Output Boundary Check:** If $s^* == 0$ or `quote_redeem(s*).a_net == 0`, return **`0`**; else return **$s^*$**.
 
 > **Insolvent Wipeout Limit (`maxWipeoutRedeem(owner_shares)` via `admin_logic` Tag `4`):**  
-> When `state.health == Insolvent` or `Closing(_, True)` (or `Closing(t, False)` with $t_{\text{now}} \ge t$ and `quote_redeem(S).a_net == 0`), normal `sync_logic` exits (`maxWithdraw`, `maxRedeem`) return `0`. Off-chain SDKs and `@cvs/indexer` expose `maxWipeoutRedeem` targeting **`admin_logic::InsolventWipeoutRedeem`** ([CVS-CORE.md §6.3](./CVS-CORE.md)), which is universally available on **all** vaults regardless of `modules.sync_logic` and returns $\min(s_{\text{bal}}, S_0)$ when eligible (and `state.sequence < U`), else `0`.
+> When `state.health == Insolvent` or `Closing(_, True)` (or `Closing(t, False)` with $t_{\text{now}} \ge t$ and `(e_hold <= 0 || quote_redeem(S).a_net == 0)`), normal `sync_logic` exits (`maxWithdraw`, `maxRedeem`) return `0`. Off-chain SDKs and `@cvs/indexer` expose `maxWipeoutRedeem` targeting **`admin_logic::InsolventWipeoutRedeem`** ([CVS-CORE.md §6.3](./CVS-CORE.md)), which is universally available on **all** vaults regardless of `modules.sync_logic` and returns $\min(s_{\text{bal}}, S_0)$ when eligible (and `state.sequence < U`), else `0`.
 
 > **Conformance Equivalence & Binary-Search Verification Note:**  
 > For any returned value $v > 0$, executing the corresponding `SyncOp` at $v$ MUST succeed and executing at $v + 1$ MUST fail. When cross-checking closed-form outputs against a 128-bit binary search, implementations MUST apply binary search **ONLY to the monotonic upper-bound predicate** (ignoring lower-bound zero-output floors such as `s_out > 0` / `a_net > 0`, which are non-monotonic near `0`, and checking the zero-output floor once at the resulting candidate $v^*$), AND for `maxWithdraw` / `maxRedeem` MUST **check full exit $s = S$ separately whenever $s_{\text{bal}} \ge S$** (because post-exit solvency $E' > 0 \lor (E' == 0 \land S' == 0)$ is discontinuous at $s = S$: partial exits with $E' == 0, S' > 0$ fail while a full exit with $E' == 0, S' == 0$ succeeds).

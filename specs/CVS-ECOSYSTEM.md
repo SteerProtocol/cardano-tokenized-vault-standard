@@ -1,8 +1,8 @@
 # CVS-ECOSYSTEM: Factory/Registry, Token Standards, Off-Chain SDK & Indexer Specification (CVS-WIRE-3)
 
-**Status:** Normative Draft v3.4 (Unified `owed_fees` Final Pre-Implementation Baseline)  
+**Status:** Normative Specification — CVS-3 (CVS-WIRE-3)  
 **Wire Version:** `CVS-WIRE-3` (`magic = 0x43545653`, `wire_version = 3`)  
-**Canonical Schema:** [wire.cddl](./vectors/wire.cddl) | [CVS-CORE.md](./CVS-CORE.md)
+**Canonical Schema:** [wire.cddl](./vectors/wire.cddl) | [CVS-CORE.md](./CVS-CORE.md) | [cvs-api-v1.yaml](./openapi/cvs-api-v1.yaml)
 
 ---
 
@@ -11,13 +11,13 @@
 `CVS-ECOSYSTEM` specifies the surrounding on-chain and off-chain infrastructure that makes `CVS-CORE` vaults discoverable, wallet-compatible, compliance-capable, safe to sign, and fast to index without introducing central monopolies or heavy runtime dependencies:
 
 1. **Per-Protocol / Curator Factory & Registry Blueprint (§2):** Open, contention-free vault deployment registries with anti-spoofing `deployer` authorization, $O(1)$ chain-tip discovery, and full permissionless standalone support.
-2. **CIP-68 `(333)` & CIP-25 v2 Metadata Standard (§3):** Canonical fungible share metadata (`logo` primary, immutable `decimals` & CVS identity keys), governed updates at `metadata_guard`, `admin_logic::InitializeVault` (Tag `8`) genesis validation, and CIP-25 v2 binary-key emission.
+2. **CIP-68 `(333)` & CIP-25 v2 Metadata Standard (§3):** Canonical fungible share metadata (`logo` primary, immutable `decimals` & CVS identity keys), governed updates at `metadata_guard`, `config_guard.withdraw(InitVaultRedeemer)` genesis validation, and CIP-25 v2 binary-key emission.
 3. **CIP-113 Programmable Token Integration (§4):** Real `cardano-foundation/cip113` architecture supporting both CIP-113 regulated underlying assets (`underlying_cip113: option<cip113_protocol_ref>`) with strict companion custody/escrow conservation AND `Cip113Programmable` vault shares under a separate CIP-113 `share_policy` (`issuance_mint` -> `issuance_logic`), plus frozen/blacklisted receiver isolation on async settlement.
 4. **Off-Chain SDK (`@cvs/*`), Blaze Reference Adapter & Generalized Conway Wallet-Effects Verifier (§5):** Clean publishable ESM packages, exact `CVS-WIRE-3` CBOR rules, provider-agnostic transaction assembly with `@blaze-cardano/sdk`, and hardened Conway pre-signing verification.
-5. **DB-Backed Indexer & NAV Server (`@cvs/indexer` — OpenAPI `v1`) (§6):** Scoped streaming Ogmios/Oura ingestion, exponential intersection locators, bounded `k = 2160` rollback undo logs, complete normalized SQLite/PostgreSQL schema (`factory_registries`, `share_utxos`, `cip113_custody_utxos`, historical guard tracking), and coherent multi-query HTTP API.
+5. **DB-Backed Indexer & NAV Server (`@cvs/indexer` — OpenAPI `v1`, [cvs-api-v1.yaml](./openapi/cvs-api-v1.yaml)) (§6):** Scoped streaming Ogmios/Oura ingestion, exponential intersection locators, bounded `k = 2160` rollback undo logs, complete 16-table normalized SQLite/PostgreSQL schema (`factory_registries`, `share_utxos`, `cip113_custody_utxos`, `nav_snapshot_deps`, `spent_nav_dep_utxos`, historical guard tracking), and coherent multi-query HTTP API.
 6. **Adapter Boundary Policy (§7):** Strict quarantine of protocol-specific adapters outside core packages and CI.
 
-All constructor tags, field orders, byte lengths, and domain constants in this document normatively follow [wire.cddl](./vectors/wire.cddl) and [CVS-CORE.md](./CVS-CORE.md) 100% verbatim.
+All constructor tags, field orders, byte lengths, and domain constants in this document normatively follow [wire.cddl](./vectors/wire.cddl), [schema.json](./vectors/schema.json), [math-vectors.json](./vectors/math-vectors.json), and [CVS-CORE.md](./CVS-CORE.md) verbatim.
 
 ---
 
@@ -29,7 +29,7 @@ CVS-3 explicitly rejects a single global factory monopoly. Any protocol, DAO, in
 
 | Component | Parameterization | Role |
 |---|---|---|
-| **`factory_mint(factory_seed: OutRef)`** | Parameterized ONLY by one-shot `factory_seed` | Per-curator minting policy $F = \text{hash}(\text{factory\_mint}(\text{factory\_seed}))$. Mints `1 (F, "REGISTRY")` at genesis, mints `1 (F, vault_id)` per registered vault (enforcing `registry.deployer` when `Some`), and permits burning `-1 (F, vault_id)` ONLY on `FinalizeClose` alongside `-1 (vault_id, "STATE") && -1 (vault_id, "CONFIG")`. |
+| **`factory_mint(factory_seed: OutputReference, registry_guard_hash: ByteArray)`** | Parameterized by 2 args: one-shot `factory_seed` and `registry_guard_hash` | Per-curator minting policy $F = \text{hash}(\text{factory\_mint}(\text{factory\_seed}, \text{registry\_guard\_hash}))$. Mints `1 (F, "REGISTRY")` at genesis locked to `Script(registry_guard_hash)`, mints `1 (F, vault_id)` per registered vault (enforcing `registry.deployer` when `Some`), and permits burning `-1 (F, vault_id)` ONLY on `FinalizeClose` alongside `-1 (vault_id, "STATE") && -1 (vault_id, "CONFIG")`. |
 | **`registry_guard`** | Unparameterized (global shared ref script) | Locks `RegistryDatum` (Tag `4`, `#6.125`) carrying `1 (F, "REGISTRY")`. Authorizes `UpdateTemplates`, `RotateAdmin`, and `RotateDeployer` strictly via `registry.admin` (`RoleAuth`). |
 
 **Domain Constant ([wire.cddl](./vectors/wire.cddl)):**
@@ -42,7 +42,7 @@ CVS-3 explicitly rejects a single global factory monopoly. Any protocol, DAO, in
 #6.121([registry_output: uint])
 ```
 
-Creates a new curator `FactoryRegistry` UTxO in a single one-shot transaction. `factory_mint(factory_seed)` MUST enforce:
+Creates a new curator `FactoryRegistry` UTxO in a single one-shot transaction. `factory_mint(factory_seed, registry_guard_hash)` MUST enforce:
 
 1. **One-Shot Seed Consumption:** `factory_seed` appears in `tx.inputs`.
 2. **Exact Mint:** Under policy $F$, `tx.mint` mints strictly `1 (F, "REGISTRY")` and zero other asset names.
@@ -201,7 +201,7 @@ Keys in `metadata_map` are UTF-8 encoded `ByteArray`s (values `> 64` bytes MUST 
 
 | Key (UTF-8) | Plutus Data Type | Requirement | Description |
 |---|---|---|---|
-| `name` | `ByteArray` (UTF-8) | **REQUIRED** | Human-readable vault share name (e.g., `"Steer ADA Yield Vault"`). |
+| `name` | `ByteArray` (UTF-8) | **REQUIRED** | Human-readable vault share name (e.g., `"Example ADA Yield Vault"`). |
 | `ticker` | `ByteArray` (UTF-8) | **REQUIRED** | Short uppercase share ticker (e.g., `"svADA"`). |
 | `decimals` | `Int` (`0..18`) | **REQUIRED (Immutable)** | Display decimal places for share quantities. **Locked immutable** after genesis to block $10^{12}\times$ decimal-spoofing attacks. |
 | `description` | `ByteArray` (UTF-8) | **REQUIRED** | Concise vault strategy / share description. |
@@ -227,7 +227,7 @@ metadata_action =
   1. Extract `(P, 0x000643b0 ++ label)` from the spent input (Role-Before-Datum).
   2. Locate `ConfigDatum` carrying `1 (P, "CONFIG")` at `Script(config.modules.config_guard)` in `tx.reference_inputs` (verifying `config.modules.metadata_guard == own_hash`).
   3. Require `config.governance.metadata_authority == Some(auth)` and `verify_role_auth(auth, tx)`. (If `metadata_authority == None`, updates are **permanently rejected** — metadata is immutable.)
-  4. Verify `tx.outputs[metadata_output]` returns `1 (P, 0x000643b0 ++ label)` to `Script(metadata_guard)` with inline datum `Constr 0 [metadata_map', 1, extra']` (canonical `extra' = Constr 0 []` when unused), preserving **all six immutable keys**:
+  4. Enforce `zero_vault_mint` (no vault mint/burn during metadata updates), and verify `tx.outputs[metadata_output]` preserves the **exact input address** (`out.address == own_in.output.address`, preserving both `Script(metadata_guard)` and any stake credential), has **`out.reference_script == None`**, carries exact `1 (P, 0x000643b0 ++ label)` (and zero other non-ADA tokens), and carries a structurally valid **duplicate-key-free** inline datum `Constr 0 [metadata_map', 1, extra']` (canonical `extra' = Constr 0 []` when unused), preserving **all six immutable keys**:
      - **`decimals`** (preventing compromised metadata keys from spoofing display scale by $10^{12}\times$), AND
      - the five CVS-3 identity keys (`cvs_standard`, `vault_id`, `underlying_policy`, `underlying_name`, `factory_policy`).
   5. Verify required mutable keys (`name`, `ticker`, `description`, `logo`) remain present in `metadata_map'`.
@@ -245,7 +245,7 @@ Because the CIP-67 `(333)` fungible prefix `0x0014df10` contains byte `0xdf` —
   721: {
     h'<28-byte-policy-id>': {
       h'<raw-binary-asset-name>': {         ; e.g., h'000643b0' || label OR h'0014df10' || label
-        "name":        "Steer ADA Yield Vault",
+        "name":        "Example ADA Yield Vault",
         "ticker":      "svADA",
         "decimals":    6,
         "image":       "ipfs://...",        ; Chunked array ["ipfs://...", "..."] if > 64 bytes
@@ -307,10 +307,10 @@ Because [CVS-CORE.md §1.1](./CVS-CORE.md) prohibits blanket `tx.withdrawals == 
      (on `FinalizeClose`, replaced by grief-proof `verify_cip113_companion_sweep`: `sum_in_u >= idle_assets && sum_in_ada > 0 && sum_out == 0`).
   3. **Zero-Delta Withdrawal Prohibition & Normative Carve-Outs ([CVS-CORE.md §4.2](./CVS-CORE.md)):** `Withdraw(Script(P)) = 0` is **strictly forbidden** whenever `terms.underlying_cip113 == None` or $\Delta_{\text{u}} == 0$ (blocking attacks that trigger `Withdraw(Script(P))` during zero-underlying-delta transitions such as `SetPause`, `TopUpReserve`, `CheckpointNAV` without `ClaimUnderlying`, or `a_out == 0` wipeouts to manipulate companion UTxOs), **EXCEPT** on:
      - **`lifecycle_logic::FinalizeClose`:** permits `Withdraw(Script(P)) = 0` when $\Delta_{\text{u}} == 0$ so the residual companion UTxO sweeps cleanly to `sweep_output` alongside `UnRegCert(Script(P))` in the same Conway transaction (where withdrawals execute before certificates); and
-     - **`managed_logic` ops `0..3` (`Allocate`, `Unwind`, `Harvest`, `Rebalance`):** permits `Withdraw(Script(P)) = 0` when $\Delta_{\text{u}} == 0$ to move CIP-113 Tier-1 receipt tokens held at `Address(Script(pl_base), Some(Inline(Script(P))))` (still enforcing exact underlying delta $\Delta_{\text{u}}$ and `V_custody_out(ADA) >= V_custody_in(ADA)`).
+     - **`managed_logic` Tier-1 receipt burn/swap operations `Unwind(None, _)` and `Rebalance` only (`receipt_mode == 0`, `allow_zero_delta_withdraw = True`):** permits `Withdraw(Script(P)) = 0` when $\Delta_{\text{u}} == 0$ to move CIP-113 Tier-1 receipt tokens held at `Address(Script(pl_base), Some(Inline(Script(P))))` (still enforcing exact underlying delta $\Delta_{\text{u}}$ and `V_custody_out(ADA) >= V_custody_in(ADA)`). Zero-delta `Withdraw(Script(P))` is **strictly forbidden** on `Allocate`, `Harvest`, `Unwind(Some(_), _)`, and `CheckpointNAV`.
   4. **CIP-113 Global Coordination:** Every transaction spending a companion custody UTxO includes `Withdraw(Script(P)) = 0` (`VaultWithdrawRedeemer`) + `Withdraw(Script(ref.programmable_logic_global)) = 0` + the token's transfer substandard withdrawal + required `protocol_params` / `RegistryNode` reference inputs.
 
-#### 2. Request & Claim Escrow Datums & Conservation (Fixing Total-Drain & Orphaned-Escrow Exploits!)
+#### 2. Request & Claim Escrow Datums & Conservation (Global Conservation & Anti-Orphaning)
 Because `request_guard` and `claim_script` are globally shared scripts across all users and vaults, a naive "minimal withdraw handler" checking only that *some* datum UTxO is spent would allow an attacker to pair a trivial 1-ADA request/claim of their own with **every victim's** CIP-113 escrow UTxO at `Address(Script(pl_base), Some(Inline(Script(own_hash))))` and drain 100% of escrowed CIP-113 funds in one transaction. Conversely, if a paired `RequestDatum` UTxO is spent alone during `ExpiryRefund` or `CancelRequest`, an escrow UTxO carrying only an `OutRef` pointer would become permanently orphaned.
 
 CVS-3 **eliminates both exploits completely** via canonical companion escrow datums (`RequestEscrowDatum` Tag `6` and `ClaimEscrowDatum` Tag `7`), typed `RequestWithdrawRedeemer` dispatch, and strict global escrow conservation in BOTH `request_guard.withdraw` and `claim_script.withdraw`:
@@ -349,7 +349,7 @@ CVS-3 **eliminates both exploits completely** via canonical companion escrow dat
        - **Unified Carry-ADA Pool (aligned with [CVS-ASYNC.md §4.6](./CVS-ASYNC.md)):** During `batch_logic` settlement, each paired escrow's `offered` CIP-113 tokens flow into the validated settlement outputs (vault PLB custody, burned/netted shares, `ClaimEscrowDatum` / `DirectDelivery` outputs, or Tier-2 remainder `RequestEscrowDatum`), while its companion ADA $V_e(\text{ADA})$ joins the entry's **unified carry pool**:
          $$P_{\text{ada}} = \text{carry\_lovelace} + V_e(\text{ADA}) + \text{topup\_lovelace}$$
          which funds the user's resulting `ClaimDatum` + paired `ClaimEscrowDatum` outputs (or `DirectDelivery` output, and any Tier-2 pro-rata remainder `RequestDatum` + `RequestEscrowDatum` split) cleanly without double-counting or stranding $V_e(\text{ADA})$.
-     - **`claim_script.withdraw` (`ClaimLogicRedeemer`):** Every spent `ClaimEscrowDatum` input $e$ MUST pair 1-to-1 via `(e.out_ref.tx_id, e.claim_output_index) == entry.claim_ref && e.request_ref == claim.request_ref` to a validated `ClaimDatum` input in `entries` (any unmatched escrow input fails the tx), and 100% of combined `V_claim + V_esc + entry.topup_lovelace` (including `claim.economic_quantity`) MUST arrive at `claim.receiver` in the validated `entry.receiver_output` carrying `InlineDatum(entry.claim_ref)`.
+     - **`claim_script.withdraw` (`ClaimLogicRedeemer`):** Every spent `ClaimEscrowDatum` input $e$ MUST pair 1-to-1 via `(e.out_ref.tx_id, e.claim_output_index) == entry.claim_ref && e.request_ref == claim.request_ref` to a validated `ClaimDatum` input in `entries` (any unmatched escrow input fails the tx). Conversely (reverse anti-orphaning guard), for every validated `ClaimDatum` input `c` in `entries`, whenever `V_claim(claim.asset) < claim.economic_quantity`, `claim_script.withdraw` MUST require its unique paired `ClaimEscrowDatum` input `e_c` to be co-spent in `tx.inputs` (preventing standalone delivery of a CIP-113 `ClaimDatum` from permanently orphaning its paired `ClaimEscrowDatum`). Across every entry, 100% of combined `V_claim + V_esc + entry.topup_lovelace` (including `claim.economic_quantity`) MUST arrive at `claim.receiver` in the validated `entry.receiver_output` carrying `InlineDatum(entry.claim_ref)`.
 3. **Conway `publish` Hardening:** Both `request_guard` and `claim_script` implement `publish(_redeemer, _cert, _tx) { False }` ([CVS-CORE.md §2.3](./CVS-CORE.md)) so their registered stake credentials can never be deregistered or poisoned with staking rewards.
 4. **Custody Script Allowlisting:** For CIP-113 assets enforcing sender/receiver allowlists, the issuer allowlists `Script(vault_id)`, `Script(request_guard)`, and `Script(claim_script)`.
 
@@ -365,7 +365,7 @@ CVS-3 therefore uses a **separate CIP-113 `share_policy`** ([wire.cddl §1](./ve
   label:                 share_label,
   share_policy:          hash28,              ; Separate CIP-113 issuance_mint(pl_base, issuance_logic) policy!
   protocol:              cip113_protocol_ref,
-  issuance_logic:        hash28,              ; cvs_substandard_issue_logic withdraw-zero (invoked on mint/burn)
+  issuance_logic:        hash28,              ; Spec role cvs_substandard_issue_logic (reference validator: cip113_issuance)
   transfer_validator:    hash28,              ; Substandard transfer_logic_script (invoked on PLB spends)
   third_party_validator: option<hash28>       ; Optional third_party_transfer_logic_script
 ])
@@ -378,8 +378,8 @@ CVS-3 therefore uses a **separate CIP-113 `share_policy`** ([wire.cddl §1](./ve
 
 2. **Mint / Burn Flow (`issuance_mint` -> `issuance_logic`, NOT `transfer_validator`!):**
    - On every transaction with non-zero share supply delta ($\Delta S \neq 0$) in `sync_logic`, `batch_logic`, `admin_logic::CollectFees(ClaimFeeShares)` (`DirectCustody`), `admin_logic::InsolventWipeoutRedeem`, and `managed_logic::CheckpointNAV(Some(ClaimFeeShares))` (NOT `lifecycle_logic::ExecuteUpdate` or `epoch_logic::LockEpochReady`, which accrue fees purely into `FeeState.owed_fees` and never mint shares!):
-     - `tx.mint[share_policy]` executes CIP-113's `issuance_mint(pl_base, issuance_logic)`, which verifies minted outputs target `Script(protocol.programmable_logic_base)` and invokes **`Withdraw(Script(issuance_logic)) = 0`** (`cvs_substandard_issue_logic`).
-     - **`issuance_logic` (`cvs_substandard_issue_logic`, parameterized by `vault_id` $P$):**
+     - `tx.mint[share_policy]` executes CIP-113's `issuance_mint(pl_base, issuance_logic)`, which verifies minted outputs target `Script(protocol.programmable_logic_base)` and invokes **`Withdraw(Script(issuance_logic)) = 0`** (spec role `cvs_substandard_issue_logic`, implemented by the reference validator **`cip113_issuance`**).
+     - **`issuance_logic` (spec role `cvs_substandard_issue_logic`; reference validator `cip113_issuance`, parameterized by `vault_id` $P$):**
        - **Cryptographic `ConfigDatum` Binding:** MUST project `ConfigDatum` (`terms.share_profile == Cip113Programmable { share_policy, issuance_logic == own_hash }`) so unbound or `Cip68Default` vaults can never spoof `issuance_logic`.
        - **Genesis CIP-113 `RegistryInsert` Path:** When `1 (P, "STATE")` is NOT spent in `tx.inputs`, reads `ConfigDatum` from `tx.outputs` and permits atomic CIP-113 `RegistryNode` insertion during `InitializeVault` ONLY when **`tx.mint[P]["STATE"] == +1 && tx.mint[P]["CONFIG"] == +1 && tx.mint[share_policy] == empty`** (guaranteeing strictly zero tokens minted under `share_policy` at genesis).
        - **Normal Supply Updates:** When `1 (P, "STATE")` IS spent in `tx.inputs`, reads `ConfigDatum` strictly from `tx.reference_inputs` (rejecting PV10 overlap) and enforces `tx.mint[P]["STATE"] == 0` (defense-in-depth rejection on `FinalizeClose`!).
@@ -405,66 +405,79 @@ In regulated vaults, a user's `receiver` address (`Address(Script(pl_base), Some
 
 ## 5. Off-Chain SDK Architecture (`@cvs/*`), Blaze Adapter & Conway Verifier
 
-### 5.1 Publishable Package Graph
+### 5.1 Workspace Package Graph (10 Packages: 9 Publishable + Private `@cvs/testing`)
 
-All public SDK packages ship as clean dual-typed **ESM (`.js` + `.d.ts`)** modules with strict separation between pure zero-WASM portable libraries, transaction assembly, HTTP clients, and operational keepers:
+All publishable SDK and adapter packages ship as dual-typed **ESM (`.js` + `.d.ts`)** modules with strict separation between pure zero-WASM portable libraries (`@cvs/core`, `@cvs/client`), blueprint/codec packages (`@cvs/schemas`), transaction & operational packages (`@cvs/tx`, `@cvs/indexer`, `@cvs/keeper`, `@cvs/deploy`), and isolated protocol adapters (`@cvs/adapter-liqwid`, `@cvs/adapter-sundaeswap-v4`):
 
 ```text
-  @cvs/core          (STRICT: pure TS, 0 Node globals, 0 WASM — browser/edge/Node)
+  @cvs/core                  (STRICT: pure TS, 0 Node globals, 0 WASM — browser/edge/Node)
      ▲
-     ├── @cvs/schemas     (STRICT: 0 Node globals, 0 WASM — CVS-WIRE-3 codecs & blueprint loader)
+     ├── @cvs/schemas        (0 Node globals; @lucid-evolution/uplc WASM for UPLC parameterization)
      │      ▲
-     │      └── @cvs/tx        (TxAdapter port, Blaze ref adapter [delegated ExUnits], Conway Verifier)
-     │             ▲
-     ├── @cvs/client      (STRICT: 0 Node globals, 0 WASM — browser/edge-safe OpenAPI v1 client)
-     │      ▲      │
+     │      ├── @cvs/tx      (TxAdapter port, Blaze ref adapter [delegated ExUnits], presets, Verifier)
+     │      │      ▲
+     │      │      ├── @cvs/indexer            (Ogmios ChainSync, 16-table SQLite/PG, OpenAPI v1 server)
+     │      │      ├── @cvs/deploy             (idempotent deployment orchestrator, manifest verifier, CLI)
+     │      │      ├── @cvs/adapter-liqwid     (isolated Liqwid V2 qToken reference adapter)
+     │      │      └── @cvs/adapter-sundaeswap-v4 (isolated SundaeSwap V4 CLMM Tier-2 reference adapter)
+     │      │
+     ├── @cvs/client         (STRICT: pure TS, 0 Node globals, 0 WASM — browser/edge OpenAPI v1 client)
+     │      ▲      ▲
      │      └───┬──┘
-     │          └── @cvs/keeper   (batch packer, pull-oracle NAV, claim/expiry/harvest runner)
+     │          └── @cvs/keeper   (async batch packer, Tier-2 epoch keeper, NAV publisher, claim/harvest daemon)
      │
-     └── @cvs/testing     (private: 2-phase UPLC evaluator, Aiken-vs-TS parity, ephemeral node)
+     └── @cvs/testing        (private: native aiken tx simulate UPLC harness, Aiken-vs-TS parity, spec-drift)
 ```
 
 ### 5.2 Package Responsibilities & Constraints
 
 1. **`@cvs/core` (Strict Zero-Node-Globals, Zero-WASM):**
    - MUST NOT import Node built-ins (`fs`, `path`, `crypto`, `Buffer`, `process`) or WASM modules; MUST execute identically in browsers, Cloudflare Workers/Deno/Bun, and Node.js.
-   - **128-Bit Exact Math:** Implements all [CVS-CORE.md §4–§5](./CVS-CORE.md) equations in native `BigInt` with explicit range checks (`UQty` $\in [0, 2^{128}-1]$, `SQty` $\in [-(2^{128}-1), 2^{128}-1]$): `convertToSharesDown/Up`, `convertToAssetsDown/Up`, `feeRaw`, `feeTotal`, `previewDeposit`, `previewMint`, `previewWithdraw`, `previewRedeem`, zero-griefing remainder-preserving management fee + virtual-offset HWM accrual into unified `FeeState.owed_fees` + bulk `FeeClaimMode` (`0: ClaimUnderlying` / `1: ClaimFeeShares` ceil-settled) + re-entry bootstrap ratchet, `InsolventWipeoutRedeem`, and NAV-vs-liquidity `maxDeposit`/`maxMint`/`maxWithdraw`/`maxRedeem`.
+   - **128-Bit Exact Math:** Implements all [CVS-CORE.md §4–§5](./CVS-CORE.md) equations in native `BigInt` with explicit range checks (`UQty` $\in [0, 2^{128}-1]$, `SQty` $\in [-(2^{128}-1), 2^{128}-1]$): `convertToSharesDown/Up`, `convertToAssetsDown/Up`, `feeRaw`, `feeTotal`, `previewDeposit`, `previewMint`, `previewWithdraw`, `previewRedeem`, zero-griefing remainder-preserving management fee + virtual-offset HWM accrual into unified `FeeState.owed_fees` + bulk `FeeClaimMode` (`0: ClaimUnderlying` / `1: ClaimFeeShares` ceil-settled) + re-entry bootstrap ratchet, `InsolventWipeoutRedeem`, and NAV-vs-liquidity `maxDeposit`/`maxMint`/`maxWithdraw`/`maxRedeem`/`maxWipeoutRedeem`.
    - **Canonical `CVS-WIRE-3` Iterative Bounded PlutusData CBOR Engine:**
      - Non-recursive (explicit stack) CBOR encoder/decoder enforcing configurable maximum nesting depth (`default: 64`) and maximum node count (`default: 8192`) to eliminate stack-overflow and CBOR-bomb DoS.
-     - **Canonical Constructor Tags:** `Constr 0..6` $\to$ `#6.121..#6.127`; **`Constr 7..127` $\to$ `#6.1280..#6.1400`** (`1280 + (t - 7)`, e.g., `admin_action` Tag `7` `Recapitalize` = `#6.1280([amount])`, `admin_action` Tag `8` `InitializeVault` = `#6.1281([...])`, and `claim_escrow_datum` Tag `7` = `#6.1280([...])`); `Constr t >= 128` $\to$ `#6.102([t, [...]])` (accepting `#6.102` on decode for any `t >= 0`).
+     - **Canonical Constructor Tags:** `Constr 0..6` $\to$ `#6.121..#6.127` (e.g., `admin_action` Tags `0..5` $\to$ `#6.121..#6.126` with `Recapitalize = Tag 5 / #6.126`, `lifecycle_action` Tags `0..1` $\to$ `#6.121..#6.122`, `init_vault_redeemer` = `#6.121([...])`); **`Constr 7..127` $\to$ `#6.1280..#6.1400`** (`1280 + (t - 7)`, e.g., `claim_escrow_datum` Tag `7` = `#6.1280([...])`); `Constr t >= 128` $\to$ `#6.102([t, [...]])` (accepting `#6.102` on decode for any `t >= 0`).
      - **128-Bit / Arbitrary-Precision `big_int` Encoding:** Values in `[-2^64, 2^64 - 1]` use CBOR major types 0/1; values `>= 2^64` use **`#6.2(unsigned_be_bytes)`**; values `< -2^64` use **`#6.3(n_bytes)`** representing **`-1 - unsigned_be(n_bytes)`** (RFC 8949 negative bignum semantics).
      - **Bounded 64-Byte Chunks (`bounded_bytes`):** Byte strings `<= 64` bytes encode as definite-length byte strings; byte strings **`> 64` bytes MUST encode as indefinite-length CBOR chunks each `<= 64` bytes** (`0x5f ... 0xff`).
      - **Native Plutus V3 `Address`:** Encodes/decodes native `Address = Constr 0 [payment: Credential, stake: Option<StakeCredential>]` (`VerificationKey = 0`, `Script = 1`; `Inline = 0`; rejecting legacy `Pointer` stake references).
    - **Opaque-Body Recovery Projector:** Exposes `projectRequestRecovery(cbor)` (decodes ONLY `[magic, wire_version, recovery]` from `RequestDatum` Tag `2`, keeping `economic_body` raw opaque bytes) and `projectValuationClaims(cbor)` (decodes ONLY `[magic, wire_version, claims]` from `valuation_envelope`, never walking opaque `evidence`).
    - **Canonical Ordering:** Immutable typed models plus canonical Cardano comparator `compareOutRef` sorting by **`(tx_id_bytes lexicographic ASC, output_index integer ASC)`**.
 
-2. **`@cvs/schemas` (Strict Zero-Node-Globals, Zero-WASM):**
-   - Exact encoders/decoders for every `CVS-WIRE-3` datum (Tags `0..7`, including `request_escrow_datum` Tag `6` and `claim_escrow_datum` Tag `7` / `#6.1280`), every redeemer in **[wire.cddl §5.1–§5.10](./vectors/wire.cddl)** (including `request_withdraw_redeemer`, `vault_withdraw_redeemer`, `vault_publish_redeemer`, `admin_logic_redeemer` [incl. Tag `8` `InitializeVault`], `epoch_logic_redeemer`, `claim_logic_redeemer`, `config_action`, and `metadata_action`), `valuation_envelope`, and CIP-68 `(100)` metadata datum.
-   - CIP-57 `plutus.json` blueprint loader, script-hash verifier, and UPLC parameter application for `vault_mint(seed)`, `factory_mint(factory_seed)`, and `issuance_logic(vault_id)`.
-   - Golden vector verification suite validating CBOR byte-equality and math outputs against `vectors/wire.cddl`, `vectors/schema.json`, and `vectors/math-vectors.json`.
+2. **`@cvs/schemas` (Zero-Node-Globals; UPLC Parameterization via `@lucid-evolution/uplc`):**
+   - Exact encoders/decoders for every `CVS-WIRE-3` datum (Tags `0..7`, including `request_escrow_datum` Tag `6` and `claim_escrow_datum` Tag `7` / `#6.1280`), every redeemer in **[wire.cddl §5.1–§5.10](./vectors/wire.cddl)** (including `request_withdraw_redeemer`, `vault_withdraw_redeemer`, `vault_publish_redeemer`, `init_vault_redeemer` for `config_guard.withdraw`, `lifecycle_logic_redeemer` [`0: ExecuteUpdate`, `1: FinalizeClose`], `admin_logic_redeemer` [Tags `0..5`, with `Recapitalize = Tag 5 / #6.126`], `epoch_logic_redeemer`, `claim_logic_redeemer`, `config_action`, and `metadata_action`), `valuation_envelope`, and CIP-68 `(100)` metadata datum.
+   - CIP-57 `plutus.json` blueprint loader, script-hash verifier, and UPLC parameter application (via `@lucid-evolution/uplc` WASM) for `vault_mint(seed)`, `factory_mint(factory_seed, registry_guard_hash)`, `cip113_issuance(vault_id)`, and `pull_oracle_valuation(threshold, committee)`.
+   - Golden vector verification suite validating CBOR byte-equality and math outputs against [wire.cddl](./vectors/wire.cddl), [schema.json](./vectors/schema.json), and [math-vectors.json](./vectors/math-vectors.json).
 
 3. **`@cvs/tx`:**
    - **Provider-Agnostic `TxAdapter` Port:** Clean TypeScript interface abstracting UTxO lookup, protocol parameters, transaction assembly, **remote/provider ExUnits evaluation**, CIP-30/key signing, and submission. Third-party adapters (Mesh, Lucid Evolution, custom institutional signers) implement `TxAdapter` without modifying core builders.
-   - **Blaze (`@blaze-cardano/sdk`) Primary Reference Adapter:** Ships as the first-class reference `TxAdapter` implementation for transaction construction, **delegating ExUnits evaluation to the configured `TxAdapter` provider (e.g., Ogmios `evaluateTransaction`)** rather than bundling a WASM UPLC evaluator into `@cvs/core`, `@cvs/schemas`, or `@cvs/client`.
-   - **Shared Global Reference-Script Attachment:** Automatically resolves and attaches deployed global reference-script UTxOs for `state_guard`, `request_guard`, `claim_script`, `config_guard`, `metadata_guard`, `registry_guard`, `admin_logic`, and whichever optional withdraw-zero modules (`sync_logic`, `batch_logic`, `managed_logic`, `epoch_logic`), Valuation v1 scripts, and CIP-113 scripts (`pl_base`, `pl_global`, `issuance_logic`, `transfer_validator`) are active in the transaction.
-   - **Ergonomic Preset Builders & Conformance Tiers:** Exposes high-level vault deployment & transaction presets — **`cvs.presets.syncVault`** (`DirectCustody` sync ERC-4626), **`cvs.presets.asyncVault`** (lean full-fill async ERC-7540, with optional Pro-Rata Epoch upgrade), and **`cvs.presets.managedVault`** (`ManagedVault` + Hybrid Custody + Unified Valuation v1) — aligned with the three CVS-3 conformance tiers: **Level 1** (Core + CIP-68 + CIP-113), **Level 2** (`ManagedVault` + Valuation v1), and **Level 3** (Pro-Rata Epochs).
+   - **Blaze (`@blaze-cardano/sdk`) Primary Reference Adapter:** Ships as the first-class reference `TxAdapter` implementation for transaction construction, **delegating ExUnits evaluation to the configured `TxAdapter` provider (e.g., Ogmios `evaluateTransaction`)** rather than bundling a WASM UPLC evaluator into `@cvs/core` or `@cvs/client`.
+   - **Shared Global Reference-Script Attachment (All 14 Global Modules):** Automatically resolves and attaches deployed global reference-script UTxOs across all **14** unparameterized global validators (`state_guard`, `request_guard`, `claim_script`, `config_guard`, `metadata_guard`, `registry_guard`, `lifecycle_logic`, `admin_logic`, `sync_logic`, `batch_logic`, `epoch_batch_logic`, `managed_logic`, `epoch_logic`, `cvs_vault_pricer` — where Tier-1 full-fill async vaults bind `batch_logic` and Tier-2 pro-rata epoch vaults bind `epoch_batch_logic` [`14,992 B`] into `ConfigDatum.modules.batch_logic`), plus active parameterized Valuation v1 and CIP-113 scripts (`pl_base`, `pl_global`, `issuance_logic`, `transfer_validator`).
+   - **Ergonomic Preset Builders & Conformance Tiers:** Exposes high-level vault deployment & transaction presets — **`cvsPresets.syncVault`** (`DirectCustody` sync ERC-4626), **`cvsPresets.asyncVault`** (lean full-fill async ERC-7540, with optional Pro-Rata Epoch upgrade), and **`cvsPresets.managedVault`** (`ManagedVault` + Hybrid Custody + Unified Valuation v1) — aligned with the three CVS-3 conformance tiers: **Level 1** (Core + CIP-68 + CIP-113), **Level 2** (`ManagedVault` + Valuation v1), and **Level 3** (Pro-Rata Epochs).
    - **Zero User `fee_output` & Zero Min-ADA Fee Tax:** User `deposit`, `mint`, `withdraw`, `redeem`, and `batch` transactions emit **zero `fee_output` UTxO** and impose **zero min-ADA fee-output tax** on Cardano users — all entry, exit, management, and performance fees accrue purely inside `FeeState.owed_fees` and are claimed in bulk by the protocol via `FeeClaimMode` (`0: ClaimUnderlying` / `1: ClaimFeeShares`) on `admin_logic::CollectFees` or `managed_logic::CheckpointNAV`.
    - **Vault-Aware Coin Selection:** Preserves `storage_lovelace`, `carry_lovelace`, `settler_fee`, pure-ADA collateral isolation, and CIP-113 companion custody/escrow UTxOs while enforcing canonical `(tx_id_bytes lexicographic ASC, output_index integer ASC)` sorting of `tx.body.inputs` and `batch_logic_redeemer.entries`.
    - **Generalized Conway Pre-Signing Wallet-Effects Verifier (§5.3).**
 
 4. **`@cvs/client` (Strict Zero-Node-Globals, Zero-WASM):**
-   - Typed `fetch`-based HTTP client for `@cvs/indexer` OpenAPI `v1` (§6.3).
+   - Typed `fetch`-based HTTP client for `@cvs/indexer` OpenAPI `v1` ([cvs-api-v1.yaml](./openapi/cvs-api-v1.yaml), §6.3).
    - Supports `expectedBasis` optimistic concurrency retries on `POST /v1/vaults/{vaultId}/read`, typed cursor pagination iterators, and optional local cross-checking of server quotes via `@cvs/core`.
 
-5. **`@cvs/keeper`:**
-   - **Budget-Aware Async Batch Packer:** Queries open requests from `@cvs/client`, filters out expired, `bodyValid == false`, `valueValid == false`, or CIP-113-blocked `DirectDelivery` requests, packs up to `min(terms.max_batch, budget_limit)` entries within Cardano tx size & ExUnits limits, sorts `entries` canonically by `request_ref`, and submits `batch_logic` transactions.
-   - **Pull-Oracle NAV Reporter:** Collects Valuation v1 provider attestations (Mode 2 `StrategyNonceExternal` / Mode 3 `EpochAttested`), checks staleness/circuit-breaker bounds, and submits `CheckpointNAV` or inline valuation withdrawals.
+5. **`@cvs/indexer`:**
+   - DB-backed streaming Ogmios ChainSync indexer and OpenAPI `v1` HTTP/NAV server (§6) supporting SQLite (development/testing) and PostgreSQL (production) stores, bounded `k = 2160` rollback undo logs, CIP-113 custody/escrow tracking, and authenticated internal NAV snapshot ingestion.
+
+6. **`@cvs/keeper`:**
+   - **Budget-Aware Async Batch Packer & Tier-2 Epoch Keeper:** Queries open requests from `@cvs/client`, filters out expired, `bodyValid == false`, `valueValid == false`, or CIP-113-blocked `DirectDelivery` requests, packs up to `min(terms.max_batch, budget_limit)` entries within Cardano tx size & ExUnits limits, sorts `entries` canonically by `request_ref`, and submits `batch_logic` / `epoch_batch_logic` and `epoch_logic` lifecycle transactions.
+   - **Pull-Oracle NAV Reporter:** Collects Valuation v1 provider attestations (Mode 2 `StrategyNonceExternal` / Mode 3 `EpochAttested`), publishes them to `POST /v1/internal/nav-snapshots`, checks staleness/circuit-breaker bounds, and submits `CheckpointNAV` or inline valuation withdrawals.
    - **$O(N)$ Claim Delivery & Maintenance Runner:** Batches up to 32 `ClaimDatum` UTxOs across arbitrary vaults into a single `claim_script.withdraw` transaction, and runs permissionless `ExpiryRefund`, bulk `CollectFees` (`ClaimUnderlying` / `ClaimFeeShares`), and scheduled `Harvest` jobs.
 
-6. **`@cvs/testing` (`"private": true`):**
-   - **Two-Phase Compiled UPLC Evaluator:** Evaluates real Aiken-compiled Plutus V3 scripts with exact ExUnits memory/CPU accounting against synthetic and real ledger contexts.
-   - **Aiken-vs-TypeScript Parity Suite:** Property-based and golden-vector verification proving `@cvs/core` math and `@cvs/schemas` codecs match compiled Aiken validators across all boundary values (128-bit highs, `#6.1280` tags, `#6.2`/`#6.3` ints, rounding edges, insolvency, HWM loss carryforward).
-   - **Ephemeral Node Harness:** Spins up a clean local Cardano node/devnet for full end-to-end transaction, rollback, and indexer integration tests.
+7. **`@cvs/deploy`:**
+   - Idempotent deployment orchestrator, global reference-script publisher and stake-credential registrar (`RegCert`), network manifest verifier, Blaze/Ogmios wiring, and deployment CLI.
+
+8. **`@cvs/testing` (`"private": true`):**
+   - **Native Plutus V3 UPLC Evaluator (`aiken tx simulate`):** Evaluates real Aiken-compiled Plutus V3 scripts with exact Conway PV10 ExUnits memory/CPU accounting against synthetic and live-preview ledger contexts.
+   - **Aiken-vs-TypeScript Parity & Spec-Drift Suite:** Property-based, golden-vector, and cross-artifact verification proving `@cvs/core` math, `@cvs/schemas` codecs, [wire.cddl](./vectors/wire.cddl), [cvs-api-v1.yaml](./openapi/cvs-api-v1.yaml), and compiled Aiken validators stay synchronized across all boundary values.
+
+9. **Isolated Protocol Adapters (`@cvs/adapter-liqwid`, `@cvs/adapter-sundaeswap-v4`):**
+   - Live under `adapters/liqwid` and `adapters/sundaeswap-v4` (§7), exporting typed datum/redeemer codecs, deterministic valuation envelope builders, and `TxPlan` builders composing cleanly with `@cvs/tx`.
 
 ### 5.3 Generalized Conway Pre-Signing Wallet-Effects Verifier
 
@@ -516,12 +529,12 @@ Every user-facing transaction built by `@cvs/tx` MUST pass through `verifyWallet
    - **`ProposeUpdate` & `CancelUpdate` (`vault_configs`):** Because these actions spend and recreate the `ConfigDatum` UTxO without incrementing `config_version`, the indexer performs an **in-place `UPDATE`** on `vault_configs(vault_id, config_version)` while logging the complete `prev_row_json` to `rollback_log`, ensuring exact lossless reversal on rollback.
    - **`FinalizeClose`:** Marks `vaults.status = 'closed'`, `metadata_cip68.status = 'burned'`, and clears `is_current` on the burned `vault_configs`/`vault_states` rows — all logged in `rollback_log` so a reorg over a closure cleanly reopens the vault.
    - **Rollback Execution:** On chain rollback to slot $S_{\text{target}}$, inside one atomic DB transaction the indexer:
-     1. Replays `rollback_log` rows where `block_slot > S_target` in descending `id` order (restoring `factory_registries`, `vaults`, `vault_configs`, `vault_states`, `requests`, `claims`, `share_utxos`, `share_holders`, `cip113_custody_utxos`, `position_slots`, `metadata_cip68`, and on-chain `nav_snapshots`),
+     1. Replays `rollback_log` rows where `block_slot > S_target` in descending `id` order (restoring `factory_registries`, `vaults`, `vault_configs`, `vault_states`, `requests`, `claims`, `share_utxos`, `share_holders`, `cip113_custody_utxos`, `position_slots`, `metadata_cip68`, `nav_snapshots`, `nav_snapshot_deps`, and `spent_nav_dep_utxos`),
      2. **Prunes off-chain/cached `nav_snapshots` where `as_of_slot > S_target`** (so post-fork pull-oracle snapshots can never be served after a reorg!),
      3. Deletes rolled-back `block_cursors`, refreshes `historical_guards` from `vault_configs`, and resumes sync.
    - A periodic background pruner marks `block_cursors` older than `tip_height - 2160` as finalized checkpoints and purges superseded `rollback_log` entries, bounding storage overhead strictly to the $k = 2160$ finality window.
 
-### 6.2 Normalized Relational Schema (SQLite Dev / PostgreSQL Prod)
+### 6.2 Normalized Relational Schema (16 Normative Tables — SQLite Dev / PostgreSQL Prod)
 
 All 128-bit economic quantities (`uqty`, `sqty`) MUST be stored losslessly as canonical base-10 strings (`TEXT` in SQLite / `NUMERIC(39,0)` or `TEXT` in PostgreSQL) — NEVER as 64-bit floats or 53-bit IEEE-754 integers.
 
@@ -544,10 +557,12 @@ To maintain `share_utxos` and `share_holders` unambiguously across both token st
 | **`share_holders`** | `(vault_id, holder_credential)` | `balance`, `updated_slot`. Incrementally maintained from `share_utxos` strictly for tracked vault share tokens. Protocol escrow share UTxOs (`sc:<own_request_guard>` / `sc:<own_claim_script>`) remain tracked in `share_utxos` and `share_holders` so $\sum \text{share\_holders.balance} = \text{economic\_supply}$ is conserved losslessly across settlement, delivery, and rollback. |
 | **`cip113_custody_utxos`** | `utxo_ref` | `vault_id`, `role` (`vault_custody\|request_escrow\|claim_escrow`), `paired_ref` (nullable `request_ref`/`claim_ref`), `programmable_logic_base`, `stake_script_hash`, `asset_policy`, `asset_name`, `quantity`, `lovelace`, `status` (`unspent\|spent`), `created_slot`, `spent_slot`. Tracks live CIP-113 companion custody (both `underlying_cip113` AND CIP-113 Tier-1 receipt tokens) and escrow UTxOs for tx building (`context`), `/requests` & `/claims`, and `requests.value_valid` verification. |
 | **`position_slots`** | `(vault_id, slot_id)` | `adapter_hash`, `deployed_principal`, `deadline_posix_ms`, `slot_utxo_ref`, `adapter_state_cbor`, `status` (`open\|closed`), `opened_slot`, `closed_slot`. |
-| **`nav_snapshots`** | `id` (auto-inc) | `vault_id`, `basis_kind` (`onchain_snapshot\|strategy_nonce_external\|epoch_attested`), `basis_key`, `strategy_nonce`, `as_of_slot`, `valid_from`, `valid_to`, `gross_assets`, `total_liabilities`, `net_equity`, `idle_assets`, `economic_supply`, `provenance` (`direct\|onchain_valuation\|pull_oracle\|epoch_attested`), `positions_json`, `envelope_cbor`, `created_at`. For Mode 2 (`strategy_nonce_external`) and Mode 3 (`epoch_attested`), `gross_assets`, `total_liabilities`, and `net_equity` store the **raw external-only `PortfolioNAV` claim values** (`claim.gross_assets`, `claim.total_liabilities`, `claim.net_equity`); `GET /v1/vaults/{vaultId}/nav` and `POST /v1/vaults/{vaultId}/read` dynamically combine cached external `claim.net_equity` with **live** `vault_states.idle_assets`. Pruned for `as_of_slot > S_target` on every rollback. |
+| **`nav_snapshots`** | `id` (auto-inc) | `vault_id`, `basis_kind` (stored enum `onchain_snapshot\|strategy_nonce_external\|epoch_attested`; maps from OpenAPI `NavBasisKind` `STRATEGY_NONCE\|EPOCH_ID` on `POST /v1/internal/nav-snapshots`), `basis_key`, `strategy_nonce`, `as_of_slot`, `valid_from`, `valid_to`, `gross_assets`, `total_liabilities`, `net_equity`, `idle_assets`, `economic_supply`, `provenance` (`direct\|onchain_valuation\|pull_oracle\|epoch_attested`), `positions_json`, `envelope_cbor`, `invalidated_slot` (nullable), `created_at`. For Mode 2 (`strategy_nonce_external`) and Mode 3 (`epoch_attested`), `gross_assets`, `total_liabilities`, and `net_equity` store the **raw external-only `PortfolioNAV` claim values** (`claim.gross_assets`, `claim.total_liabilities`, `claim.net_equity`); `GET /v1/vaults/{vaultId}/nav` and `POST /v1/vaults/{vaultId}/read` dynamically combine cached external `claim.net_equity` with **live** `vault_states.idle_assets`. Pruned for `as_of_slot > S_target` on every rollback. |
 | **`metadata_cip68`** | `vault_id` | `ref_utxo_ref`, `status` (`active\|burned`), `version`, `name`, `ticker`, `decimals`, `description`, `logo`, `image`, `url`, `raw_metadata_json`, `cip25_fallback_json`, `updated_slot`. Set to `status = 'burned'` on `FinalizeClose`. |
+| **`nav_snapshot_deps`** | `(snapshot_id, utxo_ref)` | Maps each ingested `nav_snapshots.id` to any external on-chain UTxO reference (`dependsOnUtxos`) that the cached valuation depends on; indexed on `utxo_ref` so spending a dependency invalidates dependent snapshots (`nav_snapshots.invalidated_slot`). |
+| **`spent_nav_dep_utxos`** | `utxo_ref` | `spent_slot` (indexed). Records spent external dependency UTxOs inside the rollback window so late-arriving NAV snapshot submissions referencing already-spent UTxOs are rejected or invalidated deterministically across rollbacks. |
 
-### 6.3 OpenAPI `v1` HTTP Endpoints
+### 6.3 OpenAPI `v1` HTTP Endpoints ([cvs-api-v1.yaml](./openapi/cvs-api-v1.yaml))
 
 **Conventions:**
 - All 128-bit quantities (`uqty`, `sqty`) are serialized as **canonical base-10 decimal strings** (e.g., `"1000000000000000000"`).
@@ -580,6 +595,7 @@ To maintain `share_utxos` and `share_holders` unambiguously across both token st
 | **`GET /v1/vaults/{vaultId}/claims`** | Cursor-paginated `ClaimDatum` list. Filters: `status` (`unclaimed\|delivered`), `receiver` (Bech32 or hex address), `requestRef`. Includes paired **`cip113EscrowUtxo`** (`cip113_custody_utxos` `claim_escrow` object or `null`), unblocking $O(N)$ `claim_script.withdraw` delivery bots and user claim UIs across both standard and CIP-113 vaults. |
 | **`GET /v1/vaults/{vaultId}/nav`** | Detailed NAV & valuation report (§6.3.2 below): position breakdown, `basis`, `strategyNonce`, `asOfSlot`, `staleness`, and `provenance`. |
 | **`GET /v1/discover?share={policy}.{assetName}`** | Instant $O(1)$ lookup by CIP-68 `(333)` fungible share asset, CIP-113 programmable share asset (`share_policy`), or CIP-68 `(100)` reference NFT. Returns `{ "vaultId", "factoryPolicy", "shareProfile", "configUtxo", "stateUtxo", "metadata", "basis" }`, or `404` if unrecognized. |
+| **`POST /v1/internal/nav-snapshots`** | Authenticated internal endpoint (Bearer token or HMAC-SHA256 via `X-CVS-Signature` / `X-CVS-Timestamp`) for ingesting Mode 2 (`NavBasisKind = "STRATEGY_NONCE"`) or Mode 3 (`"EPOCH_ID"`) external `PortfolioNAV` `ValuationEnvelope`s. Enforces fail-closed auth, authoritative managed-vault lookup, mandatory CBOR parity & TTL checks, optional Ed25519 committee signature verification, idempotent deduplication (`201 Created` on insert / `200 OK` on identical replay), and rollback-safe external UTxO dependency registration (`dependsOnUtxos` $\to$ `nav_snapshot_deps`). |
 
 #### 6.3.1 `POST /v1/vaults/{vaultId}/read` Contract
 
@@ -618,7 +634,7 @@ Executes any combination of read queries against **one atomic DB snapshot** so U
 3. **Separated `max*` Limits (NAV vs. Idle Liquidity):**
    - On `closed` vaults (`vault.status == "closed"`), all `max*` quantities return `"0"` and `asyncAvailable: false`.
    - `maxDeposit` & `maxMint`: bounded by `terms.max_backing`, `health == Healthy`, entry pause flags (`state.pause`, respecting `pause.expires_at` auto-clear), and `execution_modes`.
-   - `maxWithdraw` & `maxRedeem`: MUST return explicit decomposed fields so frontends and aggregators distinguish economic entitlement from immediate sync liquidity:
+   - `maxWithdraw` & `maxRedeem`: MUST return explicit decomposed fields so frontends and aggregators distinguish economic entitlement from immediate sync liquidity, alongside optional `maxWipeoutRedeem` reporting maximum shares eligible for `admin_logic::InsolventWipeoutRedeem` (non-zero under `Insolvent`, `Closing(_, True)`, or post-`close_after` solvent `Closing(_, False)` when `e_hold <= 0 || quote_redeem(S).a_net == 0`):
      ```json
      "maxLimits": {
        "maxDeposit": "500000000000",
@@ -634,15 +650,17 @@ Executes any combination of read queries against **one atomic DB snapshot** so U
          "byNav": "2475247524",
          "byIdleLiquidity": "1188118811",
          "asyncAvailable": true
-       }
+       },
+       "maxWipeoutRedeem": "0"
      }
      ```
-4. **`ownership` & Exact `"owner"` Address Mapping:**
+4. **`ownership`, `"owner"` Address Mapping & Optional `"receiver"` Field:**
    - `"owner"` accepts either a canonical credential string (`vk:<56-hex>` or `sc:<56-hex>`) OR a Cardano Bech32/hex address:
      - On **`Cip68Default`** vaults: an address maps to `holder_credential = address.payment` (`vk:...` or `sc:...`).
      - On **`Cip113Programmable`** vaults: an address MUST target `address.payment == Script(protocol.programmable_logic_base)` with `address.stake == Some(Inline(cred))`, mapping to `holder_credential = cred` (returning `400 Bad Request` for non-PLB or enterprise addresses; callers holding only a user credential pass `vk:<56-hex>`/`sc:<56-hex>` directly so payment vs. stake keys are never conflated).
+   - `"receiver"` (optional): Cardano Bech32/hex address used for contextual async request/claim lookups when the payout receiver differs from `"owner"`.
    - Returns holder's current `share_holders.balance`, implied net asset value (`convertToAssetsDown`), open `requests[]`, and unclaimed `claims[]`.
-5. **`context`:** Returns ready-to-build UTxO references (`configUtxo`, `stateUtxo`, `metadataUtxo`, optional `registryUtxo`, live `cip113CustodyUtxos` covering **both** `underlying_cip113` companion custody UTxOs **and** any CIP-113 Tier-1 receipt custody UTxOs held at `Address(Script(pl_base), Some(Inline(Script(vault_id))))` on `ManagedVault`s, active global reference-script `OutRef`s including `claim_script` / `admin_logic`, and cached `valuationEnvelopeCbor` when managed). Returns `null` for `closed` vaults.
+5. **`context`:** Returns ready-to-build UTxO references (`configUtxo`, `stateUtxo`, `metadataUtxo`, optional `registryUtxo`, live `cip113CustodyUtxos` covering **both** `underlying_cip113` companion custody UTxOs **and** any CIP-113 Tier-1 receipt custody UTxOs held at `Address(Script(pl_base), Some(Inline(Script(vault_id))))` on `ManagedVault`s, active global reference-script `OutRef`s across the 14 global modules [`state_guard`, `request_guard`, `claim_script`, `config_guard`, `metadata_guard`, `registry_guard`, `lifecycle_logic`, `admin_logic`, `sync_logic`, `batch_logic`, `epoch_batch_logic`, `managed_logic`, `epoch_logic`, `cvs_vault_pricer`], and cached `valuationEnvelopeCbor` when managed). Returns `null` for `closed` vaults.
 
 #### 6.3.2 `GET /v1/vaults/{vaultId}/nav` Contract
 
@@ -702,9 +720,10 @@ Allowed `provenance` enum values:
 To keep CVS-3 core lean, auditable, portable, and fast to test:
 
 1. **Strict Isolation (`adapters/`):** All protocol-specific strategy adapters, DEX/lending valuation modules, and oracle bridges (e.g., Liqwid, Minswap, Splash, SundaeSwap, Charli3/Orcfax/Pyth) MUST live as plain Aiken + TypeScript packages under isolated `adapters/<protocol>/` directories with a **separate CI lane** (`ci-adapters`).
-2. **Zero Heavy Runtimes in Core:**
-   - `@cvs/core`, `@cvs/schemas`, and `@cvs/client` MUST contain **strictly zero WASM**, **zero Node globals**, and **zero Rust / JCO / JSPI** bindings.
-   - `@cvs/tx` (Blaze adapter), `@cvs/keeper`, `@cvs/indexer`, and core CI MUST NOT bundle WASM UPLC evaluators (ExUnits evaluation delegates via `TxAdapter` to Ogmios/provider RPCs) and MUST contain **zero Kupo-startup or external binary sidecar wrappers**.
-3. **Narrow Wire & Port Contract:** Adapters integrate with core exclusively through:
+2. **Minimal Runtime Footprint in Core:**
+   - `@cvs/core` and `@cvs/client` MUST remain pure browser/edge-safe ESM packages with **strictly no WASM** and **no Node globals**.
+   - `@cvs/schemas` avoids Node globals and uses `@lucid-evolution/uplc` WASM strictly for CIP-57 UPLC blueprint parameterization.
+   - `@cvs/tx` (Blaze adapter), `@cvs/keeper`, `@cvs/indexer`, `@cvs/deploy`, and core CI MUST NOT bundle WASM UPLC evaluators (ExUnits evaluation delegates via `TxAdapter` to Ogmios/provider RPCs) and MUST contain **no Kupo-startup or external binary sidecar wrappers**.
+3. **Narrow Wire & Composition Contract:** Adapters integrate with core exclusively through:
    - **On-chain:** `CVS-WIRE-3` `valuation_envelope` (withdraw-zero), `position_slot` / `position_slot_datum` (Tag `5`), and `accounting_profile.allowed_adapters`.
-   - **Off-chain:** Typed `StrategyAdapter` and `ValuationProvider` TypeScript ports registered into `@cvs/tx`, `@cvs/keeper`, or `@cvs/indexer` at application composition time.
+   - **Off-chain:** Typed datum/redeemer codecs, Mode 1/2/3 valuation envelope builders, and `TxPlan` builders exported by each adapter package that compose directly with `@cvs/tx` (`TxAdapter`), `@cvs/keeper`, and `@cvs/indexer` at application composition time.

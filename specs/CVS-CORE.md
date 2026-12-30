@@ -1,7 +1,7 @@
 # CVS-CORE: Cardano Vault Standard Core Specification (CVS-WIRE-3)
 
-**Status:** Normative Draft v3.4 (Unified `owed_fees` Final Pre-Implementation Baseline)  
-**Wire Version:** `CVS-WIRE-3` (`magic = 0x43545653`, `wire_version = 3`)  
+**Status:** Normative Specification — CVS-3 (CVS-WIRE-3)  
+**Wire Version:** `CVS-WIRE-3` (`magic = 0x43545653`, `wire_version = 3`; `"CTVS"` ASCII prefix retained from the standard's original *Cardano Tokenized Vault Standard* working title for wire compatibility)  
 **Canonical Schema:** [wire.cddl](./vectors/wire.cddl) | [schema.json](./vectors/schema.json) | [math-vectors.json](./vectors/math-vectors.json)
 
 ---
@@ -37,11 +37,11 @@ Every CVS-3 vault is identified by its 28-byte **`vault_id`** (`PolicyId` $P$ of
 |---|---|---|
 | **`vault_mint(seed: OutRef)`** | Parameterized ONLY by genesis `seed` (`OutRef`) | Per-vault identity policy $P$ (`~2.5 KB`). Delegates `InitializeVault` validation to global **`config_guard.withdraw(InitVaultRedeemer)`**; delegates `Cip68Default` share mints/burns (`DelegateSupplyUpdate`) to the spent `STATE` UTxO's active logic module; allows `BurnTerminalBeacons` ONLY when `tx.mint[P]` equals **exact** `{"STATE": -1, "CONFIG": -1}` (+ optional `{(100)++label: -1}`, zero other assets!). When `underlying_cip113 == Some(_)`, `vault_mint.withdraw(VaultWithdrawRedeemer(state_input_ref))` checks `1 (P, "STATE")` is spent at `state_input_ref`, delegating exact companion PLB conservation to every `State`-mutating logic module. |
 | **`state_guard`** | Unparameterized (global shared ref script) | Locks `StateDatum` carrying `1 (P, "STATE")` at `Address(Script(state_guard), terms.stake_ref)`. Role-Before-Datum checks `1 (P, "STATE")`, locates `ConfigDatum` (`1 (P, "CONFIG")` at `Script(config.modules.config_guard)`) strictly exclusively in `tx.reference_inputs` (for read-only ops) OR `tx.inputs` (ONLY when delegating to `lifecycle_logic` for `ExecuteUpdate` / `FinalizeClose`, rejecting Conway PV10 overlap!), verifies `config.modules.state_guard == own_hash`, verifies `DelegateToLogic(h)` matches one of the **6 state-operating logic modules** (`lifecycle_logic`, `admin_logic`, `sync_logic`, `batch_logic`, `managed_logic`, `epoch_logic` — never `claim_script`), AND reads `tx.redeemers[Withdraw(Script(h))]` to enforce **`fields[2] == P && fields[3] == own_out_ref`** (1-to-1 anti-hijack binding). |
-| **`request_guard`** | Unparameterized (global shared ref script) | Locks async `RequestDatum`. On `DelegateToLogic(h)`, reads `ConfigDatum` strictly from `tx.reference_inputs` (rejecting PV10 overlap), verifies `config.modules.request_guard == own_hash`, `config.modules.batch_logic == Some(h)`, AND `tx.redeemers[Withdraw(Script(h))][2] == recovery.vault_id`. Also handles fast-path `CancelRequest`/`ExpiryRefund` with `InlineDatum(own_out_ref)` payout outputs, and `request_guard.withdraw(RequestWithdrawRedeemer)` enforces strict 1-to-1 global CIP-113 companion escrow conservation (both paired and standalone recovery via `RequestEscrowDatum`, Tag `6`, and `pl_base`-verified Branch-B `SettlementConservation`). |
+| **`request_guard`** | Unparameterized (global shared ref script) | Locks async `RequestDatum`. On `DelegateToLogic(h)`, reads `ConfigDatum` strictly from `tx.reference_inputs` (rejecting PV10 overlap), verifies `config.modules.request_guard == own_hash`, `config.modules.batch_logic == Some(h)` (binding `batch_logic` on Tier-1 full-fill vaults or `epoch_batch_logic` on Tier-2 pro-rata epoch vaults), AND `tx.redeemers[Withdraw(Script(h))][2] == recovery.vault_id`. Also handles fast-path `CancelRequest`/`ExpiryRefund` with `InlineDatum(own_out_ref)` payout outputs, and `request_guard.withdraw(RequestWithdrawRedeemer)` enforces strict 1-to-1 global CIP-113 companion escrow conservation (both paired and standalone recovery via `RequestEscrowDatum`, Tag `6`, and `pl_base`-verified Branch-B `SettlementConservation`). |
 | **`claim_script`** | Unparameterized multi-purpose (`spend` + `withdraw`) | Merged global Claim guard & $O(N)$ delivery module (zero hash circularity!). `spend` reads dynamic `own_hash` and asserts `Script(own_hash) ∈ tx.withdrawals`; `withdraw` validates `1..32` Claims across arbitrary vaults in $O(N)$ with `InlineDatum(claim_ref)` payout outputs and enforces paired `ClaimEscrowDatum` (Tag `7`, `#6.1280`) CIP-113 companion escrow conservation whenever `V_claim(claim.asset) < claim.economic_quantity`. |
 | **`config_guard`** | Unparameterized multi-purpose (`spend` + `withdraw`) | Locks `ConfigDatum` carrying `1 (P, "CONFIG")` (+ optional factory beacon `(F, P)`). `withdraw(InitVaultRedeemer)` validates all vault genesis invariants (sharing `valid_config_bundle` with `ProposeUpdate`!). `spend` handles `ProposeUpdate`, `CancelUpdate`, `DelegateExecuteUpdate(state_input_ref)` (verifies `config.modules.config_guard == own_hash`, `Withdraw(Script(config.modules.lifecycle_logic)) == 0`, `state_input_ref` carries `1 (P, "STATE")` in `tx.inputs`, AND `tx.redeemers[Withdraw(Script(lifecycle_logic))]` satisfies **`fields[2] == P && fields[3] == state_input_ref && fields[5] == Constr 0 [own_out_ref, _]`**!), and `BurnOnClose` (requires `-1 (P, "STATE") && -1 (P, "CONFIG")` in `tx.mint`). |
 | **`metadata_guard`** | Unparameterized (global shared ref script) | Locks CIP-68 `(100)` ref NFT (`0x000643b0 ++ label`). Handles `UpdateMetadata` (`governance.metadata_authority`, preserving exact address, `reference_script == None`, rejecting duplicate map keys, and locking `decimals` & all 5 CVS identity keys immutable) and `BurnOnClose` (requires `-1 (P, "STATE") && -1 (P, "CONFIG")` in `tx.mint`). |
-| **Withdraw-Zero Logic Modules** | Unparameterized (global shared ref scripts) | `lifecycle_logic` (required on ALL vaults — Config-spending `0: ExecuteUpdate`, `1: FinalizeClose`), `admin_logic` (required on ALL vaults — read-only Config runtime ops `0..5`: `CollectFees`, `TopUpReserve`, `SetPause`, `SetHealth`, `InsolventWipeoutRedeem`, `Recapitalize`), `sync_logic`, `batch_logic`, `managed_logic`, `epoch_logic`. All 6 share the uniform redeemer prefix `[magic, wire_version, vault_id, state_input_ref, ...]`. |
+| **Withdraw-Zero Logic Modules** | Unparameterized (global shared ref scripts) | `lifecycle_logic` (required on ALL vaults — Config-spending `0: ExecuteUpdate`, `1: FinalizeClose`), `admin_logic` (required on ALL vaults — read-only Config runtime ops `0..5`: `CollectFees`, `TopUpReserve`, `SetPause`, `SetHealth`, `InsolventWipeoutRedeem`, `Recapitalize`), `sync_logic`, `batch_logic` (Tier-1 full-fill async, `epoch == None`) / `epoch_batch_logic` (`14,992 B`, separate global validator bound into `ConfigDatum.modules.batch_logic` on Tier-2 pro-rata epoch vaults), `managed_logic`, `epoch_logic`. All share the uniform redeemer prefix `[magic, wire_version, vault_id, state_input_ref, ...]`. |
 
 ### 2.2 Beacon & Share Tokens
 - **`(P, "CONFIG")` (`0x434f4e464947`):** Quantity `1` at `config_guard` until `FinalizeClose`.
@@ -121,7 +121,7 @@ Let `StateDatum` hold core fields `(idle_assets, economic_supply, storage_lovela
    - **CIP-113 Programmable Underlying (`terms.underlying_cip113 == Some(ref)`):**
      - `StateDatum` UTxO holds `1 (P, "STATE")` + `V_state(ADA) == storage_lovelace` (+ Tier-1 non-CIP-113 receipts if `ManagedVault`).
      - Underlying tokens (`idle_assets`) live in companion custody UTxO(s) at `Address(Script(ref.programmable_logic_base), Some(Inline(Script(P))))`.
-      - **Companion Conservation Rule:** Every `State`-mutating logic module MUST enforce that across all inputs and outputs at `custody_addr = Address(Script(ref.programmable_logic_base), Some(Inline(Script(P))))`, net underlying change equals exact `idle_assets' - idle_assets`, continuing companion ADA is preserved (`V_custody_out(ADA) >= V_custody_in(ADA)`), non-underlying CIP-113 Tier-1 receipts are strictly conserved (`other_out == other_in`), continuing custody outputs have `reference_script == None`, and no non-`StateDatum` `Script(_)` input staked to `Script(P)` outside `custody_addr` is spent (blocking cross-`pl_base` drain). On `FinalizeClose`, the terminal sweep rule instead requires `sum_in_u >= idle_assets && sum_in_ada > 0 && sum_out == 0` (grief-proof against 1-lovelace/dust donations!). When `terms.underlying_cip113 == None` (or whenever underlying delta is `0` outside `FinalizeClose` and `managed_logic` ops `0..3`), `Withdraw(Script(P))` is **strictly forbidden**.
+     - **Companion Conservation Rule:** Every `State`-mutating logic module MUST enforce that across all inputs and outputs at `custody_addr = Address(Script(ref.programmable_logic_base), Some(Inline(Script(P))))`, net underlying change equals exact `idle_assets' - idle_assets`, continuing companion ADA is preserved (`V_custody_out(ADA) >= V_custody_in(ADA)`), non-underlying CIP-113 Tier-1 receipts are strictly conserved (`other_out == other_in`), continuing custody outputs have `reference_script == None`, and no non-`StateDatum` `Script(_)` input staked to `Script(P)` outside `custody_addr` is spent (blocking cross-`pl_base` drain). On `FinalizeClose`, the terminal sweep rule instead requires `sum_in_u >= idle_assets && sum_in_ada > 0 && sum_out == 0` (grief-proof against 1-lovelace/dust donations!). When `terms.underlying_cip113 == None` (or whenever underlying delta is `0` outside `lifecycle_logic::FinalizeClose` and `managed_logic` Tier-1 receipt burn/swap operations **`Unwind(None, _)` and `Rebalance` only** — `allow_zero_delta_withdraw = True`, strictly forbidden on `Allocate`, `Harvest`, `Unwind(Some(_), _)`, and `CheckpointNAV`), `Withdraw(Script(P))` is **strictly forbidden**.
 2. **Mandatory Tier-1 Receipt Conservation (Non-Strategy Transitions):**
    - For **EVERY** non-strategy `State` transition (`sync_logic`, `batch_logic`, `admin_logic`, `epoch_logic`, `CheckpointNAV`, `ExecuteUpdate`), validators MUST enforce:
      $$\text{without\_underlying\_and\_ada}(V_{\text{state}'}) == \text{without\_underlying\_and\_ada}(V_{\text{state}})$$
@@ -208,17 +208,23 @@ The protocol claims accumulated `owed_fees` in bulk via `admin_logic::CollectFee
 ## 6. Health, Loss, Insolvency, Recapitalization & Terminal Closure
 
 ```text
-  Healthy (0) ◄───[SetHealth(Healthy) + Valuation E > 0]───► Impaired (1)
-       │                                                          │
-       └──[E <= 0 && S > 0]──► Insolvent (2) ◄────────────────────┘
-                                    │   ▲
-             [Recapitalize + E > 0]─┘   │
-                                    ▼   │
-                     Closing(close_after, insolvent) (3)
-                                    │
-                  [lower >= close_after && S == 0 && slots == []]
-                                    ▼
-                              FinalizeClose
+  ┌──────────[SetHealth(Healthy) + Valuation E > 0]──────────┐
+  ▼                                                          │
+Healthy (0) ────[SetHealth(Impaired) / CB]────► Impaired (1) ┘
+  ▲   │                                              │
+  │   ├──[CheckpointNAV: E_hold <= 0 && S > 0]──► Insolvent (2) ◄──(from Impaired)
+  │   │                                              │   │
+  └───┼──[Recapitalize + SetHealth(Healthy), E > 0]──┘   │
+      │                                                  │
+      └──[SetHealth(Closing) from Healthy/Impaired/──────┘
+          Insolvent]
+                            │
+                            ▼
+             Closing(close_after, insolvent) (3)
+                            │
+       [lower >= close_after && S == 0 && slots == []]
+                            ▼
+                      FinalizeClose
 ```
 
 ### 6.1 Loss Waterfall & Signed Equity
@@ -233,7 +239,7 @@ The protocol claims accumulated `owed_fees` in bulk via `admin_logic::CollectFee
 | **`Healthy (0)`** | Allowed (unless paused) | Allowed (unless paused) | Forbidden | Allowed |
 | **`Impaired (1)`** | **Blocked** | Allowed (if $E > 0$) | Forbidden | **Unwind / Harvest only** |
 | **`Insolvent (2)`** | **Blocked** | **Blocked** | **Allowed (oracle-free!)** | **Unwind only** |
-| **`Closing(t, ins)` (3)** | **Blocked** | Allowed if `!ins && E > 0` (`exit_bps = 0`!) | Allowed if `ins` (oracle-free!) OR (`lower >= t && quote_redeem(S).a_net == 0`) | **Unwind only** |
+| **`Closing(t, ins)` (3)** | **Blocked** | Allowed if `!ins && E > 0` (`exit_bps = 0`!) | Allowed if `ins` (oracle-free!) OR (`lower >= t && (e_hold <= 0 \|\| quote_redeem(S).a_net == 0)`) | **Unwind only** |
 
 ### 6.3 `admin_logic::InsolventWipeoutRedeem` (Tag `4`) & `Recapitalize` (Tag `5`)
 Because `InsolventWipeoutRedeem` lives inside **`admin_logic`** (mandatory on **ALL** vaults, including pure-async vaults with `sync_logic == None`):
@@ -252,7 +258,7 @@ Because `InsolventWipeoutRedeem` lives inside **`admin_logic`** (mandatory on **
 ### 6.4 Terminal Vault Closure (`SetHealth(Closing)` -> `FinalizeClose`)
 1. **`InitiateClose` (`admin_logic::SetHealth(Closing(close_after, insolvent))`):** Authorized by `governance.admin`. Requires `epoch == None || ep.phase == Open`, `close_after >= tx_upper + terms.max_request_ttl_ms`, and sets `insolvent = (state.health == Insolvent)`.
    - Immutable vaults (`governance.admin == None`) cannot enter `Closing` and remain permanently live.
-2. **Terminal Exit Window:** While `health == Closing(close_after, _)`, **`effective_exit_bps = 0`** unconditionally across `sync_logic` and `batch_logic` (preventing `exit_bps > 0` from deadlocking final share redemption!). If residual virtual-offset dust makes `quote_redeem(S).a_net == 0` after `close_after`, `admin_logic::InsolventWipeoutRedeem` burns the final shares to `S == 0`.
+2. **Terminal Exit Window:** While `health == Closing(close_after, _)`, **`effective_exit_bps = 0`** unconditionally across `sync_logic` and `batch_logic` (preventing `exit_bps > 0` from deadlocking final share redemption!). If `e_hold <= 0` or residual virtual-offset dust makes `quote_redeem(S).a_net == 0` after `close_after`, `admin_logic::InsolventWipeoutRedeem` burns the final shares to `S == 0`.
 3. **`FinalizeClose` (`lifecycle_logic` Tag `1`):** Authorized by `governance.admin`. Requires `health == Closing(close_after, _)`, `tx_lower >= close_after`, `economic_supply == 0`, `position_slots == []`, and `epoch == None || ep.phase == Open`.
    - Reads `ConfigDatum` strictly from `tx.inputs` (spent with `ConfigAction::BurnOnClose(state_input_ref)`).
    - Burns **exact** `tx.mint[P] == {"STATE": -1, "CONFIG": -1}` (+ mandatory `{(100)++label: -1}` for `Cip68Default`, optional for `Cip113Programmable`, spent at `metadata_guard` with `MetadataAction::BurnOnClose(state_input_ref)`), enforces `tx.mint[sp.share_policy] == empty` (for `Cip113Programmable`), and (if `factory_policy == Some(F)`) burns **`-1 (F, P)`** via `factory_mint::BurnVaultBeacon(P)`.
@@ -268,6 +274,7 @@ Requires `state.epoch == None || ep.phase == Open (0)` (except `Healthy -> Impai
 - `Healthy -> Impaired`: `admin` or `manager` (blocked during `ep.phase == Ready`; permissionless via `CheckpointNAV` circuit breaker).
 - `Impaired -> Healthy` / `Insolvent -> Healthy`: `admin`, requires `epoch == None || ep.phase == Open`, finite `tx_lower >= fs.last_fee_timestamp` (advances **`last_fee_timestamp' = tx_lower`** so downtime is NEVER billed retroactively!), and proves holder equity $E_0 - \text{owed\_fees} > 0$ (for `ManagedVault`, via fresh Valuation v1, atomically re-anchoring `deployed_value'`, `liabilities'`, and **`(nav_anchor_num', nav_anchor_den') = (E_0 - owed_fees + V_a, S_0 + V_s)`** so the circuit breaker never ping-pongs back to `Impaired`!).
 - `Healthy | Impaired | Insolvent -> Closing(close_after, insolvent)`: `admin` AND `epoch == None || ep.phase == Open` AND `close_after >= tx_upper + terms.max_request_ttl_ms`.
+- `* -> Insolvent`: **Rejected on-chain** (`SetHealth(Insolvent)` always fails; `Insolvent` is entered exclusively via `managed_logic::CheckpointNAV` when holder equity $E_{\text{hold},0} = E_0 - \text{owed\_fees}_0 \le 0$ and $S_0 > 0$).
 - `Closing -> *`: **Forbidden** (irreversible once initiated).
 
 ### 7.2 Governed Timelocked `Config` Updates (`ProposeUpdate` -> `ExecuteUpdate`)
@@ -280,7 +287,8 @@ Requires `state.epoch == None || ep.phase == Open (0)` (except `Healthy -> Impai
      - Spends `ConfigDatum` (`config_in.out_ref == config_input_ref`) AND `StateDatum` atomically once `tx_lower >= pending.executable_after` (`0 <= tx_lower <= posix_ms_max`; permissionless or `auth`).
      - **Fee Sync & Anti-Retroactivity Invariant:** Whenever any of `(management_bps, performance_bps, fee_recipient, accounting_profile)` changes:
        - If `(old.management_bps > 0 || old.performance_bps > 0) && state.fees != None`: enforce `tx_upper - tx_lower <= old.max_tx_validity_ms` when `old.management_bps > 0`, and accrue old management/performance fees into `owed_fees'` at `tx_lower` (requiring Valuation v1 on `ManagedVault` only when `state.health == Healthy && S > 0`; zero `fee_output`!).
-       - If `(old.management_bps == 0 && new.management_bps > 0) || (old.management_bps == 0 && old.performance_bps == 0 && new.performance_bps > 0)`: enforce `tx_upper - tx_lower <= new.max_tx_validity_ms` (when `new.management_bps > 0`), require `tx_lower >= fs.last_fee_timestamp`, and explicitly set **`last_fee_timestamp' = tx_lower`** (so enabling fees never bills retroactively or bricks!). If `new.management_bps == 0`, clear `fee_mgmt_rem' = 0`.
+       - If `state.fees == None` and any proposed fee rate is non-zero (`new.entry_bps > 0 || new.exit_bps > 0 || new.management_bps > 0 || new.performance_bps > 0`): initialize **`state'.fees = Some(FeeState { owed_fees: 0, fee_mgmt_rem: 0, last_fee_timestamp: init_ts, hwm_num: hn, hwm_den: hd })`**, where `init_ts = tx_lower` when `new.management_bps > 0 || new.performance_bps > 0` (else `0`), and `(hn, hd) = (E_pre + V_a, S + V_s)` (requiring `state.health == Healthy && E_pre > 0`) when `new.performance_bps > 0 && S > 0` (else `(V_a, V_s)`). Whenever `old.management_bps == 0 && new.management_bps > 0`, enforce `tx_upper - tx_lower <= new.max_tx_validity_ms` (both on `None -> Some` initialization and on `Some -> Some` updates).
+       - If `state.fees == Some(fs)` and `(old.management_bps == 0 && new.management_bps > 0) || (old.management_bps == 0 && old.performance_bps == 0 && new.performance_bps > 0)`: require `tx_lower >= fs.last_fee_timestamp`, and explicitly set **`last_fee_timestamp' = tx_lower`** (so enabling fees never bills retroactively or bricks). If `new.management_bps == 0`, clear `fee_mgmt_rem' = 0`.
        - If `old.performance_bps == 0 && new.performance_bps > 0 && S > 0`: resolve live $E_0$ (via Valuation v1 on `ManagedVault` even if old fees were `0`), require $E_{\text{pre}} > 0$ (`state.health == Healthy`), and set `(hwm_num', hwm_den') = (E_pre + V_a, S_pre + V_s)` (`valid_uqty_pos`).
      - **Safety Preconditions:**
        - Switching `ManagedVault -> DirectCustody`: requires `ms.deployed_value == 0 && ms.liabilities == 0 && ms.position_slots == []` AND **`without_underlying_and_ada(V_state) == {(P, "STATE"): 1}`** (zero residual Tier-1 receipt tokens!), setting `state'.managed = None`.
@@ -313,6 +321,6 @@ Module bindings MUST match:
 - `modules.lifecycle_logic`: ALWAYS required (handles `ConfigDatum`-spending `0: ExecuteUpdate` and `1: FinalizeClose`; vault genesis lives on `config_guard.withdraw(InitVaultRedeemer)`).
 - `modules.admin_logic`: ALWAYS required (handles read-only `ConfigDatum` runtime admin/emergency ops `0..5`: `CollectFees`, `TopUpReserve`, `SetPause`, `SetHealth`, `InsolventWipeoutRedeem`, `Recapitalize`).
 - `(modes & 0x3) != 0` $\implies$ `modules.sync_logic == Some(_)`.
-- `(modes & 0xC) != 0` $\implies$ `modules.batch_logic == Some(_)` and `modules.claim_script == Some(_)`.
+- `(modes & 0xC) != 0` $\implies$ `modules.batch_logic == Some(_)` (binding `batch_logic` for Tier-1 full-fill async vaults when `modules.epoch_logic == None`, or the separate global validator `epoch_batch_logic` (`14,992 B`) for Tier-2 pro-rata epoch vaults when `modules.epoch_logic == Some(_)`) and `modules.claim_script == Some(_)`.
 - `accounting_profile == ManagedVault(_)` $\implies$ `modules.managed_logic == Some(_)` and `governance.manager == Some(_)`.
 - `management_bps > 0` $\implies$ `terms.max_tx_validity_ms > 0`.
