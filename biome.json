@@ -1,0 +1,82 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+	"files": {
+		"includes": [
+			"**/packages/**/*.ts",
+			"**/adapters/**/*.ts",
+			"**/scripts/**/*.mjs",
+			"!**/dist/**",
+			"!**/node_modules/**"
+		]
+	},
+	"formatter": {
+		"enabled": false
+	},
+	"assist": { "actions": { "source": { "organizeImports": "off" } } },
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"preset": "recommended",
+			"complexity": {
+				"useLiteralKeys": "off",
+				"useMathMinMax": "off",
+				"useOptionalChain": "off"
+			},
+			"style": {
+				"noNonNullAssertion": "off",
+				"noUnusedTemplateLiteral": "off",
+				"noUselessElse": "off",
+				"useImportType": "off",
+				"useTemplate": "off"
+			},
+			"suspicious": {
+				"noAssignInExpressions": "off",
+				"noControlCharactersInRegex": "off",
+				"noImplicitAnyLet": "off"
+			}
+		}
+	},
+	"overrides": [
+		{
+			"includes": [
+				"**/packages/**/*/src/**/*.ts",
+				"**/adapters/**/*/src/**/*.ts"
+			],
+			"linter": {
+				"rules": {
+					"correctness": {
+						"noUndeclaredDependencies": "error"
+					}
+				}
+			}
+		},
+		{
+			"includes": [
+				"**/packages/core/src/**/*.ts",
+				"**/packages/schemas/src/**/*.ts",
+				"**/packages/client/src/**/*.ts",
+				"**/packages/tx/src/**/*.ts"
+			],
+			"linter": {
+				"rules": {
+					"correctness": {
+						"noNodejsModules": "error"
+					}
+				}
+			}
+		},
+		{
+			"includes": [
+				"**/packages/**/*/test/**/*.ts",
+				"**/adapters/**/*/test/**/*.ts"
+			],
+			"linter": {
+				"rules": {
+					"suspicious": {
+						"noExplicitAny": "off"
+					}
+				}
+			}
+		}
+	]
+}

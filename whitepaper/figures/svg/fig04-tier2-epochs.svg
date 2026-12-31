@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="710" viewBox="0 0 1440 710">
+<defs>
+<marker id="arr-146654" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#146654"/></marker>
+<marker id="arr-164878" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#164878"/></marker>
+<marker id="arr-54358A" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#54358A"/></marker>
+<marker id="arr-875D11" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#875D11"/></marker>
+<marker id="arr-8D2B38" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#8D2B38"/></marker>
+<linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#E9F6F2"/><stop offset="100%" stop-color="#FAFEFD"/></linearGradient>
+<linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#EDF4FC"/><stop offset="100%" stop-color="#FAFDFE"/></linearGradient>
+<linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FCF5E6"/><stop offset="100%" stop-color="#FFFDF8"/></linearGradient>
+<linearGradient id="g4" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F2EDFA"/><stop offset="100%" stop-color="#FDFBFF"/></linearGradient>
+<linearGradient id="g5" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#EDF4FC"/><stop offset="100%" stop-color="#FAFDFE"/></linearGradient>
+<linearGradient id="g6" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F2EDFA"/><stop offset="100%" stop-color="#FDFBFF"/></linearGradient>
+<linearGradient id="g7" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#E9F6F2"/><stop offset="100%" stop-color="#FAFEFD"/></linearGradient>
+<linearGradient id="g8" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FCF5E6"/><stop offset="100%" stop-color="#FFFDF8"/></linearGradient>
+</defs>
+<rect x="0.0" y="0.0" width="1440.0" height="710.0" rx="8.0" fill="#FFFFFF"/>
+<rect x="10.0" y="10.0" width="1420.0" height="690.0" rx="12.0" fill="#FFFFFF" stroke="#DCE5EE" stroke-width="1.20"/>
+<text x="44.0" y="46.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#4B6175" text-anchor="start" letter-spacing="1.60">FIGURE 4 · CVS-3 PRO-RATA EPOCH ASYNC</text>
+<text x="44.0" y="84.0" font-family="Charter, Georgia, serif" font-size="30.0" font-weight="700" fill="#0F2233" text-anchor="start">Pro-Rata Epoch Cycle and Sybil-Proof Partial-Fill Splitting</text>
+<text x="44.0" y="110.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="400" fill="#4B6175" text-anchor="start">Gives illiquid strategies time to raise cash and distributes liquidity fairly without letting small orders starve large holders</text>
+<line x1="44.0" y1="126.0" x2="1396.0" y2="126.0" stroke="#CBD7E2" stroke-width="1.20" stroke-linecap="round"/>
+<rect x="40.0" y="154.0" width="1360.0" height="294.0" rx="10.0" fill="#FDFBFF" stroke="#D2DEE9" stroke-width="1.10"/>
+<rect x="54.0" y="142.0" width="456.6" height="24.0" rx="12.0" fill="#E5DBF6" stroke="#937BBE" stroke-width="1.00"/>
+<text x="282.3" y="158.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle" letter-spacing="0.50">FOUR-STAGE EPOCH CYCLE (WITH ANTI-DEADLOCK TIMEOUTS)</text>
+<rect x="60.0" y="208.0" width="228.0" height="118.0" rx="10.0" fill="url(#g1)" stroke="#60A391" stroke-width="1.60"/>
+<rect x="60.0" y="208.0" width="5.5" height="118.0" rx="2.5" fill="#146654"/>
+<text x="78.0" y="238.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#146654" text-anchor="start">1. Open</text>
+<text x="78.0" y="264.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Normal operation.</text>
+<text x="78.0" y="284.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Users queue deposits</text>
+<text x="78.0" y="304.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">and redemptions freely.</text>
+<rect x="374.0" y="208.0" width="228.0" height="118.0" rx="10.0" fill="url(#g2)" stroke="#6B93BA" stroke-width="1.60"/>
+<rect x="374.0" y="208.0" width="5.5" height="118.0" rx="2.5" fill="#164878"/>
+<text x="392.0" y="238.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#164878" text-anchor="start">2. Sealed</text>
+<text x="392.0" y="264.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Commit queued totals.</text>
+<text x="392.0" y="284.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Instant swaps pause</text>
+<text x="392.0" y="304.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">until epoch completes.</text>
+<rect x="698.0" y="208.0" width="234.0" height="118.0" rx="10.0" fill="url(#g3)" stroke="#C8A052" stroke-width="1.60"/>
+<rect x="698.0" y="208.0" width="5.5" height="118.0" rx="2.5" fill="#875D11"/>
+<text x="716.0" y="238.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#875D11" text-anchor="start">3. Realizing</text>
+<rect x="845.3" y="219.0" width="74.7" height="22.0" rx="11.0" fill="#F7E6BF" stroke="#C8A052" stroke-width="0.90"/>
+<text x="882.7" y="234.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#875D11" text-anchor="middle">Optional</text>
+<text x="716.0" y="264.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Optional step: manager</text>
+<text x="716.0" y="284.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">unwinds positions to</text>
+<text x="716.0" y="304.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">raise redemption cash.</text>
+<rect x="1046.0" y="208.0" width="334.0" height="118.0" rx="10.0" fill="url(#g4)" stroke="#937BBE" stroke-width="1.60"/>
+<rect x="1046.0" y="208.0" width="5.5" height="118.0" rx="2.5" fill="#54358A"/>
+<text x="1064.0" y="238.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#54358A" text-anchor="start">4. Ready (Draining)</text>
+<text x="1064.0" y="264.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Exchange rate &amp; fill ratio locked.</text>
+<text x="1064.0" y="284.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Cash covers fees + all redemptions.</text>
+<text x="1064.0" y="304.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Settlers drain queued requests.</text>
+<line x1="288.0" y1="267.0" x2="374.0" y2="267.0" stroke="#164878" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-164878)"/>
+<rect x="305.1" y="228.0" width="51.9" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#6B93BA" stroke-width="1.10"/>
+<text x="331.0" y="244.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#164878" text-anchor="middle">Seal</text>
+<line x1="602.0" y1="267.0" x2="698.0" y2="267.0" stroke="#875D11" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-875D11)"/>
+<rect x="615.2" y="228.0" width="69.6" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#C8A052" stroke-width="1.10"/>
+<text x="650.0" y="244.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#875D11" text-anchor="middle">Realize</text>
+<line x1="932.0" y1="267.0" x2="1046.0" y2="267.0" stroke="#54358A" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-54358A)"/>
+<rect x="945.2" y="228.0" width="87.6" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#937BBE" stroke-width="1.10"/>
+<text x="989.0" y="244.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#54358A" text-anchor="middle">Lock Rate</text>
+<polyline points="488.0,208.0 488.0,182.0 1213.0,182.0 1213.0,208.0" fill="none" stroke="#54358A" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5.0,4.0" marker-end="url(#arr-54358A)"/>
+<rect x="683.7" y="170.0" width="332.7" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#937BBE" stroke-width="1.10"/>
+<text x="850.0" y="186.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700" fill="#54358A" text-anchor="middle">Liquid vaults skip straight from Sealed to Ready</text>
+<polyline points="1213.0,326.0 1213.0,420.0 144.0,420.0 144.0,326.0" fill="none" stroke="#146654" stroke-width="2.40" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-146654)"/>
+<rect x="426.1" y="408.0" width="503.9" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#60A391" stroke-width="1.10"/>
+<text x="678.0" y="424.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700" fill="#146654" text-anchor="middle">Complete Epoch (once drained, or after timeout so an epoch can never stall)</text>
+<polyline points="838.0,326.0 838.0,374.0 218.0,374.0 218.0,326.0" fill="none" stroke="#8D2B38" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5.0,4.0" marker-end="url(#arr-8D2B38)"/>
+<line x1="392.0" y1="326.0" x2="392.0" y2="374.0" stroke="#8D2B38" stroke-width="2.00" stroke-linecap="round" stroke-dasharray="5.0,4.0"/>
+<rect x="407.4" y="362.0" width="415.2" height="24.0" rx="12.0" fill="#FFFFFF" stroke="#C47B84" stroke-width="1.10"/>
+<text x="615.0" y="378.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#8D2B38" text-anchor="middle">Abort Epoch (authorized, or permissionless on insolvency / expiry)</text>
+<rect x="40.0" y="476.0" width="1360.0" height="204.0" rx="10.0" fill="#F9FBFD" stroke="#D2DEE9" stroke-width="1.10"/>
+<rect x="54.0" y="464.0" width="502.9" height="24.0" rx="12.0" fill="#E3EAF1" stroke="#91A4B7" stroke-width="1.00"/>
+<text x="305.4" y="480.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#364C61" text-anchor="middle" letter-spacing="0.50">CONCRETE EXAMPLE · 60% PRO-RATA FILL (1.00 SHARE DUST FLOOR)</text>
+<rect x="60.0" y="512.0" width="324.0" height="144.0" rx="10.0" fill="url(#g5)" stroke="#6B93BA" stroke-width="1.60"/>
+<rect x="60.0" y="512.0" width="5.5" height="144.0" rx="2.5" fill="#164878"/>
+<text x="78.0" y="542.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="700" fill="#164878" text-anchor="start">Queued Redemption</text>
+<rect x="310.0" y="523.0" width="62.0" height="22.0" rx="11.0" fill="#DCEAF8" stroke="#6B93BA" stroke-width="0.90"/>
+<text x="341.0" y="538.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#164878" text-anchor="middle">Input</text>
+<text x="78.0" y="568.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="700" fill="#164878" text-anchor="start">Alice redeems 10.00 shares</text>
+<text x="78.0" y="588.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Deposits always fill 100%.</text>
+<text x="78.0" y="608.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">Redemptions fill proportionally</text>
+<text x="78.0" y="629.3" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">based on available exit cash.</text>
+<rect x="446.0" y="512.0" width="364.0" height="144.0" rx="10.0" fill="url(#g6)" stroke="#937BBE" stroke-width="1.60"/>
+<rect x="446.0" y="512.0" width="5.5" height="144.0" rx="2.5" fill="#54358A"/>
+<text x="464.0" y="542.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16.0" font-weight="700" fill="#54358A" text-anchor="start">Pro-Rata Split Rule</text>
+<rect x="700.4" y="523.0" width="97.6" height="22.0" rx="11.0" fill="#E5DBF6" stroke="#937BBE" stroke-width="0.90"/>
+<text x="749.2" y="538.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#54358A" text-anchor="middle">Sybil-Proof</text>
+<text x="464.0" y="568.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">1. Calculate 60% of 10.00 = 6.00 shares.</text>
+<text x="464.0" y="588.4" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">2. Remainder (4.00) &gt;= 1.00 dust floor.</text>
+<text x="464.0" y="608.8" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="400" fill="#2B4256" text-anchor="start">3. Tiny remainders floor DOWN:</text>
+<text x="464.0" y="629.3" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="700" fill="#54358A" text-anchor="start">   splitting orders never wins extra cash.</text>
+<rect x="872.0" y="504.0" width="508.0" height="70.0" rx="10.0" fill="url(#g7)" stroke="#60A391" stroke-width="1.60"/>
+<rect x="872.0" y="504.0" width="5.5" height="70.0" rx="2.5" fill="#146654"/>
+<text x="890.0" y="534.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#146654" text-anchor="start">Output 1 · Payout (6.00 shares)</text>
+<rect x="1285.2" y="515.0" width="82.8" height="22.0" rx="11.0" fill="#D2EFE7" stroke="#60A391" stroke-width="0.90"/>
+<text x="1326.6" y="530.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#146654" text-anchor="middle">60% Filled</text>
+<text x="890.0" y="560.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.6" font-weight="400" fill="#2B4256" text-anchor="start">Paid at locked epoch rate (plus CIP-113 claim escrow if regulated).</text>
+<rect x="872.0" y="592.0" width="508.0" height="70.0" rx="10.0" fill="url(#g8)" stroke="#C8A052" stroke-width="1.60"/>
+<rect x="872.0" y="592.0" width="5.5" height="70.0" rx="2.5" fill="#875D11"/>
+<text x="890.0" y="622.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#875D11" text-anchor="start">Output 2 · Rollover (4.00 shares)</text>
+<rect x="1282.0" y="603.0" width="86.0" height="22.0" rx="11.0" fill="#F7E6BF" stroke="#C8A052" stroke-width="0.90"/>
+<text x="1325.0" y="618.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#875D11" text-anchor="middle">40% Rolled</text>
+<text x="890.0" y="648.0" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13.6" font-weight="400" fill="#2B4256" text-anchor="start">Rolls to epoch_id + 1 with original refund header &amp; scaled floor.</text>
+<line x1="384.0" y1="584.0" x2="446.0" y2="584.0" stroke="#54358A" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-54358A)"/>
+<line x1="810.0" y1="560.0" x2="872.0" y2="539.0" stroke="#146654" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-146654)"/>
+<line x1="810.0" y1="608.0" x2="872.0" y2="627.0" stroke="#875D11" stroke-width="2.40" stroke-linecap="round" marker-end="url(#arr-875D11)"/>
+</svg>

@@ -34,7 +34,7 @@ Draft proposals remain proposals until explicitly accepted and documented.
 The standard and its reference artifacts are public goods. Original repository
 code and documentation are available under the [Apache License 2.0](LICENSE).
 Contributors retain ownership of their contributions and submit them under
-that licence. Third-party materials retain their existing licences.
+that license. Third-party materials retain their existing licenses.
 
 The working group supports ongoing review, releases and maintenance, with
 Steer Protocol providing initial coordination and repository stewardship.

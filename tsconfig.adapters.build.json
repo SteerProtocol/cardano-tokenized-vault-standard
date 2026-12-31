@@ -1,0 +1,7 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./adapters/liqwid/tsconfig.build.json" },
+    { "path": "./adapters/sundaeswap-v4/tsconfig.build.json" }
+  ]
+}

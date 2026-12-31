@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@cvs/core": ["./packages/core/src/index.ts"],
+      "@cvs/schemas": ["./packages/schemas/src/index.ts"],
+      "@cvs/tx": ["./packages/tx/src/index.ts"],
+      "@cvs/client": ["./packages/client/src/index.ts"],
+      "@cvs/indexer": ["./packages/indexer/src/index.ts"],
+      "@cvs/keeper": ["./packages/keeper/src/index.ts"],
+      "@cvs/testing": ["./packages/testing/src/index.ts"],
+      "@cvs/testing/live": ["./packages/testing/src/live/harness.ts"],
+      "@cvs/deploy": ["./packages/deploy/src/index.ts"],
+      "@cvs/adapter-liqwid": ["./adapters/liqwid/src/index.ts"],
+      "@cvs/adapter-sundaeswap-v4": ["./adapters/sundaeswap-v4/src/index.ts"]
+    }
+  },
+  "include": [
+    "adapters/*/src/**/*.ts",
+    "adapters/*/test/**/*.ts"
+  ]
+}
